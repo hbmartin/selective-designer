@@ -1,3 +1,4 @@
+import { verificationFailureMessage } from '@tests/support/verification-failure-message';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
@@ -223,7 +224,7 @@ async function cleanupVerificationDirectories(
   if (failures.length > 1)
     throw new AggregateError(
       failures,
-      failures[0] instanceof Error ? failures[0].message : String(failures[0]),
+      verificationFailureMessage(failures[0]),
       { cause: failures[0] }
     );
 }
@@ -1352,5 +1353,52 @@ it.each([
       await running;
       vi.useRealTimers();
     }
+  }
+);
+
+it.each([
+  { name: 'null prototype', create: () => Object.create(null) },
+  {
+    name: 'throwing coercion',
+    create: () => ({
+      toString() {
+        throw new Error('coercion rejected');
+      },
+    }),
+  },
+  {
+    name: 'throwing message',
+    create: () =>
+      Object.defineProperty(new Error(), 'message', {
+        get() {
+          throw new Error('message rejected');
+        },
+      }),
+  },
+])(
+  'retains all cleanup failures for a primary with $name',
+  async ({ create }) => {
+    const primary = create();
+    const secondary = new Error('Removal failed');
+    const calls: string[] = [];
+    const result = (await cleanupVerificationDirectories(
+      { repair: ['first'], root: 'root', staging: 'staging' },
+      {
+        chmod: async () => {
+          calls.push('repair');
+          throw primary;
+        },
+        rm: async (target) => {
+          calls.push(String(target));
+          if (target === 'root') throw secondary;
+        },
+      }
+    ).catch((error: unknown) => error)) as AggregateError;
+    expect(calls).toEqual(['repair', 'root', 'staging']);
+    expect(result).toBeInstanceOf(AggregateError);
+    expect(result.message).toBe('Unprintable failure');
+    expect(result.cause).toBe(primary);
+    expect(result.errors[0]).toBe(primary);
+    expect(result.errors[1]).toBe(secondary);
   }
 );

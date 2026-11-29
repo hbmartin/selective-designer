@@ -12,6 +12,7 @@ import type {
   Logger,
 } from 'vite';
 import { createLogger } from 'vite';
+import { wrapViteCloseHook } from './vite-close-hook';
 
 const ownerName = 'e2e-owned-database';
 export type ViteOwnerApi = {
@@ -25,41 +26,46 @@ function owner(config: ResolvedConfig): ViteOwnerApi {
   if (!api) throw new Error('E2E Vite configuration has no resource owner');
   return api;
 }
-const decorated = new WeakSet<Plugin>();
 const facades = new WeakMap<Plugin, Plugin>();
+const facadeMarker = Symbol('e2e-plugin-facade');
+const facadeTokens = new WeakMap<object, Plugin>();
 const lifecycleKeys = [
   'configResolved',
   'configureServer',
   'closeServer',
 ] as const;
-/** Keep immutable source plugins intact while allowing ownership instrumentation. */
+/** Resolve raw callbacks through a protected view, without rewriting frozen plugins. */
 function writablePlugin(source: Plugin): Plugin {
   const previous = facades.get(source);
   if (previous) return previous;
-  const immutable =
-    !Object.isExtensible(source) ||
-    lifecycleKeys.some((key) => {
-      for (
-        let prototype: object | null = source;
-        prototype;
-        prototype = Object.getPrototypeOf(prototype)
-      ) {
-        const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
-        if (descriptor)
-          return 'writable' in descriptor
-            ? !descriptor.writable
-            : !descriptor.set;
-      }
-      return false;
-    });
-  if (!immutable) return source;
+  const token = Reflect.getOwnPropertyDescriptor(source, facadeMarker)
+    ?.value as object | undefined;
+  const alias = token && facadeTokens.get(token);
+  if (alias) return alias;
   const target = Object.create(Object.getPrototypeOf(source)) as Plugin;
-  const aliasKey = Symbol('e2e-plugin-facade');
+  const aliasKey = facadeMarker;
   const aliasToken = {};
+  const localLifecycle = new Set<PropertyKey>();
   Object.defineProperty(target, aliasKey, {
     value: aliasToken,
     configurable: true,
   });
+  function isLifecycle(
+    key: PropertyKey
+  ): key is (typeof lifecycleKeys)[number] {
+    return lifecycleKeys.some((lifecycle) => lifecycle === key);
+  }
+  function descriptorFor(key: PropertyKey) {
+    for (
+      let object: object | null = source;
+      object;
+      object = Object.getPrototypeOf(object)
+    ) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(object, key);
+      if (descriptor) return { descriptor, own: object === source };
+    }
+    return undefined;
+  }
   function isAlias(receiver: unknown): boolean {
     if (receiver === facade) return true;
     if (
@@ -78,28 +84,45 @@ function writablePlugin(source: Plugin): Plugin {
   }
   const facade: Plugin = new Proxy(target, {
     get(object, key, receiver) {
-      return Object.hasOwn(object, key)
+      const value = Object.hasOwn(object, key)
         ? Reflect.get(object, key, receiver)
         : Reflect.get(source, key, isAlias(receiver) ? source : receiver);
+      return isLifecycle(key) ? decorateLifecycle(key, value) : value;
     },
     set(object, key, value: unknown, receiver): boolean {
-      if (Object.hasOwn(object, key))
-        return Reflect.set(object, key, value, receiver);
-      for (
-        let owner: object | null = source;
-        owner;
-        owner = Object.getPrototypeOf(owner)
+      const lifecycle = isLifecycle(key);
+      if (
+        Object.hasOwn(object, key) &&
+        (!lifecycle || localLifecycle.has(key))
       ) {
-        const descriptor = Object.getOwnPropertyDescriptor(owner, key);
-        if (!descriptor) continue;
-        if (descriptor.set)
-          return Reflect.set(
-            source,
-            key,
-            value,
-            isAlias(receiver) ? source : receiver
-          );
-        break;
+        const descriptor = Reflect.getOwnPropertyDescriptor(object, key)!;
+        return Reflect.set(
+          object,
+          key,
+          value,
+          lifecycle && 'value' in descriptor ? object : receiver
+        );
+      }
+      const found = descriptorFor(key);
+      const descriptor = found?.descriptor;
+      const direct = lifecycle || isAlias(receiver);
+      if (descriptor?.set && !(lifecycle && Object.isFrozen(source)))
+        return Reflect.set(source, key, value, direct ? source : receiver);
+      const canWrite = descriptor
+        ? 'value' in descriptor &&
+          descriptor.writable &&
+          (found!.own || Object.isExtensible(source))
+        : Object.isExtensible(source);
+      if (direct && canWrite) return Reflect.set(source, key, value, source);
+      if (lifecycle) {
+        const accepted = Reflect.defineProperty(object, key, {
+          value,
+          writable: true,
+          enumerable: true,
+          configurable: true,
+        });
+        if (accepted) localLifecycle.add(key);
+        return accepted;
       }
       const destination = receiver === facade ? object : receiver;
       if (
@@ -135,8 +158,16 @@ function writablePlugin(source: Plugin): Plugin {
       const descriptor = Object.getOwnPropertyDescriptor(source, key);
       return descriptor && { ...descriptor, configurable: true };
     },
-    defineProperty: (object, key, descriptor) =>
-      key !== aliasKey && Reflect.defineProperty(object, key, descriptor),
+    defineProperty(object, key, descriptor) {
+      if (
+        key === aliasKey ||
+        (isLifecycle(key) && descriptor.configurable === false)
+      )
+        return false;
+      const accepted = Reflect.defineProperty(object, key, descriptor);
+      if (accepted && isLifecycle(key)) localLifecycle.add(key);
+      return accepted;
+    },
     deleteProperty(object, key) {
       if (
         key === aliasKey ||
@@ -150,71 +181,76 @@ function writablePlugin(source: Plugin): Plugin {
     preventExtensions: () => false,
   });
   for (const key of lifecycleKeys) {
-    let installed: { source: unknown; value: unknown } | undefined;
-    Object.defineProperty(facade, key, {
+    Object.defineProperty(target, key, {
       configurable: true,
       enumerable: true,
-      get() {
-        const current = Reflect.get(source, key, source) as unknown;
-        if (installed && installed.source === current) return installed.value;
-        return current;
-      },
-      set(value: unknown) {
-        installed = { source: source[key], value };
+      get: () => Reflect.get(source, key, source),
+      set: (value: unknown) => {
+        Reflect.set(facade, key, value);
       },
     });
   }
   facades.set(source, facade);
+  facades.set(facade, facade);
+  facadeTokens.set(aliasToken, facade);
   return facade;
 }
-function wrapPlugin(input: PluginOption): PluginOption {
-  if (!input) return input;
-  if (Array.isArray(input)) return input.map(wrapPlugin);
-  if ('then' in input) return input.then(wrapPlugin);
-  const plugin = writablePlugin(input);
-  if (decorated.has(plugin)) return plugin;
-  decorated.add(plugin);
-  const resolved = plugin.configResolved;
-  if (resolved) {
-    const callback =
-      typeof resolved === 'function' ? resolved : resolved.handler;
-    const handler: typeof callback = async function (config) {
-      try {
-        await callback.call(this, config);
-      } finally {
-        owner(config).prepare(config);
-      }
-    };
-    plugin.configResolved =
-      typeof resolved === 'function' ? handler : { ...resolved, handler };
-  }
-  const configure = plugin.configureServer;
-  if (configure) {
-    const callback =
-      typeof configure === 'function' ? configure : configure.handler;
-    const handler: typeof callback = async function (server) {
-      const api = owner(server.config);
-      api.register(server);
-      try {
-        const post = await callback.call(this, server);
-        if (post)
-          return () => {
+const resolvedWrappers = new WeakMap<Function, Function>();
+const configureWrappers = new WeakMap<Function, Function>();
+function decorateLifecycle(
+  key: (typeof lifecycleKeys)[number],
+  value: unknown
+): unknown {
+  if (!value) return value;
+  if (key === 'closeServer')
+    return wrapViteCloseHook(value as Plugin['closeServer']);
+  const hook = value as NonNullable<
+    Plugin['configResolved'] | Plugin['configureServer']
+  >;
+  const callback = typeof hook === 'function' ? hook : hook.handler;
+  const cache = key === 'configResolved' ? resolvedWrappers : configureWrappers;
+  let handler = cache.get(callback);
+  if (!handler) {
+    handler =
+      key === 'configResolved'
+        ? async function (this: unknown, config: ResolvedConfig) {
             try {
-              post();
+              await (callback as Function).call(this, config);
+            } finally {
+              owner(config).prepare(config);
+            }
+          }
+        : async function (this: unknown, server: ViteDevServer) {
+            const api = owner(server.config);
+            api.register(server);
+            try {
+              const post = (await (callback as Function).call(this, server)) as
+                | (() => void)
+                | undefined;
+              if (post)
+                return () => {
+                  try {
+                    post();
+                  } finally {
+                    api.prepare(server.config);
+                    api.register(server);
+                  }
+                };
             } finally {
               api.prepare(server.config);
               api.register(server);
             }
           };
-      } finally {
-        api.prepare(server.config);
-        api.register(server);
-      }
-    };
-    plugin.configureServer =
-      typeof configure === 'function' ? handler : { ...configure, handler };
+    cache.set(callback, handler);
+    cache.set(handler, handler);
   }
-  return plugin;
+  return typeof hook === 'function' ? handler : { ...hook, handler };
+}
+function wrapPlugin(input: PluginOption): PluginOption {
+  if (!input) return input;
+  if (Array.isArray(input)) return input.map(wrapPlugin);
+  if ('then' in input) return input.then(wrapPlugin);
+  return writablePlugin(input);
 }
 function registrar(): Plugin {
   return {
