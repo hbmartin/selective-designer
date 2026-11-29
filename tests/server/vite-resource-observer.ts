@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DevEnvironment, type ResolvedConfig, type ViteDevServer } from 'vite';
 import { beforeDeadline } from '../support/promise-deadline';
+import { observeViteCloseHooks, wrapViteCloseHook } from './vite-close-hook';
 
 type Closeable = { close(): unknown };
 type NativeClose = {
@@ -87,7 +88,6 @@ export function createViteResourceObserver(
     token: object;
   }>();
   const factories = new WeakSet<Function>();
-  const hooks = new WeakSet<Function>();
   const instrumentationFailures = new WeakMap<
     object,
     Map<
@@ -161,7 +161,7 @@ export function createViteResourceObserver(
     function invoke(callback: Closeable['close']) {
       if (scopes.get(token)?.scope.attempt) begin(token, scope.attempt!);
       const promise = observed(
-        context.run({ token }, () =>
+        withContext(token, () =>
           Promise.resolve().then(() => callback.call(target))
         )
       );
@@ -339,24 +339,10 @@ export function createViteResourceObserver(
     for (const plugin of config.plugins ?? []) {
       instrument(scope, plugin, 'closeServer', (value) => {
         const hook = value as typeof plugin.closeServer;
-        if (!hook) return;
-        const original = typeof hook === 'function' ? hook : hook.handler;
-        if (hooks.has(original)) return;
-        const wrapper: typeof original = function (
-          this: ThisParameterType<typeof original>,
-          ...args: Parameters<typeof original>
-        ) {
-          // Shared plugins must not retain their first generation's scope.
-          const active = scopes.get(context.getStore()?.token ?? {})?.scope;
-          const promise = observed(
-            Promise.resolve().then(() => original.apply(this, args))
-          );
-          active?.hooks.push(promise);
-          return promise;
-        };
-        hooks.add(wrapper);
-        plugin.closeServer =
-          typeof hook === 'function' ? wrapper : { ...hook, handler: wrapper };
+        const wrapped = wrapViteCloseHook(hook);
+        const handler = (value: typeof hook) =>
+          typeof value === 'function' ? value : value?.handler;
+        if (handler(hook) !== handler(wrapped)) plugin.closeServer = wrapped;
       });
     }
     for (const options of Object.values(config.environments ?? {})) {
@@ -452,10 +438,18 @@ export function createViteResourceObserver(
       });
     }
   }
+  function withContext<T>(token: object, action: () => T): T {
+    return context.run({ token }, () =>
+      observeViteCloseHooks(
+        (promise) => scopes.get(token)?.scope.hooks.push(promise),
+        action
+      )
+    );
+  }
   function run<T>(config: ResolvedConfig, action: () => T): T {
     prepare(config);
     if (!scopeFor(config)) return action();
-    return context.run({ token: tokenFor(config) }, action);
+    return withContext(tokenFor(config), action);
   }
   async function finish(scope: Scope) {
     for (let count = -1; count !== scope.acquisitions.length;) {

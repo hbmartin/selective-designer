@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Plugin, ResolvedConfig } from 'vite';
+import { wrapViteCloseHook } from '@tests/server/vite-close-hook';
 import { createViteResourceObserver } from '@tests/server/vite-resource-observer';
 import {
   createOwnedViteConfig,
@@ -84,7 +85,7 @@ it.each(['direct', 'nested-alias'] as const)(
     const replacement = vi.fn();
     const derived = Object.create(receiver) as Plugin;
     derived.closeServer = replacement;
-    expect(facade.closeServer).toBe(replacement);
+    expect(facade.closeServer).toBe(wrapViteCloseHook(replacement));
     expect(source.closeServer).toBe(close);
   }
 );
@@ -103,7 +104,8 @@ it('protects absent lifecycle slots without sealing their descriptors', () => {
     );
     const replacement = vi.fn();
     facade[key] = replacement;
-    expect(facade[key]).toBe(replacement);
+    expect(facade[key]).not.toBe(replacement);
+    expect(facade[key]).toBe(facade[key]);
   }
 });
 
@@ -327,7 +329,7 @@ it('keeps getter-only shadows and lifecycle setters local to the writable facade
   expect(facade.enabled).toBe(true);
   const replacement = async () => {};
   facade.closeServer = replacement;
-  expect(facade.closeServer).toBe(replacement);
+  expect(facade.closeServer).toBe(wrapViteCloseHook(replacement));
   expect(source.closeServer).toBe(original);
   expect(sourceSetter).not.toHaveBeenCalled();
 });
@@ -478,9 +480,11 @@ it.each(['writable', 'frozen', 'getter'] as const)(
     outer.transform = 4;
     expect(facade.transform).toBe(4);
     expect(Object.keys(facade)).toContain('transform');
-    expect(source.transform).toBe(1);
-    expect(Reflect.deleteProperty(outer, 'transform')).toBe(true);
-    expect(outer.transform).toBe(1);
+    expect(source.transform).toBe(kind === 'writable' ? 4 : 1);
+    expect(Reflect.deleteProperty(outer, 'transform')).toBe(
+      kind !== 'writable'
+    );
+    expect(outer.transform).toBe(kind === 'writable' ? 4 : 1);
   }
 );
 it('uses the source for private accessors through aliases without binding methods', () => {
@@ -605,8 +609,243 @@ it('retains facade-wide lifecycle overlays across aliases and derived objects', 
   const sibling = Object.create(facade) as Plugin;
   const replacement = async () => {};
   child.closeServer = replacement;
-  expect(facade.closeServer).toBe(replacement);
-  expect(alias.closeServer).toBe(replacement);
-  expect(sibling.closeServer).toBe(replacement);
+  expect(facade.closeServer).toBe(wrapViteCloseHook(replacement));
+  expect(alias.closeServer).toBe(facade.closeServer);
+  expect(sibling.closeServer).toBe(facade.closeServer);
   expect(source.closeServer).toBe(original);
+});
+
+const lifecycleKeys = [
+  'configResolved',
+  'configureServer',
+  'closeServer',
+] as const;
+type Lifecycle = (typeof lifecycleKeys)[number];
+function lifecycleFixture(source: Plugin) {
+  const facade = withE2EViteOwnership({ plugins: [source] })
+    .plugins![1] as Plugin;
+  const prepare = vi.fn();
+  const register = vi.fn();
+  const config = {
+    plugins: [
+      facade,
+      { name: 'e2e-owned-database', api: { prepare, register } },
+    ],
+    environments: {},
+  } as unknown as ResolvedConfig;
+  const server = { config };
+  async function invoke(key: Lifecycle, receiver: Plugin = facade) {
+    const hook = receiver[key]!;
+    const callback = typeof hook === 'function' ? hook : hook.handler;
+    const post = await Reflect.apply(callback, receiver, [
+      key === 'configResolved' ? config : server,
+    ]);
+    if (typeof post === 'function') post();
+  }
+  return { facade, prepare, register, config, server, invoke };
+}
+const lifecycleCases = lifecycleKeys.flatMap((key) =>
+  (['mutable', 'frozen'] as const).flatMap((kind) =>
+    (['own', 'inherited'] as const).flatMap((placement) =>
+      (['function', 'object', 'fresh-getter'] as const).map((form) => ({
+        key,
+        kind,
+        placement,
+        form,
+      }))
+    )
+  )
+);
+it.each(lifecycleCases)(
+  'tracks $kind $placement $form $key without rereading installation state',
+  async ({ key, kind, placement, form }) => {
+    let reads = 0;
+    const callback = vi.fn();
+    const original =
+      form === 'object'
+        ? { handler: callback, order: 'post' as const }
+        : callback;
+    const holder =
+      form === 'fresh-getter'
+        ? Object.defineProperty({}, key, {
+            configurable: true,
+            enumerable: true,
+            get() {
+              reads++;
+              return callback.bind(this);
+            },
+          })
+        : { [key]: original };
+    const source =
+      placement === 'own'
+        ? Object.defineProperties(
+            { name: 'lifecycle-matrix' },
+            Object.getOwnPropertyDescriptors(holder)
+          )
+        : Object.assign(Object.create(holder), { name: 'lifecycle-matrix' });
+    if (kind === 'frozen') Object.freeze(source);
+    const f = lifecycleFixture(source as Plugin);
+    expect(f.facade === source).toBe(false);
+    expect(withE2EViteOwnership({ plugins: [f.facade] }).plugins![1]).toBe(
+      f.facade
+    );
+    const alias = new Proxy(new Proxy(f.facade, {}), {});
+    expect(withE2EViteOwnership({ plugins: [alias] }).plugins![1]).toBe(
+      f.facade
+    );
+    expect(reads).toBe(0);
+    for (const receiver of [f.facade, alias]) {
+      expect(Reflect.deleteProperty(receiver, key)).toBe(false);
+      await f.invoke(key, receiver);
+    }
+    expect(reads).toBe(form === 'fresh-getter' ? 2 : 0);
+    expect(callback).toHaveBeenCalledTimes(2);
+    if (key === 'configResolved') expect(f.prepare).toHaveBeenCalledTimes(2);
+    if (key === 'configureServer') expect(f.register).toHaveBeenCalledTimes(4);
+    if (form === 'object')
+      expect(f.facade[key]).toMatchObject({ order: 'post' });
+  }
+);
+it.each(lifecycleKeys)(
+  'keeps configurable data and accessor replacements tracked for %s',
+  async (key) => {
+    const original = vi.fn();
+    const source = { name: 'descriptor-update', [key]: original } as Plugin;
+    const f = lifecycleFixture(source);
+    const alias = new Proxy(new Proxy(f.facade, {}), {});
+    const next = vi.fn();
+    Object.defineProperty(alias, key, { value: next, writable: false });
+    expect(Object.getOwnPropertyDescriptor(f.facade, key)?.configurable).toBe(
+      true
+    );
+    expect(Reflect.set(alias, key, original)).toBe(false);
+    source[key] = original;
+    await f.invoke(key, alias);
+    expect(next).toHaveBeenCalledOnce();
+    expect(original).not.toHaveBeenCalled();
+    let selected = next;
+    const last = vi.fn();
+    Object.defineProperty(alias, key, {
+      get: () => selected,
+      set: (value) => {
+        selected = value;
+      },
+      configurable: true,
+    });
+    alias[key] = last;
+    await f.invoke(key, alias);
+    expect(last).toHaveBeenCalledOnce();
+    expect(source[key]).toBe(original);
+    const before = Object.getOwnPropertyDescriptor(alias, key);
+    expect(
+      Reflect.defineProperty(alias, key, {
+        value: original,
+        configurable: false,
+      })
+    ).toBe(false);
+    expect(() =>
+      Object.defineProperty(alias, key, { configurable: false })
+    ).toThrow(TypeError);
+    expect(Object.getOwnPropertyDescriptor(alias, key)).toEqual(before);
+    expect(Reflect.deleteProperty(alias, key)).toBe(false);
+  }
+);
+it('writes mutable assignments through while retaining explicit local descriptor precedence', async () => {
+  let state = 0;
+  const setter = vi.fn(function (this: object, value: number) {
+    expect(this).toBe(source);
+    state = value;
+  });
+  const source = {
+    name: 'mutable',
+    count: 1,
+    get value() {
+      return state;
+    },
+    set value(value: number) {
+      setter.call(this, value);
+    },
+    closeServer: vi.fn(),
+  };
+  const f = lifecycleFixture(source);
+  const alias = new Proxy(new Proxy(f.facade, {}), {});
+  Reflect.set(alias, 'count', 2);
+  Reflect.set(alias, 'value', 3);
+  expect(source.count).toBe(2);
+  expect(source.value).toBe(3);
+  expect(setter).toHaveBeenCalledOnce();
+  const callback = vi.fn();
+  alias.closeServer = callback;
+  expect(source.closeServer).toBe(callback);
+  await f.invoke('closeServer');
+  expect(callback).toHaveBeenCalledOnce();
+  Object.preventExtensions(source);
+  Reflect.set(alias, 'count', 4);
+  expect(source.count).toBe(4);
+  Object.defineProperty(alias, 'count', {
+    value: 5,
+    writable: false,
+    configurable: true,
+  });
+  expect(Reflect.set(alias, 'count', 6)).toBe(false);
+  expect(Reflect.get(alias, 'count')).toBe(5);
+  expect(source.count).toBe(4);
+});
+it('captures each handler read and preserves private getter receivers', async () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  class Source {
+    name = 'private-hook';
+    #callback = first;
+    get closeServer() {
+      return this.#callback.bind(this);
+    }
+    change() {
+      this.#callback = second;
+    }
+  }
+  const source = Object.freeze(new Source());
+  const f = lifecycleFixture(source);
+  const alias = new Proxy(new Proxy(f.facade, {}), {});
+  const selected = alias.closeServer as () => Promise<void>;
+  source.change();
+  await selected();
+  await f.invoke('closeServer', alias);
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).toHaveBeenCalledOnce();
+});
+it('observes raw closure updates and object handler changes without preparing again', async () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const hook = { handler: first, order: 'pre' as const };
+  const source = { name: 'live', closeServer: hook };
+  const f = lifecycleFixture(source);
+  const selected = f.facade.closeServer as typeof hook;
+  hook.handler = second;
+  const updated = f.facade.closeServer as typeof hook;
+  await Reflect.apply(selected.handler, {}, []);
+  await Reflect.apply(updated.handler, {}, []);
+  expect(first).toHaveBeenCalledOnce();
+  expect(second).toHaveBeenCalledOnce();
+  source.closeServer = { handler: first, order: 'pre' };
+  await f.invoke('closeServer');
+  expect(first).toHaveBeenCalledTimes(2);
+});
+
+it('reuses the same facade when another config bundle receives a facade or alias', async () => {
+  const source = Object.freeze({
+    name: 'cross-bundle-facade',
+    configResolved: vi.fn(),
+  });
+  const first = withE2EViteOwnership({ plugins: [source] })
+    .plugins![1] as Plugin;
+  vi.resetModules();
+  const other = await import('@tests/server/vite-owned-config');
+  const alias = new Proxy(new Proxy(first, {}), {});
+  expect(
+    other.withE2EViteOwnership({ plugins: [source] }).plugins![1] === first
+  ).toBe(true);
+  expect(
+    other.withE2EViteOwnership({ plugins: [alias] }).plugins![1] === first
+  ).toBe(true);
 });

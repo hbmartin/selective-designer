@@ -1,3 +1,4 @@
+import { verificationFailureMessage } from '@tests/support/verification-failure-message';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +36,7 @@ async function withVerificationCleanup(
   if (failures.length > 1)
     throw new AggregateError(
       failures,
-      failures[0] instanceof Error ? failures[0].message : String(failures[0]),
+      verificationFailureMessage(failures[0]),
       { cause: failures[0] }
     );
 }
@@ -209,65 +210,70 @@ it('surfaces watcher rejection discarded by native Vite close', async () => {
     expect(await observer.settle(server.config)).toEqual([failure]);
   });
 });
-it('protects immutable lifecycle overlays and joins sibling hooks after native Vite rejects early', async () => {
-  await harness(async ({ create, observer }) => {
-    const first = new Error('First hook failed');
-    const second = new Error('Late sibling failed');
-    const delayed = Promise.withResolvers<void>();
-    void delayed.promise.catch(() => {});
-    const siblingStarted = Promise.withResolvers<void>();
-    const immutable = Object.freeze({
-      name: 'delayed-close',
-      closeServer() {
-        siblingStarted.resolve();
-        return delayed.promise;
-      },
-    });
-    try {
-      const server = await create({
-        plugins: [
-          {
-            name: 'first-close',
-            closeServer() {
-              throw first;
+it.each(['mutable', 'frozen'] as const)(
+  'protects %s lifecycle overlays and joins sibling hooks after native Vite rejects early',
+  async (kind) => {
+    await harness(async ({ create, observer }) => {
+      const first = new Error('First hook failed');
+      const second = new Error('Late sibling failed');
+      const delayed = Promise.withResolvers<void>();
+      void delayed.promise.catch(() => {});
+      const siblingStarted = Promise.withResolvers<void>();
+      const originalPlugin = {
+        name: 'delayed-close',
+        closeServer() {
+          siblingStarted.resolve();
+          return delayed.promise;
+        },
+      };
+      const immutable =
+        kind === 'frozen' ? Object.freeze(originalPlugin) : originalPlugin;
+      try {
+        const server = await create({
+          plugins: [
+            {
+              name: 'first-close',
+              closeServer() {
+                throw first;
+              },
             },
-          },
-          immutable,
-        ],
-      });
-      const facade = server.config.plugins.find(
-        (plugin) => plugin.name === immutable.name
-      )!;
-      const alias = new Proxy(new Proxy(facade, {}), {});
-      for (const key of [
-        'configResolved',
-        'configureServer',
-        'closeServer',
-      ] as const) {
-        const wrapper = facade[key];
-        expect(Reflect.deleteProperty(alias, key)).toBe(false);
-        // Check before observer.run prepares again, which could hide lost tracking.
-        expect(facade[key]).toBe(wrapper);
+            immutable,
+          ],
+        });
+        const facade = server.config.plugins.find(
+          (plugin) => plugin.name === immutable.name
+        )!;
+        const alias = new Proxy(new Proxy(facade, {}), {});
+        for (const key of [
+          'configResolved',
+          'configureServer',
+          'closeServer',
+        ] as const) {
+          const wrapper = facade[key];
+          expect(Reflect.deleteProperty(alias, key)).toBe(false);
+          // Check before observer.run prepares again, which could hide lost tracking.
+          expect(facade[key]).toBe(wrapper);
+        }
+        expect(facade.closeServer).not.toBe(immutable.closeServer);
+        await expect(
+          observer.run(server.config, () => server.close())
+        ).rejects.toBe(first);
+        await siblingStarted.promise;
+        let settled = false;
+        const draining = observer.settle(server.config).then((errors) => {
+          settled = true;
+          return errors;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        delayed.reject(second);
+        expect(await draining).toEqual([first, second]);
+      } finally {
+        delayed.reject(second);
       }
-      expect(facade.closeServer).not.toBe(immutable.closeServer);
-      await expect(
-        observer.run(server.config, () => server.close())
-      ).rejects.toBe(first);
-      await siblingStarted.promise;
-      let settled = false;
-      const draining = observer.settle(server.config).then((errors) => {
-        settled = true;
-        return errors;
-      });
-      await Promise.resolve();
-      expect(settled).toBe(false);
-      delayed.reject(second);
-      expect(await draining).toEqual([first, second]);
-    } finally {
-      delayed.reject(second);
-    }
-  });
-});
+    });
+  }
+);
 it('retains a transient outer failure without replaying its wrapper', async () => {
   await harness(async ({ create, observer, emergency }) => {
     const failure = Object.assign(new Error('Watcher temporarily busy'), {
@@ -852,5 +858,113 @@ it('runs a replacement of an existing frozen transform through a forwarding wrap
     expect(replacement).toHaveBeenCalled();
     expect(original).not.toHaveBeenCalled();
     expect(plugin.transform).toBe(original);
+  });
+});
+
+it.each(['getter', 'data-definition', 'accessor-definition'] as const)(
+  'tracks actual Vite close through a %s after an early sibling rejection',
+  async (kind) => {
+    await harness(async ({ create, observer }) => {
+      const first = new Error('Early rejection');
+      const second = new Error('Delayed rejection');
+      const gate = Promise.withResolvers<void>();
+      void gate.promise.catch(() => {});
+      const started = Promise.withResolvers<void>();
+      const callback = vi.fn(() => {
+        started.resolve();
+        return gate.promise;
+      });
+      const plugin: import('vite').Plugin =
+        kind === 'getter'
+          ? Object.freeze({
+              name: 'fresh-close-getter',
+              get closeServer() {
+                return callback.bind(this);
+              },
+            })
+          : {
+              name: 'defined-close',
+              configResolved(config) {
+                const facade = config.plugins.find(
+                  (p) => p.name === 'defined-close'
+                )!;
+                Object.defineProperty(
+                  new Proxy(facade, {}),
+                  'closeServer',
+                  kind === 'data-definition'
+                    ? { value: callback, configurable: true, writable: false }
+                    : { get: () => callback.bind(plugin), configurable: true }
+                );
+              },
+            };
+      try {
+        const server = await create({
+          plugins: [
+            {
+              name: 'early-rejection',
+              closeServer() {
+                throw first;
+              },
+            },
+            plugin,
+          ],
+        });
+        await expect(
+          observer.run(server.config, () => server.close())
+        ).rejects.toBe(first);
+        await started.promise;
+        let settled = false;
+        const draining = observer.settle(server.config).then((errors) => {
+          settled = true;
+          return errors;
+        });
+        await Promise.resolve();
+        expect(settled).toBe(false);
+        gate.reject(second);
+        expect(await draining).toEqual([first, second]);
+        expect(callback).toHaveBeenCalledOnce();
+      } finally {
+        gate.reject(second);
+      }
+    });
+  }
+);
+it('retains unprintable observation failures ahead of Vite verification cleanup errors', async () => {
+  const primary = Object.create(null);
+  const secondary = new Error('Cleanup failed');
+  const sibling = vi.fn();
+  const result = (await withVerificationCleanup(async () => {
+    throw primary;
+  }, [
+    () => {
+      throw secondary;
+    },
+    sibling,
+  ]).catch((error: unknown) => error)) as AggregateError;
+  expect(sibling).toHaveBeenCalledOnce();
+  expect(result).toBeInstanceOf(AggregateError);
+  expect(result.message).toBe('Unprintable failure');
+  expect(result.cause).toBe(primary);
+  expect(result.errors[0]).toBe(primary);
+  expect(result.errors[1]).toBe(secondary);
+});
+
+it('keeps config-bridge close wrappers stable across native module boundaries', async () => {
+  await harness(async ({ root, create, observer }) => {
+    await writeFile(
+      path.join(root, 'vite.config.mjs'),
+      `export default {plugins:[Object.freeze({name:'bridge-close',closeServer(){}})]};`
+    );
+    const server = await create({ configFile: undefined });
+    const plugin = server.config.plugins.find(
+      (candidate) => candidate.name === 'bridge-close'
+    )!;
+    const wrapper = plugin.closeServer;
+    for (let index = 0; index < 5; index++) {
+      observer.prepare(server.config);
+      expect(plugin.closeServer).toBe(wrapper);
+    }
+    await observer.run(server.config, () => server.close());
+    expect(await observer.settle(server.config)).toEqual([]);
   });
 });

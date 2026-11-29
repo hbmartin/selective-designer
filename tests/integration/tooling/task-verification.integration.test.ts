@@ -1,3 +1,4 @@
+import { verificationFailureMessage } from '@tests/support/verification-failure-message';
 import {
   access,
   chmod,
@@ -136,7 +137,7 @@ async function withRecoveryCleanup(
   if (failures.length > 1)
     throw new AggregateError(
       failures,
-      failures[0] instanceof Error ? failures[0].message : String(failures[0]),
+      verificationFailureMessage(failures[0]),
       { cause: failures[0] }
     );
 }
@@ -375,4 +376,56 @@ it.runIf(process.platform === 'linux')(
   'preserves real Linux setgid inheritance in recovery directories',
   () => verifyRecoveryMode(0o022, true),
   20000
+);
+
+it.each([
+  { name: 'null prototype', create: () => Object.create(null) },
+  {
+    name: 'throwing coercion',
+    create: () => ({
+      toString() {
+        throw new Error('coercion rejected');
+      },
+    }),
+  },
+  {
+    name: 'throwing message',
+    create: () =>
+      Object.defineProperty(new Error(), 'message', {
+        get() {
+          throw new Error('message rejected');
+        },
+      }),
+  },
+])(
+  'preserves observation and drains cleanup with $name',
+  async ({ create }) => {
+    const primary = create();
+    const secondary = new Error('Repair failed');
+    const rm = vi.fn(async () => {});
+    const result = (await withRecoveryCleanup(
+      { parent: 'unused', manifest: 'unused' },
+      async (state) => {
+        state.ordinary = 'ordinary';
+        state.staging = 'staging';
+        throw primary;
+      },
+      {
+        ...recoveryIO,
+        chmod: async () => {
+          throw secondary;
+        },
+        rm,
+      }
+    ).catch((error: unknown) => error)) as AggregateError;
+    expect(rm).toHaveBeenCalledExactlyOnceWith('staging', {
+      recursive: true,
+      force: true,
+    });
+    expect(result).toBeInstanceOf(AggregateError);
+    expect(result.message).toBe('Unprintable failure');
+    expect(result.cause).toBe(primary);
+    expect(result.errors[0]).toBe(primary);
+    expect(result.errors[1]).toBe(secondary);
+  }
 );
