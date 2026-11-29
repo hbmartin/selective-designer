@@ -831,3 +831,21 @@ it('observes raw closure updates and object handler changes without preparing ag
   await f.invoke('closeServer');
   expect(first).toHaveBeenCalledTimes(2);
 });
+
+it('reuses the same facade when another config bundle receives a facade or alias', async () => {
+  const source = Object.freeze({
+    name: 'cross-bundle-facade',
+    configResolved: vi.fn(),
+  });
+  const first = withE2EViteOwnership({ plugins: [source] })
+    .plugins![1] as Plugin;
+  vi.resetModules();
+  const other = await import('@tests/server/vite-owned-config');
+  const alias = new Proxy(new Proxy(first, {}), {});
+  expect(
+    other.withE2EViteOwnership({ plugins: [source] }).plugins![1] === first
+  ).toBe(true);
+  expect(
+    other.withE2EViteOwnership({ plugins: [alias] }).plugins![1] === first
+  ).toBe(true);
+});

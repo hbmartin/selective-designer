@@ -26,9 +26,31 @@ function owner(config: ResolvedConfig): ViteOwnerApi {
   if (!api) throw new Error('E2E Vite configuration has no resource owner');
   return api;
 }
-const facades = new WeakMap<Plugin, Plugin>();
-const facadeMarker = Symbol('e2e-plugin-facade');
-const facadeTokens = new WeakMap<object, Plugin>();
+type FacadeState = {
+  facades: WeakMap<Plugin, Plugin>;
+  facadeMarker: symbol;
+  facadeTokens: WeakMap<object, Plugin>;
+  resolvedWrappers: WeakMap<Function, Function>;
+  configureWrappers: WeakMap<Function, Function>;
+};
+// Config bundles and the launcher must recognize each other's protected views.
+const facadeStateKey = Symbol.for('selective-designer.e2e-vite-plugin-facades');
+const facadeRegistry = globalThis as typeof globalThis & {
+  [facadeStateKey]?: FacadeState;
+};
+const {
+  facades,
+  facadeMarker,
+  facadeTokens,
+  resolvedWrappers,
+  configureWrappers,
+} = (facadeRegistry[facadeStateKey] ??= {
+  facades: new WeakMap<Plugin, Plugin>(),
+  facadeMarker: Symbol('e2e-plugin-facade'),
+  facadeTokens: new WeakMap<object, Plugin>(),
+  resolvedWrappers: new WeakMap<Function, Function>(),
+  configureWrappers: new WeakMap<Function, Function>(),
+});
 const lifecycleKeys = [
   'configResolved',
   'configureServer',
@@ -195,8 +217,6 @@ function writablePlugin(source: Plugin): Plugin {
   facadeTokens.set(aliasToken, facade);
   return facade;
 }
-const resolvedWrappers = new WeakMap<Function, Function>();
-const configureWrappers = new WeakMap<Function, Function>();
 function decorateLifecycle(
   key: (typeof lifecycleKeys)[number],
   value: unknown
