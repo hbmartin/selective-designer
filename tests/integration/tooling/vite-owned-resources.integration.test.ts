@@ -347,7 +347,7 @@ it('preserves native config precedence and the no-config case', async () => {
     );
   });
 });
-it('drains exposed parts after failed initialization and retains the secondary native close error', async () => {
+it('drains exposed parts after failed initialization when native close succeeds', async () => {
   await harness(async ({ create, observer }) => {
     const failure = new Error('Original init failure');
     const hotClose = vi.fn(async () => {});
@@ -369,11 +369,7 @@ it('drains exposed parts after failed initialization and retains the secondary n
         },
       })
     ).rejects.toBe(failure);
-    expect(await observer.settleAll()).toEqual([
-      expect.objectContaining({
-        message: 'client environment.pluginContainer called before initialized',
-      }),
-    ]);
+    expect(await observer.settleAll()).toEqual([]);
     expect(hotClose).toHaveBeenCalledOnce();
   });
 });
@@ -496,7 +492,16 @@ it('preserves native config dependency watching without bridge-induced duplicate
       path.join(root, 'vite.config.mjs'),
       `import {base} from './settings.mjs';export default {base};`
     );
-    const server = await create({ configFile: undefined });
+    const server = await create({
+      configFile: undefined,
+      server: {
+        host: '127.0.0.1',
+        port: 0,
+        strictPort: true,
+        // Exercise a real file change without relying on OS event delivery.
+        watch: { usePolling: true, interval: 50 },
+      },
+    });
     expect(server.config.configFileDependencies).toContain(dependency);
     await vi.waitFor(() =>
       expect(server.watcher.getWatched()[root]).toContain('settings.mjs')
@@ -606,7 +611,7 @@ it('preserves inline watcher ignore functions and late hooks on writable facades
 });
 
 it.each([false, true])(
-  'drains failed Runnable SSR initialization while retaining secondary close errors; custom=%s',
+  'drains failed Runnable SSR initialization; custom close failure=%s',
   async (custom) => {
     const { createRunnableDevEnvironment } = await import('vite');
     await harness(async ({ create, observer }) => {
@@ -647,14 +652,7 @@ it.each([false, true])(
         })
       ).rejects.toBe(original);
       const errors = await observer.settleAll();
-      expect(errors).toEqual([
-        custom
-          ? secondary
-          : expect.objectContaining({
-              message:
-                'ssr environment.pluginContainer called before initialized',
-            }),
-      ]);
+      expect(errors).toEqual(custom ? [secondary] : []);
       expect(closed).toHaveBeenCalledOnce();
       expect(hot).toHaveBeenCalledOnce();
       expect(optimizer).toHaveBeenCalledOnce();

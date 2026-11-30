@@ -1353,6 +1353,57 @@ it('releases each clean candidate while a sibling hangs and releases late succes
   expect(mocks.release).toHaveBeenCalledWith(delayedConfig, true);
   await owner.close();
 });
+it('preserves a late hook failure when Vite closes its own failed candidate', async () => {
+  const pending = deferred<void>();
+  const failure = new Error('Late candidate hook failure');
+  const closeHook = vi.fn(() => pending.promise);
+  const plugin = { name: 'delayed-candidate', closeServer: closeHook };
+  const config = { plugins: [plugin] };
+  const close = vi.fn(async () => {
+    // The observer must retain the original failure even if native close absorbs it.
+    await Promise.allSettled([plugin.closeServer()]);
+  });
+  const candidate = { config, close, restart: vi.fn(async () => {}) };
+  mocks.create.mockImplementation(async (inline) => {
+    const register = inline.plugins[0].configureServer.handler;
+    const active = {
+      config: {},
+      close: closeVite,
+      listen,
+      async restart() {
+        register(candidate);
+        // Vite absorbs the close failure while handling the creation error.
+        await candidate.close().catch(() => {});
+      },
+    };
+    register(active);
+    return active;
+  });
+  const owner = (await startE2EWebserver({ setupScripts: [] }))!;
+  const restarting = owner.vite.restart().catch((error: unknown) => error);
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await restarting).toMatchObject({
+      message: 'E2E Vite retirement exceeded five seconds',
+    });
+    expect(closeHook).toHaveBeenCalledOnce();
+    expect(closeVite).not.toHaveBeenCalled();
+    const closing = owner.close().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.dbClose).not.toHaveBeenCalled();
+
+    pending.reject(failure);
+    expect(await closing).toBe(failure);
+    expect(close).toHaveBeenCalledOnce();
+    expect(closeHook).toHaveBeenCalledOnce();
+    expect(closeVite).toHaveBeenCalledOnce();
+    expect(mocks.dbClose).toHaveBeenCalledOnce();
+    expect(mocks.release).toHaveBeenCalledWith(config, true);
+  } finally {
+    pending.resolve();
+    await owner.close().catch(() => {});
+  }
+});
 it('logs a restart timeout once and exits zero after late cleanup succeeds during SIGTERM shutdown', async () => {
   const delayed = deferred<void>();
   const owner = await startCandidates({
@@ -1391,6 +1442,37 @@ it('retains a late cleanup failure during SIGTERM after the restart caller times
   await vi.advanceTimersByTimeAsync(0);
   await expect(owner.close()).rejects.toBe(failure);
   expect(exit).toHaveBeenCalledWith(1);
+});
+it('hard stops at the SIGTERM deadline when candidate retirement stays pending', async () => {
+  const pending = deferred<void>();
+  const close = vi.fn(() => pending.promise);
+  const owner = await startCandidates({ config: {}, close });
+  const restarting = owner.vite.restart().catch((error: unknown) => error);
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(close).toHaveBeenCalledOnce();
+    handlers.get('SIGTERM')!();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await restarting).toMatchObject({
+      message: 'E2E Vite retirement exceeded five seconds',
+    });
+    await vi.advanceTimersByTimeAsync(6_999);
+    expect(exit).not.toHaveBeenCalled();
+    expect(mocks.dbClose).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(console.error).toHaveBeenCalledWith(
+      'E2E webserver termination exceeded ten seconds'
+    );
+    expect(mocks.dbClose).not.toHaveBeenCalled();
+  } finally {
+    pending.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await owner.close().catch(() => {});
+  }
+  expect(close).toHaveBeenCalledOnce();
+  expect(mocks.dbClose).toHaveBeenCalledOnce();
 });
 
 type RestartTestServer = {
