@@ -1,3 +1,4 @@
+import { deepStrictEqual } from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import net, { type AddressInfo } from 'node:net';
@@ -430,7 +431,8 @@ it.each(['SIGINT', 'SIGTERM'] as const)(
         .poll(fixture.output, { timeout: 20_000 })
         .toContain('Fixture setup waiting');
       signalFixtureGroup(fixture.group, signal, inspectFixtureProcesses());
-      expect(await fixture.waitForExit()).toEqual([0, null]);
+      const exit = await fixture.waitForExit();
+      deepStrictEqual(exit, [0, null], fixture.output());
       expect(fixture.output()).not.toContain('E2E startup failed');
       await expectListenersClosed(fixture);
     } finally {
