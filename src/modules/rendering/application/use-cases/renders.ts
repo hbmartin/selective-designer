@@ -187,45 +187,6 @@ export type PlanOutcome =
   | RenderingForbidden
   | ImageNotFound;
 
-const loadRecipe = async (
-  deps: RenderingUseCaseDeps,
-  input: { currentUserId: UserId; imageId: ImageId; editSet?: EditSet }
-): Promise<
-  RenderingResult<
-    | { type: 'recipe'; recipe: RenderRecipe; source: SourceImage }
-    | RecipeProblem
-    | RenderingForbidden
-    | ImageNotFound
-  >
-> => {
-  const owned = await loadOwnedSource(deps, { ...input, action: 'update' });
-  if (owned.isError()) return Result.Error(owned.getError());
-  const ownedOutcome = owned.get();
-  if (ownedOutcome.type !== 'ok') return Result.Ok(ownedOutcome);
-  let editSet = input.editSet;
-  if (!editSet) {
-    const draft = await deps.renderRepository.findDraft(input.imageId);
-    if (draft.isError()) return Result.Error(draft.getError());
-    const draftOutcome = draft.get();
-    editSet =
-      draftOutcome.type === 'draft_found'
-        ? draftOutcome.draft.editSet
-        : { edits: [], prompt: '' };
-  }
-  const recipe = await resolveRecipe(deps, {
-    source: ownedOutcome.source,
-    editSet,
-  });
-  if (recipe.isError()) return Result.Error(recipe.getError());
-  const recipeOutcome = recipe.get();
-  if (recipeOutcome.type !== 'recipe') return Result.Ok(recipeOutcome);
-  return Result.Ok({
-    type: 'recipe',
-    recipe: recipeOutcome.recipe,
-    source: ownedOutcome.source,
-  });
-};
-
 /** Which models will run for the current draft, plus small-item warnings. */
 export async function previewPlan(
   deps: RenderingUseCaseDeps,
@@ -253,7 +214,11 @@ export async function previewPlan(
       const item = await deps.renderInputs.item(itemId);
       if (item.isError()) return Result.Error(item.getError());
       const itemOutcome = item.get();
-      if (itemOutcome.type === 'missing')
+      // Same rule as submit: only this design's items can be planned.
+      if (
+        itemOutcome.type === 'missing' ||
+        itemOutcome.item.designId !== ownedOutcome.source.designId
+      )
         return Result.Ok({ type: 'item_missing', editId: edit.id });
       const recipeItem = {
         itemId,
@@ -310,23 +275,83 @@ export type SubmitOutcome =
   | RenderingForbidden
   | ImageNotFound;
 
+export type BatchSubmitOutcome =
+  | SubmitOutcome
+  | { type: 'batch_placement_missing' };
+
+/**
+ * Ownership first, then a single draft read: a non-owner never learns whether
+ * a draft exists or its revision, and the recipe is built from the revision
+ * that was checked.
+ */
+const loadSubmittableDraft = async (
+  deps: RenderingUseCaseDeps,
+  input: { currentUserId: UserId; imageId: ImageId; revision: number }
+): Promise<
+  RenderingResult<
+    | { type: 'submittable'; source: SourceImage; draft: Draft | null }
+    | { type: 'draft_out_of_date' }
+    | RenderingForbidden
+    | ImageNotFound
+  >
+> => {
+  const owned = await loadOwnedSource(deps, { ...input, action: 'update' });
+  if (owned.isError()) return Result.Error(owned.getError());
+  const ownedOutcome = owned.get();
+  if (ownedOutcome.type !== 'ok') return Result.Ok(ownedOutcome);
+  const found = await deps.renderRepository.findDraft(input.imageId);
+  if (found.isError()) return Result.Error(found.getError());
+  const foundOutcome = found.get();
+  const draft = foundOutcome.type === 'draft_found' ? foundOutcome.draft : null;
+  if ((draft?.revision ?? 0) !== input.revision) {
+    return Result.Ok({ type: 'draft_out_of_date' });
+  }
+  return Result.Ok({ type: 'submittable', source: ownedOutcome.source, draft });
+};
+
+type PlannedSubmission = {
+  type: 'planned';
+  recipe: RenderRecipe;
+  plan: RenderPlan;
+};
+
+/**
+ * Pin the edit set to a recipe and plan it. Nothing is created yet, so a
+ * caller can check every submission before committing to any of them.
+ */
+const resolveSubmission = async (
+  deps: RenderingUseCaseDeps,
+  source: SourceImage,
+  editSet: EditSet
+): Promise<
+  RenderingResult<
+    PlannedSubmission | RecipeProblem | { type: 'no_models_can_render' }
+  >
+> => {
+  const recipe = await resolveRecipe(deps, { source, editSet });
+  if (recipe.isError()) return Result.Error(recipe.getError());
+  const recipeOutcome = recipe.get();
+  if (recipeOutcome.type !== 'recipe') return Result.Ok(recipeOutcome);
+  const plan = planRender(
+    recipeOutcome.recipe,
+    enabledModels(deps.enabledModelIds)
+  );
+  if (!plan.models.some((model) => model.decision === 'include')) {
+    return Result.Ok({ type: 'no_models_can_render' });
+  }
+  return Result.Ok({ type: 'planned', recipe: recipeOutcome.recipe, plan });
+};
+
 const createAndSchedule = async (
   deps: RenderingUseCaseDeps,
   input: {
     source: SourceImage;
-    recipe: RenderRecipe;
+    submission: PlannedSubmission;
     batchId: BatchId | null;
     batchOptionItemId: string | null;
   }
-): Promise<
-  RenderingResult<
-    { type: 'created'; renderId: RenderId } | { type: 'no_models_can_render' }
-  >
-> => {
-  const plan = planRender(input.recipe, enabledModels(deps.enabledModelIds));
-  if (!plan.models.some((model) => model.decision === 'include')) {
-    return Result.Ok({ type: 'no_models_can_render' });
-  }
+): Promise<RenderingResult<RenderId>> => {
+  const { recipe, plan } = input.submission;
   const results: NewRenderResult[] = [];
   for (const model of plan.models) {
     const id = newId(deps, toRenderResultId);
@@ -349,7 +374,7 @@ const createAndSchedule = async (
     renderSourceImageId: input.source.imageId,
     batchId: input.batchId,
     batchOptionItemId: input.batchOptionItemId,
-    recipe: input.recipe,
+    recipe,
     results,
     attemptStartedAt: deps.clock.now(),
   });
@@ -366,7 +391,7 @@ const createAndSchedule = async (
     event: 'rendering.render.submitted',
     details: { renderId: renderId.get(), models: results.length },
   });
-  return Result.Ok({ type: 'created', renderId: renderId.get() });
+  return Result.Ok(renderId.get());
 };
 
 /**
@@ -377,36 +402,35 @@ export async function submitRender(
   deps: RenderingUseCaseDeps,
   input: { currentUserId: UserId; imageId: ImageId; revision: number }
 ): Promise<RenderingResult<SubmitOutcome>> {
-  const draft = await deps.renderRepository.findDraft(input.imageId);
-  if (draft.isError()) return Result.Error(draft.getError());
-  const draftOutcome = draft.get();
-  const currentRevision =
-    draftOutcome.type === 'draft_found' ? draftOutcome.draft.revision : 0;
-  if (currentRevision !== input.revision)
-    return Result.Ok({ type: 'draft_out_of_date' });
-
-  const recipe = await loadRecipe(deps, input);
-  if (recipe.isError()) return Result.Error(recipe.getError());
-  const recipeOutcome = recipe.get();
-  if (recipeOutcome.type !== 'recipe') return Result.Ok(recipeOutcome);
+  const loaded = await loadSubmittableDraft(deps, input);
+  if (loaded.isError()) return Result.Error(loaded.getError());
+  const loadedOutcome = loaded.get();
+  if (loadedOutcome.type !== 'submittable') return Result.Ok(loadedOutcome);
+  const submission = await resolveSubmission(
+    deps,
+    loadedOutcome.source,
+    loadedOutcome.draft?.editSet ?? { edits: [], prompt: '' }
+  );
+  if (submission.isError()) return Result.Error(submission.getError());
+  const submissionOutcome = submission.get();
+  if (submissionOutcome.type !== 'planned') {
+    return Result.Ok(submissionOutcome);
+  }
   const created = await createAndSchedule(deps, {
-    source: recipeOutcome.source,
-    recipe: recipeOutcome.recipe,
+    source: loadedOutcome.source,
+    submission: submissionOutcome,
     batchId: null,
     batchOptionItemId: null,
   });
   if (created.isError()) return Result.Error(created.getError());
-  const createdOutcome = created.get();
-  if (createdOutcome.type !== 'created') return Result.Ok(createdOutcome);
-  return Result.Ok({
-    type: 'render_submitted',
-    renderIds: [createdOutcome.renderId],
-  });
+  return Result.Ok({ type: 'render_submitted', renderIds: [created.get()] });
 }
 
 /**
  * A batch: one render per item option for one placement edit; every other
- * edit stays the same.
+ * edit stays the same. Every option is resolved and planned before any render
+ * is created, so a problem with one option never leaves the others rendered
+ * (and billed) behind an error.
  */
 export async function submitBatch(
   deps: RenderingUseCaseDeps,
@@ -417,45 +441,56 @@ export async function submitBatch(
     placementEditId: string;
     optionItemIds: string[];
   }
-): Promise<RenderingResult<SubmitOutcome>> {
-  const draft = await deps.renderRepository.findDraft(input.imageId);
-  if (draft.isError()) return Result.Error(draft.getError());
-  const draftOutcome = draft.get();
-  if (
-    draftOutcome.type !== 'draft_found' ||
-    draftOutcome.draft.revision !== input.revision
-  ) {
-    return Result.Ok({ type: 'draft_out_of_date' });
-  }
-  const batchId = newId(deps, toBatchId);
-  if (batchId.isError()) return Result.Error(batchId.getError());
+): Promise<RenderingResult<BatchSubmitOutcome>> {
+  const loaded = await loadSubmittableDraft(deps, input);
+  if (loaded.isError()) return Result.Error(loaded.getError());
+  const loadedOutcome = loaded.get();
+  if (loadedOutcome.type !== 'submittable') return Result.Ok(loadedOutcome);
+  const { source, draft } = loadedOutcome;
+  if (!draft) return Result.Ok({ type: 'draft_out_of_date' });
 
-  const renderIds: RenderId[] = [];
+  // Edit ids are not guaranteed unique; varying an ambiguous or missing edit
+  // would render the same recipe once per option.
+  const targets = draft.editSet.edits.filter(
+    (edit) => edit.id === input.placementEditId
+  );
+  if (targets.length !== 1 || targets[0]?.kind !== 'placement') {
+    return Result.Ok({ type: 'batch_placement_missing' });
+  }
+
+  const submissions: { itemId: string; submission: PlannedSubmission }[] = [];
   for (const itemId of input.optionItemIds) {
     const editSet: EditSet = {
-      ...draftOutcome.draft.editSet,
-      edits: draftOutcome.draft.editSet.edits.map((edit) =>
+      ...draft.editSet,
+      edits: draft.editSet.edits.map((edit) =>
         edit.id === input.placementEditId && edit.kind === 'placement'
           ? { ...edit, itemId }
           : edit
       ),
     };
     // oxlint-disable-next-line no-await-in-loop -- options are few and ordered.
-    const recipe = await loadRecipe(deps, { ...input, editSet });
-    if (recipe.isError()) return Result.Error(recipe.getError());
-    const recipeOutcome = recipe.get();
-    if (recipeOutcome.type !== 'recipe') return Result.Ok(recipeOutcome);
+    const submission = await resolveSubmission(deps, source, editSet);
+    if (submission.isError()) return Result.Error(submission.getError());
+    const submissionOutcome = submission.get();
+    if (submissionOutcome.type !== 'planned') {
+      return Result.Ok(submissionOutcome);
+    }
+    submissions.push({ itemId, submission: submissionOutcome });
+  }
+
+  const batchId = newId(deps, toBatchId);
+  if (batchId.isError()) return Result.Error(batchId.getError());
+  const renderIds: RenderId[] = [];
+  for (const { itemId, submission } of submissions) {
     // oxlint-disable-next-line no-await-in-loop -- see above.
     const created = await createAndSchedule(deps, {
-      source: recipeOutcome.source,
-      recipe: recipeOutcome.recipe,
+      source,
+      submission,
       batchId: batchId.get(),
       batchOptionItemId: itemId,
     });
     if (created.isError()) return Result.Error(created.getError());
-    const createdOutcome = created.get();
-    if (createdOutcome.type !== 'created') return Result.Ok(createdOutcome);
-    renderIds.push(createdOutcome.renderId);
+    renderIds.push(created.get());
   }
   return Result.Ok({ type: 'render_submitted', renderIds });
 }
