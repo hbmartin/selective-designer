@@ -25,7 +25,10 @@ import type {
   SignedReadUrlOutcome,
 } from '@/modules/kernel/application/ports/object-storage';
 import type { ApplicationResult } from '@/modules/kernel/application/result';
-import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel/domain/attachment-file-name';
+import {
+  ATTACHMENT_FILE_NAME_MAX_LENGTH,
+  sanitizeAttachmentFileName,
+} from '@/modules/kernel/domain/attachment-file-name';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
 import { ObjectCopySourceError } from '@/modules/kernel/domain/errors/object-copy-source-error';
 import { isExcessiveRetryDelay } from '@/modules/kernel/domain/errors/retry-policy';
@@ -59,7 +62,7 @@ const ATTACHMENT_EXTENSION = /\.[A-Za-z0-9]{1,5}$/u;
  * cuts the stem so the extension survives.
  */
 const safeAttachmentFileName = (fileName: string) => {
-  const safe = fileName.replace(/[^A-Za-z0-9._-]+/gu, '-');
+  const safe = sanitizeAttachmentFileName(fileName);
   if (safe.length <= ATTACHMENT_FILE_NAME_MAX_LENGTH) return safe || 'download';
   const extension = ATTACHMENT_EXTENSION.exec(safe)?.[0] ?? '';
   return (

@@ -35,7 +35,10 @@ export {
   setPrompt,
   updateEdit,
 } from './presentation/editor/draft-store';
-export { zSubmitBatchInput } from './transport/http/rendering-handlers';
+export {
+  createRenderingHandlers,
+  zSubmitBatchInput,
+} from './transport/http/rendering-handlers';
 export {
   FAILURE_RECOVERY_MS,
   markFailedStep,

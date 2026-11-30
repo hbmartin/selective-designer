@@ -31,6 +31,7 @@ export {
   type RenderingUseCases,
 } from './factory';
 export type {
+  BatchSubmitResponse,
   DraftSaveResponse,
   PlanResponse,
   SubmitResponse,

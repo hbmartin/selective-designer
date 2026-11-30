@@ -121,10 +121,16 @@
     "batch": "Batch: try several items in one placement",
     "batchPlacement": "Placement to vary",
     "batchOptions": "Items to try",
+    "batchPlacementUnavailable": "That placement is no longer available. Choose another placement or render the current draft.",
+    "batchOptionsUnavailable": "The batch options changed. Choose new items or render the current draft.",
+    "chooseBatchOptions": "Select at least two items",
+    "single": "Single render",
     "submit": "Render",
     "submitBatch": "Render {{count}} variants",
     "submitted": "Render started.",
-    "outOfDate": "The draft changed; review and render again.",
+    "outOfDate": "The draft changed. Review it and render again.",
+    "reloadFailed": "Could not load the latest draft.",
+    "reloadDraft": "Reload draft",
     "failed": "Could not start the render."
   },
   "review": {

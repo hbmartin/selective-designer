@@ -28,16 +28,12 @@ export type RenderPlan = {
  * reference is skipped with a reason; edits are never silently dropped.
  */
 export const planRender = (
-  recipe: Pick<RenderRecipe, 'edits' | 'editMaskKey' | 'source'>,
+  recipe: Pick<RenderRecipe, 'edits' | 'source'> & { hasEditMask: boolean },
   models: readonly ModelSpec[]
 ): RenderPlan => {
-  const references = recipeReferences({
-    ...recipe,
-    prompt: '',
-    renderSourceImageId: '',
-  }).length;
+  const references = recipeReferences(recipe).length;
   const plans: ModelPlan[] = models.map((model) => {
-    const usesMask = model.targeting === 'mask' && recipe.editMaskKey !== null;
+    const usesMask = model.targeting === 'mask' && recipe.hasEditMask;
     const limit = usesMask ? model.maxReferencesWithMask : model.maxReferences;
     return references > limit
       ? {

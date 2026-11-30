@@ -526,6 +526,11 @@ it.each([
     expected: 'Villa-base-id1.png',
   },
   {
+    name: 'a long JPEG name',
+    fileName: `${'b'.repeat(150)}.jpg`,
+    expected: `${'b'.repeat(ATTACHMENT_FILE_NAME_MAX_LENGTH - 4)}.jpg`,
+  },
+  {
     name: 'an over-long name, keeping its extension',
     fileName: `${'é'.repeat(30)}${'a'.repeat(200)}.webp`,
     expected: `-${'a'.repeat(ATTACHMENT_FILE_NAME_MAX_LENGTH - 6)}.webp`,
