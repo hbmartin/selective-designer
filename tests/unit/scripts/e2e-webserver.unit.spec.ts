@@ -567,6 +567,75 @@ it('starts the CLI terminal budget for a provisional child interrupt before laun
   await vi.advanceTimersByTimeAsync(0);
 });
 
+function mockViteCreationFailure(failure: Error) {
+  mocks.create.mockImplementation(async (inline) => {
+    const server = {
+      config: {},
+      close: closeVite,
+      listen,
+      restart: vi.fn(async () => {}),
+    };
+    inline.plugins[0].configureServer.handler(server);
+    // Vite 8.4 closes a failed creation before rethrowing its original error.
+    await server.close().catch(() => {});
+    throw failure;
+  });
+}
+
+it('reports the original Vite creation failure before hard-stopping stuck cleanup', async () => {
+  const failure = new Error('Vite creation failed');
+  const release = deferred<void>();
+  closeVite.mockReturnValue(release.promise);
+  mockViteCreationFailure(failure);
+  const command = runE2EWebserverCommand({ setupScripts: [] });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(console.error).toHaveBeenCalledWith(
+      'E2E startup failed: Vite creation failed'
+    );
+    expect(exit).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(console.error).toHaveBeenCalledWith(
+      'E2E webserver termination exceeded ten seconds'
+    );
+    expect(mocks.dbClose).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await command;
+  }
+  expect(closeVite).toHaveBeenCalledOnce();
+  expect(mocks.dbClose).toHaveBeenCalledOnce();
+});
+
+it('retains late Vite creation cleanup failure after programmatic startup times out', async () => {
+  const failure = new Error('Vite creation failed');
+  const release = deferred<void>();
+  closeVite.mockReturnValue(release.promise);
+  mockViteCreationFailure(failure);
+  const starting = startE2EWebserver({ setupScripts: [] });
+  await Promise.all([
+    expect(starting).rejects.toBe(failure),
+    vi.advanceTimersByTimeAsync(10_000),
+  ]);
+  expect(exit).not.toHaveBeenCalled();
+  expect(mocks.dbClose).not.toHaveBeenCalled();
+  expect(handlers.has('SIGTERM')).toBe(true);
+
+  release.reject(new Error('Late Vite close failure'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(closeVite).toHaveBeenCalledOnce();
+  expect(mocks.dbClose).toHaveBeenCalledOnce();
+  expect(console.error).toHaveBeenCalledWith(
+    'E2E cleanup failed: Late Vite close failure'
+  );
+  expect(handlers.has('SIGTERM')).toBe(false);
+});
+
 it('retains programmatic startup handlers past timeout until underlying cleanup settles', async () => {
   const startupFailure = new Error('Startup failed');
   const release = deferred<void>();

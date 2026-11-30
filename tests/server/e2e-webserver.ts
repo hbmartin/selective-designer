@@ -23,6 +23,9 @@ const setupScripts = [
   'src/app/build-info/infrastructure/generate-build-info.ts',
 ] as const;
 
+const SHUTDOWN_BUDGET_MS = 10_000;
+const VITE_STARTUP_CLOSE_RESERVE_MS = 5_000;
+
 type OwnedViteInstance = {
   token: object;
   data?: {
@@ -137,6 +140,7 @@ async function startOwnedWebserver(
   const cancellation = createE2ERestartCancellation(() => stopped);
   let databaseCleanup: Promise<void> | undefined;
   let shutdown: Promise<void> | undefined;
+  let cleanupDeadline: number | undefined;
   let signalShutdown: Promise<never> | undefined;
   let startupFailure: { error: unknown } | undefined;
   let pendingChildSignal: E2ESetupSignal | undefined;
@@ -485,6 +489,9 @@ async function startOwnedWebserver(
     })();
     return serverCleanup;
   }
+  function getCleanupDeadline() {
+    return (cleanupDeadline ??= performance.now() + SHUTDOWN_BUDGET_MS);
+  }
   function close() {
     stopped = true;
     cancelQueued(cancellation.error());
@@ -502,7 +509,7 @@ async function startOwnedWebserver(
     void cleanup.catch(recordCleanupFailure);
     shutdown = beforeDeadline(
       cleanup,
-      performance.now() + 10_000,
+      getCleanupDeadline(),
       'E2E resource cleanup exceeded ten seconds'
     ).catch((error: unknown) => {
       recordCleanupFailure(error);
@@ -580,7 +587,14 @@ async function startOwnedWebserver(
           // Vite closes a failed server before its creation promise rejects.
           // Waiting for launcher shutdown here would wait on that same promise.
           if (context === startupContext) {
-            const { native, observed } = await closeInstance(token, 'shutdown');
+            commandTerminal?.begin();
+            // Reserve time for Vite to surface the creation error and for the
+            // launcher to report it before the shared shutdown deadline.
+            const { native, observed } = await beforeDeadline(
+              closeInstance(token, 'shutdown'),
+              getCleanupDeadline() - VITE_STARTUP_CLOSE_RESERVE_MS,
+              'E2E Vite startup cleanup exceeded five seconds'
+            );
             throwFailures(
               [...native, ...observed],
               'E2E Vite startup cleanup failed'

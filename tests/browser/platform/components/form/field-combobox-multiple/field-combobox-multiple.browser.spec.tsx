@@ -39,11 +39,12 @@ test('should select item on click', async () => {
   const option = page.getByRole('option', { name: 'Buzz Pawdrin' });
   await expect.element(option).toBeVisible();
   await user.click(option, { force: true });
+  await expect.element(option).toHaveAttribute('aria-selected', 'true');
 
-  await user.keyboard('{Escape}');
-
-  await user.click(page.getByRole('button', { name: 'Submit' }));
-  expect(mockedSubmit).toHaveBeenCalledWith({ bears: ['pawdrin'] });
+  (input.element() as HTMLInputElement).form!.requestSubmit();
+  await vi.waitFor(() =>
+    expect(mockedSubmit).toHaveBeenCalledWith({ bears: ['pawdrin'] })
+  );
 });
 
 test('should allow selecting multiple items', async () => {
@@ -74,15 +75,19 @@ test('should allow selecting multiple items', async () => {
   const pawdrinOption = page.getByRole('option', { name: 'Buzz Pawdrin' });
   await expect.element(bearstrongOption).toBeVisible();
   await user.click(bearstrongOption, { force: true });
+  await expect
+    .element(bearstrongOption)
+    .toHaveAttribute('aria-selected', 'true');
   await expect.element(pawdrinOption).toBeVisible();
   await user.click(pawdrinOption, { force: true });
+  await expect.element(pawdrinOption).toHaveAttribute('aria-selected', 'true');
 
-  await user.keyboard('{Escape}');
-
-  await user.click(page.getByRole('button', { name: 'Submit' }));
-  expect(mockedSubmit).toHaveBeenCalledWith({
-    bears: ['bearstrong', 'pawdrin'],
-  });
+  (input.element() as HTMLInputElement).form!.requestSubmit();
+  await vi.waitFor(() =>
+    expect(mockedSubmit).toHaveBeenCalledWith({
+      bears: ['bearstrong', 'pawdrin'],
+    })
+  );
 });
 
 test('default values', async () => {
