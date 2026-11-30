@@ -4,12 +4,13 @@ import { toObjectKey } from '@/modules/kernel/domain/ids';
 
 import type { RenderingResult, RenderingUseCaseDeps } from './types';
 import type { InputItem, MaskShape, SourceImage } from '../ports/ports';
-import type { Edit, EditSet } from '../../domain/edit-set';
-import type {
-  RecipeEdit,
-  RecipeItem,
-  RecipeRegion,
-  RenderRecipe,
+import { type Edit, type EditSet, isEmptyEditSet } from '../../domain/edit-set';
+import {
+  type RecipeEdit,
+  type RecipeItem,
+  recipeReferences,
+  type RecipeRegion,
+  type RenderRecipe,
 } from '../../domain/recipe';
 
 export type RecipeProblem =
@@ -29,14 +30,20 @@ const toRecipeItem = (item: InputItem): RecipeItem | null =>
       }
     : null;
 
-type Deps = Pick<
-  RenderingUseCaseDeps,
-  'renderInputs' | 'maskCompositor' | 'idGenerator'
->;
+type InputDeps = Pick<RenderingUseCaseDeps, 'renderInputs'>;
 
-type ItemLookup =
-  | { type: 'item'; item: RecipeItem }
-  | Extract<RecipeProblem, { type: 'item_missing' | 'item_not_ready' }>;
+export type RecipeInputs = {
+  recipe: Omit<RenderRecipe, 'editMaskKey'>;
+  shapes: MaskShape[];
+};
+
+type ResolvedRecipe = { type: 'recipe_inputs' } & RecipeInputs;
+
+type ItemLookupProblem = Extract<
+  RecipeProblem,
+  { type: 'item_missing' | 'item_not_ready' }
+>;
+type ItemLookup = { type: 'item'; item: RecipeItem } | ItemLookupProblem;
 type RegionLookup =
   | { type: 'region'; region: RecipeRegion }
   | Extract<RecipeProblem, { type: 'region_missing' }>;
@@ -45,7 +52,7 @@ type ResolvedEdit =
   | RecipeProblem;
 
 const loadItem = async (
-  deps: Deps,
+  deps: InputDeps,
   source: SourceImage,
   editId: string,
   itemId: string
@@ -67,7 +74,7 @@ const loadItem = async (
 };
 
 const loadRegion = async (
-  deps: Deps,
+  deps: InputDeps,
   source: SourceImage,
   editId: string,
   regionId: string
@@ -87,7 +94,7 @@ const loadRegion = async (
 
 /** Resolve one edit to pinned inputs and the mask shape it contributes. */
 const resolveEdit = async (
-  deps: Deps,
+  deps: InputDeps,
   source: SourceImage,
   edit: Edit
 ): Promise<RenderingResult<ResolvedEdit>> => {
@@ -169,18 +176,13 @@ const resolveEdit = async (
   });
 };
 
-/**
- * Pin every edit to concrete inputs (item versions, region masks), then
- * compose the edit mask. The result is the immutable render recipe.
- */
-export async function resolveRecipe(
-  deps: Deps,
+/** Pin edit versions and mask shapes without writing to storage. */
+export async function resolveRecipeInputs(
+  deps: InputDeps,
   input: { source: SourceImage; editSet: EditSet }
-): Promise<
-  RenderingResult<{ type: 'recipe'; recipe: RenderRecipe } | RecipeProblem>
-> {
+): Promise<RenderingResult<ResolvedRecipe | RecipeProblem>> {
   const { source, editSet } = input;
-  if (editSet.edits.length === 0 && !editSet.prompt.trim()) {
+  if (isEmptyEditSet(editSet)) {
     return Result.Ok({ type: 'nothing_to_render' });
   }
 
@@ -196,23 +198,8 @@ export async function resolveRecipe(
     shapes.push(outcome.shape);
   }
 
-  let editMaskKey: string | null = null;
-  if (shapes.length > 0) {
-    const raw = deps.idGenerator.createId();
-    if (raw.isError()) return Result.Error(raw.getError());
-    const key = toObjectKey(`edit-masks/${raw.get()}.png`);
-    if (key.isError()) return Result.Error(key.getError());
-    const composed = await deps.maskCompositor.composeEditMask({
-      size: { width: source.width, height: source.height },
-      shapes,
-      objectKey: key.get(),
-    });
-    if (composed.isError()) return Result.Error(composed.getError());
-    editMaskKey = composed.get().objectKey;
-  }
-
   return Result.Ok({
-    type: 'recipe',
+    type: 'recipe_inputs',
     recipe: {
       renderSourceImageId: source.imageId,
       source: {
@@ -222,7 +209,62 @@ export async function resolveRecipe(
       },
       edits,
       prompt: editSet.prompt,
-      editMaskKey,
     },
+    shapes,
   });
+}
+
+/** Vary the item without reloading the other edits or changing their shapes. */
+export async function resolvePlacementOption(
+  deps: InputDeps,
+  input: {
+    source: SourceImage;
+    base: RecipeInputs;
+    placementEditId: string;
+    itemId: string;
+  }
+): Promise<RenderingResult<ResolvedRecipe | ItemLookupProblem>> {
+  const { source, base, placementEditId, itemId } = input;
+  let item = recipeReferences(base.recipe).find(
+    (entry) => entry.itemId === itemId
+  );
+  if (!item) {
+    const loaded = await loadItem(deps, source, placementEditId, itemId);
+    if (loaded.isError()) return Result.Error(loaded.getError());
+    const outcome = loaded.get();
+    if (outcome.type !== 'item') return Result.Ok(outcome);
+    item = outcome.item;
+  }
+  const placementItem = item;
+  return Result.Ok({
+    type: 'recipe_inputs',
+    recipe: {
+      ...base.recipe,
+      edits: base.recipe.edits.map((edit) =>
+        edit.kind === 'placement' && edit.id === placementEditId
+          ? { ...edit, item: placementItem }
+          : edit
+      ),
+    },
+    shapes: base.shapes,
+  });
+}
+
+export async function composeRenderRecipe(
+  deps: Pick<RenderingUseCaseDeps, 'maskCompositor' | 'idGenerator'>,
+  { recipe, shapes }: RecipeInputs
+): Promise<RenderingResult<RenderRecipe>> {
+  if (shapes.length === 0) return Result.Ok({ ...recipe, editMaskKey: null });
+
+  const raw = deps.idGenerator.createId();
+  if (raw.isError()) return Result.Error(raw.getError());
+  const key = toObjectKey(`edit-masks/${raw.get()}.png`);
+  if (key.isError()) return Result.Error(key.getError());
+  const composed = await deps.maskCompositor.composeEditMask({
+    size: { width: recipe.source.width, height: recipe.source.height },
+    shapes,
+    objectKey: key.get(),
+  });
+  if (composed.isError()) return Result.Error(composed.getError());
+  return Result.Ok({ ...recipe, editMaskKey: composed.get().objectKey });
 }

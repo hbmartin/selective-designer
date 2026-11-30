@@ -319,6 +319,7 @@ const setup = (options: { enabledModelIds?: readonly string[] } = {}) => {
     rawPipeline,
     resultImages,
     resultOutputReferences,
+    renderInputs,
     storage,
     calls,
     renders,
@@ -423,6 +424,21 @@ describe('submitting renders', () => {
     expect(await ctx.submit()).toEqual({ type: 'nothing_to_render' });
   });
 
+  it('reads the draft once and creates no mask for a prompt-only render', async () => {
+    const ctx = setup();
+    await ctx.saveDraft({ edits: [], prompt: 'Dusk' });
+    const findDraft = vi.spyOn(ctx.renders.repository, 'findDraft');
+
+    renderedIds(await ctx.submit());
+
+    expect(findDraft).toHaveBeenCalledExactlyOnceWith(baseImageId);
+    expect(ctx.renders.renders[0]?.recipe).toMatchObject({
+      prompt: 'Dusk',
+      editMaskKey: null,
+    });
+    expect(ctx.storage.objects.size).toBe(0);
+  });
+
   it('reports items whose cut-out is not ready', async () => {
     const ctx = setup();
     ctx.addItem('chair', { referenceKey: null });
@@ -497,16 +513,42 @@ describe('submitting renders', () => {
       prompt: '',
     });
     expect(await ctx.submit()).toEqual({ type: 'no_models_can_render' });
+    expect(ctx.storage.objects.size).toBe(0);
     expect(ctx.renders.renders).toHaveLength(0);
   });
 
   it('creates one render per batch option, varying only that placement', async () => {
     const ctx = setup();
     for (const id of ['sofa', 'chair-a', 'chair-b']) ctx.addItem(id);
+    const mask = key('region-masks/door.png');
+    const box = { x: 0.1, y: 0.1, width: 0.2, height: 0.2 };
+    ctx.storage.objects.set(mask, {
+      bytes: encode({
+        width: 1,
+        height: 1,
+        data: Uint8Array.of(255),
+        channels: 1,
+      }),
+      contentType: 'image/png',
+    });
+    ctx.regions.set('door', {
+      regionId: 'door',
+      imageId: baseImageId,
+      carriedFromRegionId: null,
+      label: 'Door',
+      maskKey: mask,
+      box,
+    });
     await ctx.saveDraft({
-      edits: [placement('e1', 'sofa'), placement('e2', 'chair-a')],
+      edits: [
+        placement('e1', 'sofa'),
+        placement('e2', 'unavailable-original'),
+        { kind: 'removal', id: 'e3', regionId: 'door', note: '' },
+      ],
       prompt: '',
     });
+    const itemLookup = vi.spyOn(ctx.renderInputs, 'item');
+    const regionLookup = vi.spyOn(ctx.renderInputs, 'region');
     const ids = renderedIds(
       okValue(
         await ctx.useCases.submitBatch({
@@ -519,6 +561,13 @@ describe('submitting renders', () => {
       )
     );
     expect(ids).toHaveLength(2);
+    expect(ctx.scheduled.renders).toEqual(ids);
+    expect(itemLookup.mock.calls.flat()).toEqual([
+      'sofa',
+      'chair-a',
+      'chair-b',
+    ]);
+    expect(regionLookup).toHaveBeenCalledExactlyOnceWith('door');
     const [second, first] = ctx.renders.renders;
     expect(first?.batchId).toBe(second?.batchId);
     expect(first?.batchId).not.toBeNull();
@@ -526,19 +575,63 @@ describe('submitting renders', () => {
       'chair-a',
       'chair-b',
     ]);
-    expect(
-      second?.recipe.edits.map((e) =>
-        e.kind === 'placement' ? e.item.itemId : ''
-      )
-    ).toEqual(['sofa', 'chair-b']);
+    expect(first?.recipe.edits[0]).toEqual(second?.recipe.edits[0]);
+    expect(first?.recipe.edits[1]).toMatchObject({
+      item: { itemId: 'chair-a' },
+    });
+    expect(second?.recipe.edits[1]).toMatchObject({
+      item: { itemId: 'chair-b' },
+    });
+    expect(first?.recipe.edits[2]).toEqual(second?.recipe.edits[2]);
+    const firstMask = first?.recipe.editMaskKey ?? '';
+    const secondMask = second?.recipe.editMaskKey ?? '';
+    expect(firstMask).toMatch(/^edit-masks\//u);
+    expect(secondMask).toMatch(/^edit-masks\//u);
+    expect(firstMask).not.toBe(secondMask);
+    expect(ctx.storage.objects.get(firstMask)).toBeDefined();
+    expect(ctx.storage.objects.get(secondMask)).toEqual(
+      ctx.storage.objects.get(firstMask)
+    );
   });
 
-  it('creates no render when any batch option cannot render', async () => {
-    const ctx = setup();
-    for (const id of ['sofa', 'chair-a']) ctx.addItem(id);
-    ctx.addItem('chair-b', { referenceKey: null });
+  it.each(['item_missing', 'item_not_ready'] as const)(
+    'does not create a batch on %s',
+    async (problem) => {
+      const ctx = setup();
+      for (const id of ['sofa', 'chair-a']) ctx.addItem(id);
+      if (problem === 'item_not_ready')
+        ctx.addItem('chair-b', { referenceKey: null });
+      await ctx.saveDraft({
+        edits: [placement('e1', 'sofa'), placement('e2', 'chair-a')],
+        prompt: '',
+      });
+      expect(
+        okValue(
+          await ctx.useCases.submitBatch({
+            currentUserId: ownerId,
+            imageId: baseImageId,
+            revision: 1,
+            placementEditId: 'e2',
+            optionItemIds: ['chair-a', 'chair-b'],
+          })
+        )
+      ).toMatchObject({ type: problem, editId: 'e2' });
+      expect(ctx.storage.objects.size).toBe(0);
+      expect(ctx.renders.renders).toHaveLength(0);
+      expect(ctx.scheduled.renders).toHaveLength(0);
+    }
+  );
+
+  it('does not create a batch if a later option exceeds the reference limit', async () => {
+    const ctx = setup({ enabledModelIds: ['ideogram-4-5'] });
+    for (const id of ['a', 'b', 'c', 'd']) ctx.addItem(id);
     await ctx.saveDraft({
-      edits: [placement('e1', 'sofa'), placement('e2', 'chair-a')],
+      edits: [
+        placement('one', 'a'),
+        placement('two', 'b'),
+        placement('three', 'c'),
+        placement('vary', 'a'),
+      ],
       prompt: '',
     });
     expect(
@@ -547,15 +640,12 @@ describe('submitting renders', () => {
           currentUserId: ownerId,
           imageId: baseImageId,
           revision: 1,
-          placementEditId: 'e2',
-          optionItemIds: ['chair-a', 'chair-b'],
+          placementEditId: 'vary',
+          optionItemIds: ['a', 'd'],
         })
       )
-    ).toEqual({
-      type: 'item_not_ready',
-      editId: 'e2',
-      itemName: 'Item chair-b',
-    });
+    ).toEqual({ type: 'no_models_can_render' });
+    expect(ctx.storage.objects.size).toBe(0);
     expect(ctx.renders.renders).toHaveLength(0);
     expect(ctx.scheduled.renders).toHaveLength(0);
   });
@@ -572,7 +662,7 @@ describe('submitting renders', () => {
       await ctx.saveDraft({
         edits: [
           placement('e-twice', 'sofa'),
-          placement('e-twice', 'chair-a'),
+          { kind: 'removal', id: 'e-twice', regionId: 'r2', note: '' },
           { kind: 'removal', id: 'e-removal', regionId: 'r1', note: '' },
         ],
         prompt: '',
@@ -588,6 +678,7 @@ describe('submitting renders', () => {
           })
         )
       ).toEqual({ type: 'batch_placement_missing' });
+      expect(ctx.storage.objects.size).toBe(0);
       expect(ctx.renders.renders).toHaveLength(0);
       expect(ctx.scheduled.renders).toHaveLength(0);
     }
@@ -597,6 +688,7 @@ describe('submitting renders', () => {
     const ctx = setup();
     ctx.addItem('chair');
     await ctx.saveDraft({ edits: [placement('e1', 'chair')], prompt: '' });
+    const findDraft = vi.spyOn(ctx.renders.repository, 'findDraft');
     for (const revision of [0, 1, 2]) {
       expect(
         okValue(
@@ -614,11 +706,12 @@ describe('submitting renders', () => {
             imageId: baseImageId,
             revision,
             placementEditId: 'e1',
-            optionItemIds: ['chair', 'chair'],
+            optionItemIds: ['chair', 'other-chair'],
           })
         )
       ).toEqual({ type: 'image_not_found' });
     }
+    expect(findDraft).not.toHaveBeenCalled();
     expect(ctx.renders.renders).toHaveLength(0);
   });
 

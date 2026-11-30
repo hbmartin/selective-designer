@@ -16,13 +16,12 @@ import type {
   ScorecardRow,
 } from '../../application/use-cases/renders';
 import type { RecipeProblem } from '../../application/use-cases/resolve-recipe';
-import { zEditSet } from '../../domain/edit-set';
+import { MAX_BATCH_OPTIONS, zEditSet } from '../../domain/edit-set';
 import type { Draft } from '../../domain/render';
 import type { RenderPlan } from '../../domain/render-plan';
 import type { RenderingUseCases } from '../../factory';
 
 export const SCHEME_NAME_MAX_LENGTH = 120;
-export const MAX_BATCH_OPTIONS = 8;
 
 export const zImageInput = () => z.object({ imageId: zImageId() });
 export const zSaveDraftInput = () =>
@@ -73,6 +72,9 @@ export type SubmitResponse =
   | { type: 'draft_out_of_date' }
   | { type: 'no_models_can_render' }
   | RecipeProblemResponse;
+export type BatchSubmitResponse =
+  | SubmitResponse
+  | { type: 'batch_placement_missing' };
 
 const access = {
   rendering_forbidden: 'FORBIDDEN',
@@ -108,10 +110,8 @@ const toSubmitResponse = {
 
 const toBatchSubmitResponse = {
   ...toSubmitResponse,
-  // The revision matched, so the client's copy of the draft is what is
-  // wrong: the same refresh as a stale revision recovers.
-  batch_placement_missing: (): SubmitResponse => ({
-    type: 'draft_out_of_date',
+  batch_placement_missing: (): BatchSubmitResponse => ({
+    type: 'batch_placement_missing',
   }),
 } as const;
 

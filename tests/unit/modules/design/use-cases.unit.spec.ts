@@ -5,6 +5,7 @@ import {
   createFakeUploadIntentStore,
 } from '@tests/support/fake-kernel-ports';
 import { okValue } from '@tests/support/result';
+import { makeStrongTestSecret } from '@tests/support/test-secrets';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -14,6 +15,7 @@ import {
   toDesignName,
 } from '@/modules/design';
 import { AppError, ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel';
+import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
 import {
   toDesignId,
   toGeneratedId,
@@ -21,6 +23,18 @@ import {
   toUserId,
 } from '@/modules/kernel/domain/ids';
 import { unwrapParseResult } from '@/modules/kernel/testing';
+
+vi.mock('@/modules/kernel/infrastructure/config/storage', () => ({
+  getStorageConfig: () => ({
+    host: 'storage.example.test',
+    accessKeyId: 'test',
+    secretAccessKey: makeStrongTestSecret('s3'),
+    region: 'us-east-1',
+    forcePathStyle: true,
+    secure: true,
+    bucketName: 'test-bucket',
+  }),
+}));
 
 const ownerId = unwrapParseResult(toUserId('owner-1'));
 const otherId = unwrapParseResult(toUserId('owner-2'));
@@ -245,40 +259,52 @@ describe('design use cases', () => {
     );
     expect(download).toEqual({
       type: 'image_download_url',
-      url: expect.stringContaining(
-        `download=${encodeURIComponent('Lakeside Villa-base-id2.png')}`
-      ),
+      url: expect.stringContaining('download=Lakeside-Villa-base-id2.png'),
     });
   });
 
-  it('keeps the download suffix when the design name is at its maximum', async () => {
-    await rememberBaseUploads(ctx.intents);
-    const longName = okValue(toDesignName('L'.repeat(DESIGN_NAME_MAX_LENGTH)));
-    const created = okValue(
-      await ctx.useCases.create({
-        currentUserId: ownerId,
-        name: longName,
-        baseImage,
-      })
-    );
-    if (created.type !== 'design_created') throw new Error('not created');
-    const download = okValue(
-      await ctx.useCases.getImageDownloadUrl({
-        currentUserId: ownerId,
-        imageId: created.design.baseImage.id,
-      })
-    );
-    // The name is cut so the whole filename fits the adapter's cap.
-    const suffix = '-base-id2.png';
-    const fileName =
-      'L'.repeat(ATTACHMENT_FILE_NAME_MAX_LENGTH - suffix.length) + suffix;
-    expect(download).toEqual({
-      type: 'image_download_url',
-      url: expect.stringMatching(
-        new RegExp(`[?&]download=${fileName.replace('.', '\\.')}$`, 'u')
+  it.each([
+    {
+      label: 'a maximum-length ASCII name',
+      designName: 'L'.repeat(DESIGN_NAME_MAX_LENGTH),
+      expectedStem: 'L'.repeat(
+        ATTACHMENT_FILE_NAME_MAX_LENGTH - '-base-id2.png'.length
       ),
-    });
-  });
+    },
+    {
+      label: 'a mixed Unicode and ASCII name',
+      designName: '🏠'.repeat(55) + ' Kitchen',
+      expectedStem: '-Kitchen',
+    },
+  ])(
+    'keeps the signed filename stem and suffix for $label',
+    async ({ designName, expectedStem }) => {
+      await rememberBaseUploads(ctx.intents);
+      const created = okValue(
+        await ctx.useCases.create({
+          currentUserId: ownerId,
+          name: okValue(toDesignName(designName)),
+          baseImage,
+        })
+      );
+      if (created.type !== 'design_created') throw new Error('not created');
+      const signer = new BetterUploadObjectStorage();
+      vi.spyOn(ctx.storage.storage, 'createSignedReadUrl').mockImplementation(
+        (input) => signer.createSignedReadUrl(input)
+      );
+      const download = okValue(
+        await ctx.useCases.getImageDownloadUrl({
+          currentUserId: ownerId,
+          imageId: created.design.baseImage.id,
+        })
+      );
+      if (download.type !== 'image_download_url')
+        throw new Error('no download URL');
+      expect(
+        new URL(download.url).searchParams.get('response-content-disposition')
+      ).toBe(`attachment; filename="${expectedStem}-base-id2.png"`);
+    }
+  );
 
   it('archives with the clock time and restores', async () => {
     await rememberBaseUploads(ctx.intents);

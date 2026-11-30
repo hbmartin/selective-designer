@@ -65,15 +65,22 @@ describe('model catalog', () => {
 
 describe('planRender', () => {
   const all = enabledModels(modelIds);
+  const planInputs = (edits: RenderRecipe['edits']) => ({
+    ...recipe(edits),
+    hasEditMask: edits.length > 0,
+  });
 
   it('includes every model for a small edit set', () => {
-    const plan = planRender(recipe([placement(1)]), all);
+    const plan = planRender(planInputs([placement(1)]), all);
     expect(plan.models.every((m) => m.decision === 'include')).toBe(true);
     expect(plan.warnings).toEqual([]);
   });
 
   it('skips Ideogram above three references with a mask, with the counts', () => {
-    const plan = planRender(recipe([1, 2, 3, 4].map((n) => placement(n))), all);
+    const plan = planRender(
+      planInputs([1, 2, 3, 4].map((n) => placement(n))),
+      all
+    );
     expect(plan.models.find((m) => m.modelId === 'ideogram-4-5')).toEqual({
       modelId: 'ideogram-4-5',
       decision: 'skip',
@@ -88,13 +95,13 @@ describe('planRender', () => {
     const krea = enabledModels(['krea-3']);
     expect(
       planRender(
-        recipe(Array.from({ length: 7 }, (_, n) => placement(n))),
+        planInputs(Array.from({ length: 7 }, (_, n) => placement(n))),
         krea
       ).models
     ).toEqual([{ modelId: 'krea-3', decision: 'include' }]);
     expect(
       planRender(
-        recipe(Array.from({ length: 8 }, (_, n) => placement(n))),
+        planInputs(Array.from({ length: 8 }, (_, n) => placement(n))),
         krea
       ).models
     ).toEqual([
@@ -110,7 +117,7 @@ describe('planRender', () => {
 
   it('skips models that cannot take ten references', () => {
     const plan = planRender(
-      recipe([...Array(10).keys()].map((n) => placement(n))),
+      planInputs([...Array(10).keys()].map((n) => placement(n))),
       all
     );
     expect(plan.models.map((m) => [m.modelId, m.decision])).toEqual([
@@ -123,7 +130,7 @@ describe('planRender', () => {
 
   it('counts a reused item version once', () => {
     const plan = planRender(
-      recipe([
+      planInputs([
         placement(1),
         { ...placement(1), id: 'edit-2' },
         placement(2),
@@ -137,7 +144,7 @@ describe('planRender', () => {
   it('warns about placements smaller than a model can render reliably', () => {
     // 0.01 × 2000 = 20 px wide: below every model's minimum.
     const plan = planRender(
-      recipe([placement(1, { x: 0.5, y: 0.5, width: 0.01, height: 0.1 })]),
+      planInputs([placement(1, { x: 0.5, y: 0.5, width: 0.01, height: 0.1 })]),
       all
     );
     expect(plan.warnings.map((w) => w.modelId)).toEqual(modelIds);

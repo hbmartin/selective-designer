@@ -84,7 +84,7 @@ One render recipe sent to every enabled model.
 _Avoid_: Generation, run, job
 
 **Batch**:
-Several renders that differ only in which item fills one placement.
+Several renders from the same draft revision that differ only in which item fills one placement.
 
 **Render result**:
 The image one model returned for a render.

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BrushIcon,
   LassoIcon,
@@ -38,7 +38,10 @@ import {
   ITEM_DRAG_TYPE,
 } from './editor-types';
 import { RenderDialog } from './render-dialog';
-import { useDraftAutosave } from './use-draft-autosave';
+import {
+  type DraftSubmissionSnapshot,
+  useDraftAutosave,
+} from './use-draft-autosave';
 import { renderingQueries } from '../wired-queries';
 import type { RenderSourceView } from '../../application/use-cases/renders';
 import {
@@ -256,6 +259,8 @@ const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
   const { t } = useTranslation(['rendering']);
+  const scopeKey = useCurrentScopeKey();
+  const queryClient = useQueryClient();
   const { store, source } = props;
   const editSet = useStore(store, (state) => state.editSet);
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
@@ -269,6 +274,21 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const reloadDraftAction = async (snapshot: DraftSubmissionSnapshot) => {
+    const latest = await queryClient.fetchQuery({
+      ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
+      staleTime: 0,
+    });
+    const current = store.getState();
+    if (
+      current.version === snapshot.version &&
+      current.savedVersion === snapshot.version &&
+      current.revision === snapshot.revision
+    ) {
+      current.load(latest);
+    }
+  };
 
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),
@@ -666,8 +686,10 @@ const EditorBody = (
           onOpenChange={setRenderOpen}
           imageId={props.imageId}
           editSet={editSet}
+          draftVersion={autosave.version}
           items={items}
-          flush={autosave.flush}
+          flushAction={autosave.flushAction}
+          reloadDraftAction={reloadDraftAction}
           onSubmitted={props.onSubmitted}
         />
       </aside>

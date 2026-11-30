@@ -1,0 +1,299 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { okValue } from '@tests/support/result';
+import { page } from '@tests/utils';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { render } from 'vitest-browser-react';
+
+import i18n from '@/platform/lib/i18n';
+
+import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
+import { type Draft, modelIds } from '@/modules/rendering';
+import { RenderingEditor } from '@/modules/rendering/presentation';
+
+const rpc = vi.hoisted(() => ({
+  source: vi.fn(),
+  draft: vi.fn(),
+  save: vi.fn(),
+  preview: vi.fn(),
+  single: vi.fn(),
+  batch: vi.fn(),
+}));
+
+vi.mock('@/modules/auth/client', () => ({
+  useCurrentScopeKey: () => okValue(toScopeKey('owner')),
+}));
+vi.mock('@/modules/rendering/server', () => ({
+  renderSourceGet: rpc.source,
+  renderDraftGet: rpc.draft,
+  renderDraftSave: rpc.save,
+  renderPlanPreview: rpc.preview,
+  renderSubmit: rpc.single,
+  renderSubmitBatch: rpc.batch,
+  renderDraftFromOriginal: vi.fn(),
+  renderGet: vi.fn(),
+  renderResultNameScheme: vi.fn(),
+  renderResultPrefer: vi.fn(),
+  renderResultRetry: vi.fn(),
+  renderScorecardGet: vi.fn(),
+  rendersGet: vi.fn(),
+}));
+
+const imageId = okValue(toImageId('base'));
+const designId = okValue(toDesignId('design'));
+const box = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+const placement = {
+  kind: 'placement' as const,
+  id: 'placement',
+  itemId: 'chair-a',
+  box,
+  rotationDeg: 0,
+  note: '',
+};
+const removal = {
+  kind: 'removal' as const,
+  id: 'removal',
+  regionId: 'region',
+  note: '',
+};
+const draft = (revision: number, editSet: Draft['editSet']): Draft => ({
+  designId,
+  renderSourceImageId: imageId,
+  revision,
+  editSet,
+  updatedAt: new Date('2026-11-01T00:00:00Z'),
+});
+const initial = draft(1, { edits: [placement, removal], prompt: '' });
+const success = { type: 'submitted', renderIds: ['render'] };
+const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
+const placementUnavailable =
+  'That placement is no longer available. Choose another placement or render the current draft.';
+const draftChanged = 'The draft changed. Review it and render again.';
+
+beforeEach(async () => {
+  vi.resetAllMocks();
+  await i18n.changeLanguage('en');
+  rpc.source.mockResolvedValue({
+    imageId,
+    designId,
+    url: pixel,
+    width: 800,
+    height: 600,
+  });
+  rpc.draft.mockResolvedValue(initial);
+  rpc.save.mockImplementation(async ({ data }) => ({
+    type: 'saved',
+    draft: draft(data.revision + 1, data.editSet),
+  }));
+  rpc.preview.mockResolvedValue({
+    type: 'plan',
+    plan: {
+      models: modelIds.map((modelId) => ({ modelId, decision: 'include' })),
+      warnings: [],
+    },
+  });
+  rpc.single.mockResolvedValue(success);
+  rpc.batch.mockResolvedValue(success);
+});
+
+const mountEditor = async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const onSubmitted = vi.fn();
+  const editor = (itemIds: string[]) => (
+    <QueryClientProvider client={client}>
+      <RenderingEditor
+        imageId={imageId}
+        items={itemIds.map((id) => ({
+          id,
+          name: id,
+          kind: 'product',
+          category: '',
+          imageUrl: pixel,
+          imageSize: null,
+          ready: true,
+        }))}
+        regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
+        onSegmentAt={vi.fn()}
+        onCreateRegion={vi.fn()}
+        onSubmitted={onSubmitted}
+      />
+    </QueryClientProvider>
+  );
+  const view = await render(editor(['chair-a', 'chair-b']));
+  return {
+    onSubmitted,
+    changeItems: (itemIds: string[]) => view.rerender(editor(itemIds)),
+  };
+};
+
+const openRender = page.getByTestId('open-render');
+const dialog = page.getByTestId('render-dialog');
+const confirm = page.getByTestId('render-submit');
+const placementSelect = dialog.getByRole('combobox', {
+  name: 'Placement to vary',
+});
+
+const chooseBatch = async () => {
+  await dialog.getByText('Batch: try several items in one placement').click();
+  await placementSelect.selectOptions('placement');
+  await expect.element(confirm).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: 'chair-b' }).click();
+  await expect.element(confirm).toHaveTextContent('Render 2 variants');
+};
+
+it.each([
+  { viewport: 'desktop', width: 1200, height: 800 },
+  { viewport: 'mobile', width: 390, height: 640 },
+])(
+  'clears a deleted placement before reopening the dialog on $viewport',
+  async ({ width, height }) => {
+    await page.viewport(width, height);
+    const { onSubmitted } = await mountEditor();
+    await openRender.click();
+    await chooseBatch();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await page
+      .getByTestId('editor-edit')
+      .first()
+      .getByRole('button', { name: 'Delete edit' })
+      .click();
+
+    await openRender.click();
+    await expect
+      .element(dialog.getByRole('status'))
+      .toHaveTextContent(placementUnavailable);
+    await expect.element(placementSelect).not.toBeInTheDocument();
+    await expect.element(confirm).toHaveTextContent('Render');
+    const bounds = dialog.element().getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(0);
+    expect(bounds.bottom).toBeLessThanOrEqual(height);
+    expect(bounds.width).toBeLessThanOrEqual(width);
+    expect(rpc.single).not.toHaveBeenCalled();
+    expect(rpc.batch).not.toHaveBeenCalled();
+
+    await confirm.click();
+    await vi.waitFor(() =>
+      expect(onSubmitted).toHaveBeenCalledWith(['render'])
+    );
+    expect(rpc.single).toHaveBeenCalledExactlyOnceWith({
+      data: { imageId, revision: 2 },
+    });
+    expect(rpc.batch).not.toHaveBeenCalled();
+  }
+);
+
+it.each(['single', 'batch'] as const)(
+  'requires a fresh %s confirmation when an in-flight autosave replaces the draft',
+  async (mode) => {
+    const { onSubmitted } = await mountEditor();
+    const saved = Promise.withResolvers<{ type: 'conflict'; draft: Draft }>();
+    rpc.save.mockReturnValueOnce(saved.promise);
+    await page
+      .getByRole('textbox', { name: 'Notes for every model' })
+      .fill('Local note');
+    await openRender.click();
+    if (mode === 'batch') await chooseBatch();
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
+      timeout: 2500,
+    });
+
+    await confirm.click();
+    await expect.element(confirm).toHaveAttribute('aria-busy', 'true');
+    (confirm.element() as HTMLButtonElement).click();
+    saved.resolve({
+      type: 'conflict',
+      draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
+    });
+    await expect
+      .element(dialog.getByRole('status'))
+      .toHaveTextContent(draftChanged);
+    expect(rpc.single).not.toHaveBeenCalled();
+    expect(rpc.batch).not.toHaveBeenCalled();
+    expect(rpc.save).toHaveBeenCalledOnce();
+    await vi.waitFor(() =>
+      expect(rpc.preview).toHaveBeenCalledWith({
+        data: { imageId, editSet: { ...initial.editSet, prompt: 'Other tab' } },
+      })
+    );
+
+    await confirm.click();
+    await vi.waitFor(() =>
+      expect(onSubmitted).toHaveBeenCalledWith(['render'])
+    );
+    const args =
+      mode === 'batch'
+        ? {
+            imageId,
+            revision: 2,
+            placementEditId: placement.id,
+            optionItemIds: ['chair-a', 'chair-b'],
+          }
+        : { imageId, revision: 2 };
+    expect(rpc[mode]).toHaveBeenCalledExactlyOnceWith({ data: args });
+  }
+);
+
+it('blocks submission until a failed latest-draft refresh is retried', async () => {
+  const { onSubmitted } = await mountEditor();
+  const latest = draft(2, { edits: [removal], prompt: 'Latest draft' });
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft
+    .mockRejectedValueOnce(new Error('Draft unavailable'))
+    .mockResolvedValue(latest);
+
+  await openRender.click();
+  await confirm.click();
+  await expect
+    .element(dialog.getByRole('alert'))
+    .toHaveTextContent('Could not load the latest draft.');
+  await expect.element(confirm).toBeDisabled();
+
+  await dialog.getByRole('button', { name: 'Reload draft' }).click();
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(draftChanged);
+  await expect.element(dialog.getByRole('alert')).not.toBeInTheDocument();
+  expect(rpc.single).toHaveBeenCalledOnce();
+  await vi.waitFor(() =>
+    expect(rpc.preview).toHaveBeenCalledWith({
+      data: { imageId, editSet: latest.editSet },
+    })
+  );
+  await confirm.click();
+  await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(['render']));
+  expect(rpc.single).toHaveBeenLastCalledWith({
+    data: { imageId, revision: 2 },
+  });
+});
+
+it('clears the selection after the server rejects the placement', async () => {
+  await mountEditor();
+  rpc.batch.mockResolvedValueOnce({ type: 'batch_placement_missing' });
+
+  await openRender.click();
+  await chooseBatch();
+  await confirm.click();
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(placementUnavailable);
+  await expect.element(placementSelect).toHaveValue('');
+  await expect.element(confirm).toHaveTextContent('Render');
+  expect(rpc.batch).toHaveBeenCalledOnce();
+  expect(rpc.single).not.toHaveBeenCalled();
+});
+
+it('clears an incomplete batch when only one ready item remains', async () => {
+  const { changeItems } = await mountEditor();
+  await openRender.click();
+  await dialog.getByText('Batch: try several items in one placement').click();
+  await placementSelect.selectOptions('placement');
+  await expect.element(confirm).toBeDisabled();
+
+  await changeItems(['chair-a']);
+  await expect.element(placementSelect).not.toBeInTheDocument();
+  await expect.element(confirm).toHaveTextContent('Render');
+  await expect.element(confirm).toBeEnabled();
+  expect(rpc.single).not.toHaveBeenCalled();
+  expect(rpc.batch).not.toHaveBeenCalled();
+});

@@ -56,6 +56,7 @@ export type Edit = z.infer<ReturnType<typeof zEdit>>;
 export type EditKind = Edit['kind'];
 
 export const MAX_EDITS = 20;
+export const MAX_BATCH_OPTIONS = 8;
 export const PROMPT_MAX_LENGTH = 2000;
 
 export const zEditSet = () =>
@@ -69,3 +70,12 @@ export type EditSet = z.infer<ReturnType<typeof zEditSet>>;
 
 export const isEmptyEditSet = (editSet: EditSet) =>
   editSet.edits.length === 0 && editSet.prompt.trim().length === 0;
+
+export const findBatchPlacement = (
+  editSet: EditSet,
+  placementEditId: string
+) => {
+  const matches = editSet.edits.filter((edit) => edit.id === placementEditId);
+  const [edit] = matches;
+  return matches.length === 1 && edit?.kind === 'placement' ? edit : undefined;
+};

@@ -56,7 +56,9 @@ export type RenderRecipe = {
   editMaskKey: string | null;
 };
 
-export const recipeReferences = (recipe: RenderRecipe): RecipeItem[] => {
+export const recipeReferences = (
+  recipe: Pick<RenderRecipe, 'edits'>
+): RecipeItem[] => {
   const seen = new Set<string>();
   const items: RecipeItem[] = [];
   for (const edit of recipe.edits) {

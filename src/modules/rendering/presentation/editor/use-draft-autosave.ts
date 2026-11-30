@@ -11,6 +11,11 @@ import { renderingQueries } from '../wired-queries';
 
 const AUTOSAVE_DELAY_MS = 800;
 
+export type DraftSubmissionSnapshot = { version: number; revision: number };
+export type FlushDraftOutcome =
+  | { type: 'ready'; snapshot: DraftSubmissionSnapshot }
+  | { type: 'draft_changed' };
+
 /**
  * Debounced autosave against the draft revision. A conflict (another tab
  * saved first) replaces the local draft with the stored one.
@@ -22,12 +27,15 @@ export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
   const { mutateAsync: saveDraft, isPending: isSaving } = useMutation(
     renderingQueries.saveDraft()
   );
-  const inFlight = useRef<Promise<number> | null>(null);
+  const inFlight = useRef<Promise<void> | null>(null);
 
-  const saveNow = useCallback(async (): Promise<number> => {
-    if (inFlight.current) await inFlight.current.catch(() => undefined);
+  const saveNow = useCallback(async (): Promise<void> => {
+    while (inFlight.current) {
+      // oxlint-disable-next-line no-await-in-loop -- another waiter can start a save first.
+      await inFlight.current.catch(() => undefined);
+    }
     const state = store.getState();
-    if (state.version === state.savedVersion) return state.revision;
+    if (state.version === state.savedVersion) return;
     const attempt = (async () => {
       const savingVersion = state.version;
       const response = await saveDraft({
@@ -37,19 +45,31 @@ export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
       });
       if (response.type === 'saved') {
         store.getState().markSaved(response.draft.revision, savingVersion);
-        return response.draft.revision;
+        return;
       }
       store.getState().load(response.draft);
       toast.info(t('rendering:editor.draftReloaded'));
-      return response.draft.revision;
     })();
     inFlight.current = attempt;
     try {
-      return await attempt;
+      await attempt;
     } finally {
       if (inFlight.current === attempt) inFlight.current = null;
     }
   }, [imageId, saveDraft, store, t]);
+
+  const flushAction = async (
+    expectedVersion: number
+  ): Promise<FlushDraftOutcome> => {
+    if (store.getState().version !== expectedVersion) {
+      return { type: 'draft_changed' };
+    }
+    await saveNow();
+    const { version, savedVersion, revision } = store.getState();
+    return version === expectedVersion && version === savedVersion
+      ? { type: 'ready', snapshot: { version, revision } }
+      : { type: 'draft_changed' };
+  };
 
   useEffect(() => {
     if (version === savedVersion) return;
@@ -60,8 +80,8 @@ export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
   }, [version, savedVersion, saveNow, t]);
 
   return {
-    /** Save pending changes now and return the stored revision. */
-    flush: saveNow,
+    flushAction,
+    version,
     isSaving,
     isDirty: version !== savedVersion,
   };

@@ -1,6 +1,9 @@
 import { Result } from '@bloodyowl/boxed';
 
-import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel/domain/attachment-file-name';
+import {
+  ATTACHMENT_FILE_NAME_MAX_LENGTH,
+  sanitizeAttachmentFileName,
+} from '@/modules/kernel/domain/attachment-file-name';
 import type { ImageId, UserId } from '@/modules/kernel/domain/ids';
 
 import { checkDesignPermission } from './design-access';
@@ -54,10 +57,9 @@ export async function getImageDownloadUrl(
 
   const extension =
     EXTENSION_BY_TYPE[outcome.image.originalContentType] ?? 'png';
-  // Shorten only the user-chosen name so the kind, id and extension survive
-  // the storage adapter's length cap.
+  // Measure the ASCII name that the storage adapter will use.
   const suffix = `-${outcome.image.kind}-${outcome.image.id}.${extension}`;
-  const stem = outcome.designName.slice(
+  const stem = sanitizeAttachmentFileName(outcome.designName).slice(
     0,
     Math.max(0, ATTACHMENT_FILE_NAME_MAX_LENGTH - suffix.length)
   );
