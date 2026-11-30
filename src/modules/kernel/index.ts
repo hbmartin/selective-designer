@@ -10,6 +10,7 @@ export * from './application/ports/provider-call-log';
 export type * from './application/ports/transaction-runner';
 export type * from './application/ports/upload-intent-store';
 export * from './application/result';
+export * from './domain/attachment-file-name';
 export * from './domain/errors/app-error';
 export * from './domain/errors/configuration-error';
 export * from './domain/errors/domain-error';

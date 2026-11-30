@@ -25,6 +25,7 @@ import type {
   SignedReadUrlOutcome,
 } from '@/modules/kernel/application/ports/object-storage';
 import type { ApplicationResult } from '@/modules/kernel/application/result';
+import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel/domain/attachment-file-name';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
 import { ObjectCopySourceError } from '@/modules/kernel/domain/errors/object-copy-source-error';
 import { isExcessiveRetryDelay } from '@/modules/kernel/domain/errors/retry-policy';
@@ -51,9 +52,21 @@ const storageError = (code: string, message: string, cause?: unknown) =>
 const isNotFoundError = (error: unknown) =>
   error instanceof Error && /\b404\b|NoSuchKey|not found/iu.test(error.message);
 
-/** RFC 6266 filename: ASCII only, no quotes or path separators. */
-const safeAttachmentFileName = (fileName: string) =>
-  fileName.replace(/[^A-Za-z0-9._-]+/gu, '-').slice(0, 120) || 'download';
+const ATTACHMENT_EXTENSION = /\.[A-Za-z0-9]{1,5}$/u;
+
+/**
+ * RFC 6266 filename: ASCII only, no quotes or path separators. Truncation
+ * cuts the stem so the extension survives.
+ */
+const safeAttachmentFileName = (fileName: string) => {
+  const safe = fileName.replace(/[^A-Za-z0-9._-]+/gu, '-');
+  if (safe.length <= ATTACHMENT_FILE_NAME_MAX_LENGTH) return safe || 'download';
+  const extension = ATTACHMENT_EXTENSION.exec(safe)?.[0] ?? '';
+  return (
+    safe.slice(0, ATTACHMENT_FILE_NAME_MAX_LENGTH - extension.length) +
+    extension
+  );
+};
 
 const createUploadClient = () => {
   const config = getStorageConfig();

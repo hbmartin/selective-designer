@@ -533,6 +533,111 @@ describe('submitting renders', () => {
     ).toEqual(['sofa', 'chair-b']);
   });
 
+  it('creates no render when any batch option cannot render', async () => {
+    const ctx = setup();
+    for (const id of ['sofa', 'chair-a']) ctx.addItem(id);
+    ctx.addItem('chair-b', { referenceKey: null });
+    await ctx.saveDraft({
+      edits: [placement('e1', 'sofa'), placement('e2', 'chair-a')],
+      prompt: '',
+    });
+    expect(
+      okValue(
+        await ctx.useCases.submitBatch({
+          currentUserId: ownerId,
+          imageId: baseImageId,
+          revision: 1,
+          placementEditId: 'e2',
+          optionItemIds: ['chair-a', 'chair-b'],
+        })
+      )
+    ).toEqual({
+      type: 'item_not_ready',
+      editId: 'e2',
+      itemName: 'Item chair-b',
+    });
+    expect(ctx.renders.renders).toHaveLength(0);
+    expect(ctx.scheduled.renders).toHaveLength(0);
+  });
+
+  it.each([
+    { name: 'an unknown edit', placementEditId: 'e-unknown' },
+    { name: 'a removal edit', placementEditId: 'e-removal' },
+    { name: 'an ambiguous edit id', placementEditId: 'e-twice' },
+  ])(
+    'creates no render when the batch varies $name',
+    async ({ placementEditId }) => {
+      const ctx = setup();
+      for (const id of ['sofa', 'chair-a', 'chair-b']) ctx.addItem(id);
+      await ctx.saveDraft({
+        edits: [
+          placement('e-twice', 'sofa'),
+          placement('e-twice', 'chair-a'),
+          { kind: 'removal', id: 'e-removal', regionId: 'r1', note: '' },
+        ],
+        prompt: '',
+      });
+      expect(
+        okValue(
+          await ctx.useCases.submitBatch({
+            currentUserId: ownerId,
+            imageId: baseImageId,
+            revision: 1,
+            placementEditId,
+            optionItemIds: ['chair-a', 'chair-b'],
+          })
+        )
+      ).toEqual({ type: 'batch_placement_missing' });
+      expect(ctx.renders.renders).toHaveLength(0);
+      expect(ctx.scheduled.renders).toHaveLength(0);
+    }
+  );
+
+  it('checks ownership before revealing anything about the draft', async () => {
+    const ctx = setup();
+    ctx.addItem('chair');
+    await ctx.saveDraft({ edits: [placement('e1', 'chair')], prompt: '' });
+    for (const revision of [0, 1, 2]) {
+      expect(
+        okValue(
+          await ctx.useCases.submitRender({
+            currentUserId: strangerId,
+            imageId: baseImageId,
+            revision,
+          })
+        )
+      ).toEqual({ type: 'image_not_found' });
+      expect(
+        okValue(
+          await ctx.useCases.submitBatch({
+            currentUserId: strangerId,
+            imageId: baseImageId,
+            revision,
+            placementEditId: 'e1',
+            optionItemIds: ['chair', 'chair'],
+          })
+        )
+      ).toEqual({ type: 'image_not_found' });
+    }
+    expect(ctx.renders.renders).toHaveLength(0);
+  });
+
+  it('does not plan with items from another design', async () => {
+    const ctx = setup();
+    ctx.addItem('foreign', {
+      designId: unwrapParseResult(toDesignId('design-2')),
+    });
+    expect(
+      okValue(
+        await ctx.useCases.previewPlan({
+          currentUserId: ownerId,
+          imageId: baseImageId,
+          editSet: { edits: [placement('e1', 'foreign')], prompt: '' },
+        })
+      )
+    ).toEqual({ type: 'item_missing', editId: 'e1' });
+  });
+
   it('previews the plan with small-item warnings without saving anything', async () => {
     const ctx = setup();
     ctx.addItem('lamp');

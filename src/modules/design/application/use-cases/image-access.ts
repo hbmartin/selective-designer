@@ -1,5 +1,6 @@
 import { Result } from '@bloodyowl/boxed';
 
+import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel/domain/attachment-file-name';
 import type { ImageId, UserId } from '@/modules/kernel/domain/ids';
 
 import { checkDesignPermission } from './design-access';
@@ -53,7 +54,14 @@ export async function getImageDownloadUrl(
 
   const extension =
     EXTENSION_BY_TYPE[outcome.image.originalContentType] ?? 'png';
-  const fileName = `${outcome.designName}-${outcome.image.kind}-${outcome.image.id}.${extension}`;
+  // Shorten only the user-chosen name so the kind, id and extension survive
+  // the storage adapter's length cap.
+  const suffix = `-${outcome.image.kind}-${outcome.image.id}.${extension}`;
+  const stem = outcome.designName.slice(
+    0,
+    Math.max(0, ATTACHMENT_FILE_NAME_MAX_LENGTH - suffix.length)
+  );
+  const fileName = `${stem}${suffix}`;
   const url = await signObjectKey(deps, outcome.image.originalKey, fileName);
   if (url.isError()) return Result.Error(url.getError());
   return Result.Ok({ type: 'image_download_url', url: url.get() });

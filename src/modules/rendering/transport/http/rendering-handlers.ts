@@ -39,8 +39,16 @@ export const zSubmitBatchInput = () =>
   z.object({
     imageId: zImageId(),
     revision: z.number().int().min(1),
-    placementEditId: z.string().min(1).max(64),
-    optionItemIds: z.array(zItemId()).min(2).max(MAX_BATCH_OPTIONS),
+    placementEditId: z.string().trim().min(1).max(64),
+    // Duplicate options would bill identical renders.
+    optionItemIds: z
+      .array(zItemId())
+      .min(2)
+      .max(MAX_BATCH_OPTIONS)
+      .refine(
+        (ids) => new Set(ids).size === ids.length,
+        'duplicate_batch_options'
+      ),
   });
 export const zRenderInput = () => z.object({ renderId: zRenderId() });
 export const zResultInput = () => z.object({ resultId: zRenderResultId() });
@@ -95,6 +103,15 @@ const toSubmitResponse = {
   draft_out_of_date: (): SubmitResponse => ({ type: 'draft_out_of_date' }),
   no_models_can_render: (): SubmitResponse => ({
     type: 'no_models_can_render',
+  }),
+} as const;
+
+const toBatchSubmitResponse = {
+  ...toSubmitResponse,
+  // The revision matched, so the client's copy of the draft is what is
+  // wrong: the same refresh as a stale revision recovers.
+  batch_placement_missing: (): SubmitResponse => ({
+    type: 'draft_out_of_date',
   }),
 } as const;
 
@@ -199,7 +216,7 @@ export const createRenderingHandlers = ({
         currentUserId: ctx.scope.userId,
         ...data,
       }),
-      toSubmitResponse
+      toBatchSubmitResponse
     ),
   listRenders: (
     ctx: ProtectedContext,
