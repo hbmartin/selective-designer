@@ -1,5 +1,7 @@
+import { okValue } from '@tests/support/result';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel';
 import { ObjectCopySourceError } from '@/modules/kernel/application/ports/object-storage';
 import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
 
@@ -516,3 +518,35 @@ it.each([200, 404, 403])(
       );
   }
 );
+
+it.each([
+  {
+    name: 'a short name',
+    fileName: 'Villa-base-id1.png',
+    expected: 'Villa-base-id1.png',
+  },
+  {
+    name: 'an over-long name, keeping its extension',
+    fileName: `${'é'.repeat(30)}${'a'.repeat(200)}.webp`,
+    expected: `-${'a'.repeat(ATTACHMENT_FILE_NAME_MAX_LENGTH - 6)}.webp`,
+  },
+])('signs a download filename for $name', async ({ fileName, expected }) => {
+  config.mockReturnValue({
+    host: 'storage.example.test',
+    accessKeyId: 'test',
+    secretAccessKey: 'test',
+    region: 'us-east-1',
+    forcePathStyle: true,
+    secure: true,
+    bucketName: 'test-bucket',
+  });
+  const outcome = await new BetterUploadObjectStorage().createSignedReadUrl({
+    objectKey: 'working-images/base.png',
+    expiresInSeconds: 60,
+    attachmentFileName: fileName,
+  });
+  const url = new URL(okValue(outcome).url);
+  expect(url.searchParams.get('response-content-disposition')).toBe(
+    `attachment; filename="${expected}"`
+  );
+});

@@ -153,7 +153,8 @@ export type ObjectStoragePort = {
   /**
    * Short-lived signed `GET` URL for the private bucket. Used by the browser
    * and by model providers fetching request inputs. `attachmentFileName`
-   * forces a download with that filename.
+   * forces a download with that filename, sanitized and capped at
+   * `ATTACHMENT_FILE_NAME_MAX_LENGTH` characters.
    */
   createSignedReadUrl: (input: {
     objectKey: string;
