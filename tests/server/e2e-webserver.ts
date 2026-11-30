@@ -42,6 +42,8 @@ type RestartRequest = ReturnType<typeof Promise.withResolvers<void>> & {
 type RestartBatch = { requests: Map<object, RestartRequest>; expired: boolean };
 type RestartOperation = {
   source: object;
+  candidateFailures: unknown[];
+  timeout: (error: unknown) => void;
   retired?: Promise<unknown[]>;
   deadline?: number;
 };
@@ -306,7 +308,11 @@ async function startOwnedWebserver(
     timeout: (error: unknown) => void
   ) {
     const failures: unknown[] = [];
-    const operation: RestartOperation = { source: token };
+    const operation: RestartOperation = {
+      source: token,
+      candidateFailures: [],
+      timeout,
+    };
     const operationContext = { active: true, operation };
     try {
       await configuration?.refresh();
@@ -361,7 +367,10 @@ async function startOwnedWebserver(
       } catch (error) {
         timeout(error);
       }
-      const retirementFailures = (await Promise.all([source, disposal])).flat();
+      const retirementFailures = [
+        ...operation.candidateFailures,
+        ...(await Promise.all([source, disposal])).flat(),
+      ];
       for (const error of retirementFailures) {
         historicalCleanup.add(error);
         recordCleanupFailure(error);
@@ -564,6 +573,38 @@ async function startOwnedWebserver(
       observer.register(server.config);
       server.restart = (...args) => requestRestart(token, args);
       server.close = async () => {
+        const context = restartContext.getStore();
+        if (context?.active) {
+          const generation = instances.get(token);
+          if (!generation) return;
+          // Vite closes a failed server before its creation promise rejects.
+          // Waiting for launcher shutdown here would wait on that same promise.
+          if (context === startupContext) {
+            const { native, observed } = await closeInstance(token, 'shutdown');
+            throwFailures(
+              [...native, ...observed],
+              'E2E Vite startup cleanup failed'
+            );
+            return;
+          }
+          const operation = context.operation;
+          if (operation && !generation.adopted) {
+            const firstClose = !generation.closing;
+            const retirement = closeInstance(token, 'retirement');
+            if (firstClose) {
+              void beforeDeadline(
+                retirement,
+                performance.now() + 5_000,
+                'E2E Vite retirement exceeded five seconds'
+              ).catch(operation.timeout);
+            }
+            const { native, observed } = await retirement;
+            const failures = [...native, ...observed];
+            if (firstClose) operation.candidateFailures.push(...failures);
+            throwFailures(failures, 'E2E Vite candidate cleanup failed');
+            return;
+          }
+        }
         try {
           await close();
           await cleanup;

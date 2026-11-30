@@ -120,9 +120,10 @@ test('confirmation owns pending state and invokes its action once', async () => 
 
 test('confirmation stays open when the action requests a retry', async () => {
   const user = setupUser();
+  const firstAttempt = Promise.withResolvers<'keep_open'>();
   const confirmAction = vi
     .fn<() => Promise<void | 'keep_open'>>()
-    .mockResolvedValueOnce('keep_open')
+    .mockReturnValueOnce(firstAttempt.promise)
     .mockResolvedValueOnce(undefined);
   render(
     <ConfirmResponsiveDrawer
@@ -136,15 +137,24 @@ test('confirmation stays open when the action requests a retry', async () => {
   await user.click(
     page.getByRole('button', { name: 'Open retryable confirmation' })
   );
+  const drawer = page.getByRole('dialog');
+  // Wait until the mobile drawer has finished sliding into the viewport.
+  await expect.element(drawer).not.toHaveAttribute('data-starting-style');
+  await expect.poll(() => drawer.element().getAnimations().length).toBe(0);
+
   const confirm = page.getByRole('button', { name: 'Confirm retry' });
   await user.click(confirm);
+  await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledOnce());
+  await expect.element(confirm).toBeDisabled();
+
+  firstAttempt.resolve('keep_open');
   await expect.element(confirm).toBeEnabled();
   await expect.element(page.getByText('Retryable action')).toBeVisible();
   await user.click(confirm);
+  await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledTimes(2));
   await expect
     .element(page.getByText('Retryable action'))
     .not.toBeInTheDocument();
-  expect(confirmAction).toHaveBeenCalledTimes(2);
 });
 
 test('retry actions expose localized pending feedback and prevent duplicates', async () => {
