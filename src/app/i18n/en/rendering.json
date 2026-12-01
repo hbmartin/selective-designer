@@ -140,7 +140,7 @@
     "cancelRepeat": "Cancel repeat",
     "outOfDate": "The draft changed. Review it and render again.",
     "submissionDraftOutOfDate": "The render didn’t start because the draft changed.",
-    "submissionPlacementMissing": "The batch didn’t start because the selected placement is no longer available.",
+    "submissionPlacementMissing": "The batch didn’t start because the placement was unavailable for that submission.",
     "reloadFailed": "Could not load the latest draft.",
     "reloadDraft": "Reload draft",
     "failed": "Could not start the render."
