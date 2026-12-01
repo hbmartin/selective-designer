@@ -284,25 +284,26 @@ const EditorBody = (
       current.version === snapshot.version &&
       current.savedVersion === snapshot.version &&
       current.revision === snapshot.revision;
+    let latest: Draft;
     try {
-      const latest = await queryClient.fetchQuery({
+      latest = await queryClient.fetchQuery({
         ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
         staleTime: 0,
       });
-      const current = store.getState();
-      if (!matchesSnapshot(current)) return { type: 'superseded' };
-      const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
-      current.load(latest);
-      return {
-        type: 'applied',
-        loadVersion: store.getState().loadVersion,
-        changed,
-      };
     } catch {
       return matchesSnapshot(store.getState())
         ? { type: 'reload_failed', revision: snapshot.revision }
         : { type: 'superseded' };
     }
+    const current = store.getState();
+    if (!matchesSnapshot(current)) return { type: 'superseded' };
+    const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
+    current.load(latest);
+    return {
+      type: 'applied',
+      loadVersion: store.getState().loadVersion,
+      changed,
+    };
   };
 
   const items = useMemo(

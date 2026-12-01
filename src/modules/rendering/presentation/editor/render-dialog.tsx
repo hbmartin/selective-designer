@@ -25,6 +25,7 @@ import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import type { EditorItem } from './editor-types';
 import type {
@@ -62,6 +63,7 @@ export const RenderDialog = (props: {
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
+  /** Returns a tagged outcome for draft fetch failures. */
   reloadDraftAction: (
     snapshot: DraftSubmissionSnapshot
   ) => Promise<DraftReloadOutcome>;
@@ -84,6 +86,9 @@ export const RenderDialog = (props: {
   const submitBatch = useMutation(renderingQueries.submitBatch());
   const [batch, setBatch] = useState<BatchSelection | null>(null);
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null);
+  const [inlineRejectionId, setInlineRejectionId] = useState<symbol | null>(
+    null
+  );
   const [draftChanged, setDraftChanged] = useState(false);
   const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
@@ -98,9 +103,14 @@ export const RenderDialog = (props: {
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
   const pendingRejectionToast = useRef<{
+    id: symbol;
     type: SubmissionRejection;
     show: () => void;
   } | null>(null);
+  const reloadFailed = failedRevision === props.draftRevision;
+  const showDraftNotice =
+    !reloadFailed &&
+    (draftChanged || reviewLoadVersion === props.draftLoadVersion);
   const inputs = hashKey([
     props.editSet,
     batch && {
@@ -125,13 +135,13 @@ export const RenderDialog = (props: {
   }, [inputs]);
   useLayoutEffect(() => {
     const pending = pendingRejectionToast.current;
-    if (!props.open || !pending) return;
+    if (!props.open || !pending || pending.id !== inlineRejectionId) return;
     const showedNotice =
       pending.type === 'draft_out_of_date'
-        ? draftChanged
+        ? showDraftNotice
         : batchNotice === 'batchPlacementUnavailable';
     if (showedNotice) pendingRejectionToast.current = null;
-  }, [batchNotice, draftChanged, props.open]);
+  }, [batchNotice, inlineRejectionId, props.open, showDraftNotice]);
   useLayoutEffect(
     () => () => {
       dialogSession.current += 1;
@@ -139,7 +149,6 @@ export const RenderDialog = (props: {
     },
     []
   );
-  const reloadFailed = failedRevision === props.draftRevision;
   const placements = props.editSet.edits.flatMap((edit) =>
     edit.kind === 'placement' &&
     findBatchPlacement(props.editSet, edit.id) === edit
@@ -163,11 +172,6 @@ export const RenderDialog = (props: {
       setBatchNotice('batchOptionsUnavailable');
     }
   }
-  const showDraftNotice =
-    draftChanged ||
-    reloadFailed ||
-    reviewLoadVersion === props.draftLoadVersion;
-
   const describeProblem = (response: RecipeProblemResponse) => {
     const { problem } = response;
     return t(`rendering:render.problem.${problem.type}`, {
@@ -176,7 +180,14 @@ export const RenderDialog = (props: {
   };
 
   const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
-    const outcome = await props.reloadDraftAction(snapshot);
+    let outcome: DraftReloadOutcome;
+    try {
+      outcome = await props.reloadDraftAction(snapshot);
+    } catch (error) {
+      frontendLogger.error('rendering.draft.reload.error', { error });
+      toast.error(t('rendering:render.reloadFailed'));
+      return { type: 'unexpected_error' } as const;
+    }
     if (outcome.type === 'applied') {
       setFailedRevision(null);
       if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
@@ -191,7 +202,9 @@ export const RenderDialog = (props: {
     session: number
   ) => {
     const isCurrentSession = () => session === dialogSession.current;
+    const rejectionId = Symbol();
     pendingRejectionToast.current = {
+      id: rejectionId,
       type,
       show: () => {
         pendingRejectionToast.current = null;
@@ -206,11 +219,14 @@ export const RenderDialog = (props: {
     else if (type === 'batch_placement_missing') {
       setBatch(null);
       setBatchNotice('batchPlacementUnavailable');
+      setInlineRejectionId(rejectionId);
     }
     const reloaded = await refreshDraft(snapshot);
     if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
-    if (reloaded.type === 'applied') setDraftChanged(true);
-    else pendingRejectionToast.current?.show();
+    if (reloaded.type === 'applied') {
+      setDraftChanged(true);
+      setInlineRejectionId(rejectionId);
+    } else pendingRejectionToast.current?.show();
   };
 
   const runAction = (action: () => Promise<void>) => {
@@ -275,6 +291,8 @@ export const RenderDialog = (props: {
     if (repeat && (!matchingAccepted || !confirmingRepeat)) return;
     const session = dialogSession.current;
     if (repeat) dialogTitle.current?.focus();
+    pendingRejectionToast.current = null;
+    setInlineRejectionId(null);
     setRepeatInputs(null);
     setDraftChanged(false);
     setBatchNotice(null);
@@ -391,12 +409,14 @@ export const RenderDialog = (props: {
               </div>
             </div>
           )}
-          {(batchNotice || showDraftNotice) && (
+          {(batchNotice || showDraftNotice || reloadFailed) && (
             <div className="flex flex-col items-start gap-2 text-sm">
-              <div role="status">
-                {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
-                {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
-              </div>
+              {(batchNotice || showDraftNotice) && (
+                <div role="status">
+                  {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
+                  {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
+                </div>
+              )}
               {reloadFailed && (
                 <>
                   <p className="text-destructive-text" role="alert">

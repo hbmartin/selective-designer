@@ -7,6 +7,7 @@ import { render } from 'vitest-browser-react';
 
 import { Sonner } from '@/platform/components/ui/sonner';
 import i18n from '@/platform/lib/i18n';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
 import { type Draft, modelIds } from '@/modules/rendering';
@@ -77,6 +78,7 @@ const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
 const placementUnavailable =
   'That placement is no longer available. Choose another placement or render the current draft.';
 const draftChanged = 'The draft changed. Review it and render again.';
+const reloadFailed = 'Could not load the latest draft.';
 const staleDraftRejection =
   'The render didn’t start because the draft changed.';
 const missingPlacementRejection =
@@ -255,7 +257,8 @@ it.each(['single', 'batch'] as const)(
 );
 
 it('blocks submission until a failed latest-draft refresh is retried', async () => {
-  const { onSubmitted } = await mountEditor();
+  const { onSubmitted } = await mountEditor({ showNotifications: true });
+  const info = watchInfoToasts();
   const latest = draft(2, { edits: [removal], prompt: 'Latest draft' });
   rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
   rpc.draft
@@ -266,7 +269,9 @@ it('blocks submission until a failed latest-draft refresh is retried', async () 
   await confirm.click();
   await expect
     .element(dialog.getByRole('alert'))
-    .toHaveTextContent('Could not load the latest draft.');
+    .toHaveTextContent(reloadFailed);
+  await expect.element(page.getByText(staleDraftRejection)).toBeVisible();
+  await expect.element(dialog.getByText(draftChanged)).not.toBeInTheDocument();
   await expect.element(confirm).toBeDisabled();
 
   await dialog.getByRole('button', { name: 'Reload draft' }).click();
@@ -274,6 +279,7 @@ it('blocks submission until a failed latest-draft refresh is retried', async () 
     .element(dialog.getByRole('status'))
     .toHaveTextContent(draftChanged);
   await expect.element(dialog.getByRole('alert')).not.toBeInTheDocument();
+  expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
   expect(rpc.single).toHaveBeenCalledOnce();
   await vi.waitFor(() =>
     expect(rpc.preview).toHaveBeenCalledWith({
@@ -315,9 +321,10 @@ it.each(['open', 'dismissed'] as const)(
     await expect.element(page.getByText(staleDraftRejection)).toBeVisible();
     if (state === 'dismissed') await openRender.click();
     const alert = dialog.getByRole('alert');
+    await expect.element(alert).toHaveTextContent(reloadFailed);
     await expect
-      .element(alert)
-      .toHaveTextContent('Could not load the latest draft.');
+      .element(dialog.getByText(draftChanged))
+      .not.toBeInTheDocument();
     await expect.element(confirm).toBeDisabled();
     await close.click();
     await openRender.click();
@@ -337,6 +344,55 @@ it.each(['open', 'dismissed'] as const)(
     expect(rpc.single).toHaveBeenLastCalledWith({
       data: { imageId, revision: 2 },
     });
+  }
+);
+
+it.each(['submission', 'retry'] as const)(
+  'reports an unexpected post-fetch failure during %s without closing the editor',
+  async (action) => {
+    const { client, onSubmitted } = await mountEditor({
+      showNotifications: true,
+    });
+    const info = watchInfoToasts();
+    const failure = new Error('Unexpected draft comparison failure');
+    const errorToast = vi.spyOn(toast, 'error');
+    const logError = vi
+      .spyOn(frontendLogger, 'error')
+      .mockImplementation(() => {});
+    const fetchQuery = vi.spyOn(client, 'fetchQuery');
+    onTestFinished(() => {
+      fetchQuery.mockRestore();
+      logError.mockRestore();
+      errorToast.mockRestore();
+    });
+    const retry = dialog.getByRole('button', { name: 'Reload draft' });
+    rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+    await openRender.click();
+
+    if (action === 'retry') {
+      rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
+      await confirm.click();
+      await expect.element(retry).toBeEnabled();
+    }
+    fetchQuery.mockResolvedValueOnce({
+      ...draft(2, initial.editSet),
+      get editSet(): Draft['editSet'] {
+        throw failure;
+      },
+    });
+    const trigger = action === 'retry' ? retry : confirm;
+    await trigger.click();
+
+    await vi.waitFor(() =>
+      expect(errorToast).toHaveBeenCalledExactlyOnceWith(reloadFailed)
+    );
+    await expect.element(trigger).toBeEnabled();
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      'rendering.draft.reload.error',
+      { error: failure }
+    );
+    expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
+    expect(onSubmitted).not.toHaveBeenCalled();
   }
 );
 
@@ -378,6 +434,46 @@ it('does not repeat a visible placement notice when dismissed during reload', as
   await expect.element(notice).toBeVisible();
   expect(info).not.toHaveBeenCalled();
 });
+
+it.each(['dismissal', 'the next render'] as const)(
+  'clears an already visible placement rejection before %s',
+  async (nextAction) => {
+    const { onSubmitted } = await mountEditor({ showNotifications: true });
+    const info = watchInfoToasts();
+    const submitting = Promise.withResolvers<{
+      type: 'batch_placement_missing';
+    }>();
+    rpc.batch.mockReturnValueOnce(submitting.promise);
+    const deletePlacement = page
+      .getByTestId('editor-edit')
+      .first()
+      .getByRole('button', { name: 'Delete edit' });
+    await expect.element(deletePlacement).toBeEnabled();
+    const deleteButton = deletePlacement.element();
+    await openRender.click();
+    await chooseBatch();
+    await confirm.click();
+    await vi.waitFor(() => expect(rpc.batch).toHaveBeenCalledOnce());
+
+    // Apply a concurrent editor change while the modal prevents background interaction.
+    deleteButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await expect.element(dialog.getByText(placementUnavailable)).toBeVisible();
+    rpc.draft.mockResolvedValueOnce(draft(2, { edits: [removal], prompt: '' }));
+    submitting.resolve({ type: 'batch_placement_missing' });
+    await expect.element(confirm).toBeEnabled();
+
+    if (nextAction === 'dismissal') {
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await openRender.click();
+    }
+    await confirm.click();
+    await vi.waitFor(() =>
+      expect(onSubmitted).toHaveBeenCalledWith(['render'])
+    );
+    expect(rpc.single).toHaveBeenCalledOnce();
+    expect(info).not.toHaveBeenCalled();
+  }
+);
 
 it('keeps valid selections until the user switches to a single render', async () => {
   const { changeItems } = await mountEditor();
