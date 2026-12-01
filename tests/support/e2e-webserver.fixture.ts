@@ -101,6 +101,10 @@ try {
             )?.api;
             isFinalClose = () => !!api?.isFinalClose();
             servers.push(server);
+            if (mode === 'restart-close-replacement' && servers.length === 2)
+              server.httpServer?.on('listening', () =>
+                console.log('Fixture cancelled replacement listened')
+              );
             const watcher = { closed: false };
             watchers.push(watcher);
             const closeWatcher = server.watcher.close.bind(server.watcher);
@@ -156,6 +160,8 @@ try {
           },
           async closeServer({ reason }) {
             instancesClosed++;
+            if (mode === 'restart-close-replacement' && reason === 'restart')
+              await servers[1]!.close();
             if (reason !== 'close' || !isFinalClose()) return;
             console.log('Fixture final close');
             if (

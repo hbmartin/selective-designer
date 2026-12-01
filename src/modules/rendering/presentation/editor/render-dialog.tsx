@@ -1,6 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { AlertTriangleIcon, CheckIcon, MinusCircleIcon } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, useTransition } from 'react';
+import { useId, useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -40,6 +45,7 @@ const nativeSelectClass =
 
 type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
+type AcceptedRender = { renderIds: string[]; batch: boolean };
 
 export const RenderDialog = (props: {
   open: boolean;
@@ -74,13 +80,35 @@ export const RenderDialog = (props: {
   const [failedLoadVersion, setFailedLoadVersion] = useState<number | null>(
     null
   );
+  const [accepted, setAccepted] = useState<{
+    latest: AcceptedRender;
+    byInputs: ReadonlyMap<string, AcceptedRender>;
+  } | null>(null);
+  const [repeatInputs, setRepeatInputs] = useState<string | null>(null);
   const [isPending, startAction] = useTransition();
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
-  const currentBatch = useRef(batch);
+  const inputs = hashKey([
+    props.editSet,
+    batch && {
+      placementEditId: batch.placementEditId,
+      optionItemIds: batch.optionItemIds.toSorted(),
+    },
+  ]);
+  const matchingAccepted = accepted?.byInputs.get(inputs);
+  const visibleAccepted = matchingAccepted ?? accepted?.latest;
+  if (repeatInputs !== null && repeatInputs !== inputs) setRepeatInputs(null);
+  const confirmingRepeat = repeatInputs === inputs;
+  const repeatNoticeId = useId();
+  const repeatNotice = useRef<HTMLParagraphElement>(null);
+  const renderButton = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    currentBatch.current = batch;
-  }, [batch]);
+    if (confirmingRepeat) repeatNotice.current?.focus();
+  }, [confirmingRepeat]);
+  const currentInputs = useRef(inputs);
+  useLayoutEffect(() => {
+    currentInputs.current = inputs;
+  }, [inputs]);
   useLayoutEffect(
     () => () => {
       dialogSession.current += 1;
@@ -121,11 +149,15 @@ export const RenderDialog = (props: {
     });
   };
 
-  const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
+  const refreshDraft = async (
+    snapshot: DraftSubmissionSnapshot,
+    session: number
+  ) => {
     try {
       await props.reloadDraftAction(snapshot);
     } catch {
-      setFailedLoadVersion(props.draftLoadVersion);
+      if (session === dialogSession.current)
+        setFailedLoadVersion(props.draftLoadVersion);
     }
   };
 
@@ -142,12 +174,15 @@ export const RenderDialog = (props: {
   };
 
   const retryReload = () => {
+    const session = dialogSession.current;
     runAction(async () => {
       try {
         const flushed = await props.flushAction(props.draftVersion);
-        if (flushed.type === 'ready') await refreshDraft(flushed.snapshot);
+        if (flushed.type === 'ready')
+          await refreshDraft(flushed.snapshot, session);
       } catch {
-        setFailedLoadVersion(props.draftLoadVersion);
+        if (session === dialogSession.current)
+          setFailedLoadVersion(props.draftLoadVersion);
       }
     });
   };
@@ -156,6 +191,7 @@ export const RenderDialog = (props: {
     if (!open) {
       dialogSession.current += 1;
       setDraftChanged(false);
+      setRepeatInputs(null);
     }
     props.onOpenChange(open);
   };
@@ -177,20 +213,26 @@ export const RenderDialog = (props: {
     !reloadFailed &&
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
-  const confirm = () => {
+  const confirm = (repeat: boolean) => {
     if (!canSubmit || isPending || actionInFlight.current) return;
+    if (matchingAccepted && !repeat) {
+      setRepeatInputs(inputs);
+      return;
+    }
+    if (repeat && (!matchingAccepted || !confirmingRepeat)) return;
     const session = dialogSession.current;
+    setRepeatInputs(null);
     setDraftChanged(false);
     setBatchNotice(null);
     runAction(async () => {
       try {
         const flushed = await props.flushAction(props.draftVersion);
-        if (session !== dialogSession.current || batch !== currentBatch.current)
-          return;
+        if (session !== dialogSession.current) return;
         if (flushed.type === 'draft_changed') {
           setDraftChanged(true);
           return;
         }
+        if (inputs !== currentInputs.current) return;
         const { snapshot } = flushed;
         const input = { imageId: props.imageId, revision: snapshot.revision };
         const outcome = batch
@@ -198,6 +240,11 @@ export const RenderDialog = (props: {
           : await submit.mutateAsync(input);
         await match(outcome)
           .with({ type: 'submitted' }, async ({ renderIds }) => {
+            const submission = { renderIds, batch: batch !== null };
+            setAccepted((previous) => ({
+              latest: submission,
+              byInputs: new Map(previous?.byInputs).set(inputs, submission),
+            }));
             const refresh = queryClient.invalidateQueries({
               queryKey: renderingQueries.all(),
             });
@@ -210,13 +257,15 @@ export const RenderDialog = (props: {
             }
           })
           .with({ type: 'batch_placement_missing' }, async () => {
-            setBatch(null);
-            setBatchNotice('batchPlacementUnavailable');
-            await refreshDraft(snapshot);
+            if (session === dialogSession.current) {
+              setBatch(null);
+              setBatchNotice('batchPlacementUnavailable');
+            }
+            await refreshDraft(snapshot, session);
           })
           .with({ type: 'draft_out_of_date' }, async () => {
-            setDraftChanged(true);
-            await refreshDraft(snapshot);
+            if (session === dialogSession.current) setDraftChanged(true);
+            await refreshDraft(snapshot, session);
           })
           .with({ type: 'no_models_can_render' }, () => {
             toast.error(t('rendering:render.noModels'));
@@ -244,6 +293,53 @@ export const RenderDialog = (props: {
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-4 overflow-y-auto">
+          {visibleAccepted && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
+              <p role="status">
+                {visibleAccepted.batch
+                  ? t('rendering:render.previousBatchSubmitted', {
+                      count: visibleAccepted.renderIds.length,
+                    })
+                  : t('rendering:render.previousSubmitted')}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={isPending}
+                onClick={() => {
+                  changeOpen(false);
+                  props.onSubmitted(visibleAccepted.renderIds);
+                }}
+              >
+                {t('rendering:render.viewRenders')}
+              </Button>
+            </div>
+          )}
+          {confirmingRepeat && (
+            <div className="flex flex-col gap-3 rounded-lg border p-3 text-sm">
+              <p id={repeatNoticeId} ref={repeatNotice} tabIndex={-1}>
+                {t('rendering:render.repeatCharge')}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setRepeatInputs(null);
+                    requestAnimationFrame(() => renderButton.current?.focus());
+                  }}
+                >
+                  {t('rendering:render.cancelRepeat')}
+                </Button>
+                <Button
+                  onClick={() => confirm(true)}
+                  aria-describedby={repeatNoticeId}
+                  disabled={!canSubmit || isPending}
+                >
+                  {t('rendering:render.confirmRepeat')}
+                </Button>
+              </div>
+            </div>
+          )}
           {notice && (
             <div className="flex flex-col items-start gap-2 text-sm">
               <p role="status">{t(`rendering:render.${notice}`)}</p>
@@ -440,18 +536,21 @@ export const RenderDialog = (props: {
             </Button>
           )}
           <Button
-            onClick={confirm}
-            disabled={!canSubmit}
+            ref={renderButton}
+            onClick={() => confirm(false)}
+            disabled={!canSubmit || confirmingRepeat}
             loading={isPending || submit.isPending || submitBatch.isPending}
             data-testid="render-submit"
           >
             {batch && batch.optionItemIds.length < 2
               ? t('rendering:render.chooseBatchOptions')
-              : batch
-                ? t('rendering:render.submitBatch', {
-                    count: batch.optionItemIds.length,
-                  })
-                : t('rendering:render.submit')}
+              : matchingAccepted
+                ? t('rendering:render.renderAgain')
+                : batch
+                  ? t('rendering:render.submitBatch', {
+                      count: batch.optionItemIds.length,
+                    })
+                  : t('rendering:render.submit')}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -591,7 +591,8 @@ type OwnedLauncher = NonNullable<
 async function withOwnedLauncher(
   test: (
     start: (
-      plugin: import('vite').Plugin
+      plugin: import('vite').Plugin,
+      customLogger?: Logger
     ) => Promise<OwnedLauncher | undefined>,
     database: () => URL
   ) => Promise<void>
@@ -606,7 +607,7 @@ async function withOwnedLauncher(
   await withVerificationCleanup(async () => {
     process.env.E2E_DATABASE_URL = '';
     await test(
-      async (plugin) => {
+      async (plugin, customLogger) => {
         owner = await startE2EWebserver({
           setupScripts: [],
           databasePort: 0,
@@ -618,6 +619,7 @@ async function withOwnedLauncher(
             configFile: false,
             envDir: false,
             logLevel: 'silent',
+            customLogger,
             server: { host: '127.0.0.1', port: 0, strictPort: true },
             optimizeDeps: { noDiscovery: true },
             plugins: [plugin],
@@ -670,6 +672,9 @@ it.each(['request only', 'then throw'] as const)(
             configured = server;
             await server.close();
             if (outcome === 'then throw') throw failure;
+            await expect(server.listen()).rejects.toThrow(
+              'E2E Vite close cancelled listening'
+            );
           },
           async closeServer() {
             await configured.close();
@@ -688,19 +693,62 @@ it.each(['request only', 'then throw'] as const)(
   }
 );
 
+it.each(['request only', 'then throw'] as const)(
+  'cancels the real first listen when buildStart requests close and runs %s',
+  async (outcome) => {
+    await withOwnedLauncher(async (start, database) => {
+      let configured!: ViteDevServer;
+      const buildStarted = vi.fn();
+      const opened = vi.fn();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const failure = new Error('buildStart failed after requesting close');
+      try {
+        const startup = start({
+          name: 'close-in-build-start',
+          configureServer(server) {
+            configured = server;
+            server.httpServer?.on('listening', opened);
+          },
+          async buildStart() {
+            buildStarted();
+            await configured.close();
+            if (outcome === 'then throw') throw failure;
+          },
+        });
+        if (outcome === 'then throw')
+          await expect(startup).rejects.toBe(failure);
+        else await expect(startup).resolves.toBeUndefined();
+        expect(buildStarted).toHaveBeenCalledOnce();
+        expect(opened).not.toHaveBeenCalled();
+        expect(log).not.toHaveBeenCalledWith('E2E webserver ready');
+        expect(await canConnect(Number(database().port))).toBe(false);
+      } finally {
+        log.mockRestore();
+      }
+    });
+  }
+);
+
 it('keeps the predecessor listening when a real candidate post-hook requests close', async () => {
   await withOwnedLauncher(async (start, database) => {
     const configs: ResolvedConfig[] = [];
-    const owner = (await start({
-      name: 'discard-replacement',
-      configureServer(server) {
-        configs.push(server.config);
-        if (configs.length === 2)
-          return () => {
-            void server.close();
-          };
+    const logger = createLogger('silent');
+    const errors = vi.spyOn(logger, 'error');
+    const owner = (await start(
+      {
+        name: 'discard-replacement',
+        configureServer(server) {
+          configs.push(server.config);
+          if (configs.length === 2)
+            return () => {
+              void server.close();
+            };
+          if (configs.length === 3)
+            throw new Error('Genuine replacement configuration failed');
+        },
       },
-    }))!;
+      logger
+    ))!;
     const port = owner.vite.config.server.port!;
 
     await owner.vite.restart();
@@ -708,13 +756,59 @@ it('keeps the predecessor listening when a real candidate post-hook requests clo
     expect(owner.vite.config).toBe(configs[0]);
     expect(await canConnect(port)).toBe(true);
     expect(await canConnect(Number(database().port))).toBe(true);
+    expect(errors).not.toHaveBeenCalled();
 
     await owner.vite.restart();
     expect(configs).toHaveLength(3);
-    expect(owner.vite.config).toBe(configs[2]);
+    expect(owner.vite.config).toBe(configs[0]);
+    expect(errors.mock.calls.map(([message]) => message)).toEqual([
+      'Genuine replacement configuration failed',
+      'server restart failed',
+    ]);
+
+    await owner.vite.restart();
+    expect(configs).toHaveLength(4);
+    expect(owner.vite.config).toBe(configs[3]);
     await owner.close();
     expect(await canConnect(port)).toBe(false);
     expect(await canConnect(Number(database().port))).toBe(false);
+  });
+});
+
+it('keeps a replacement closed by the predecessor offline and releases both listeners', async () => {
+  await withOwnedLauncher(async (start, database) => {
+    const generations: ViteDevServer[] = [];
+    const replacementListened = vi.fn();
+    const closeReasons: string[] = [];
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const owner = (await start({
+        name: 'close-replacement-from-predecessor',
+        configureServer(server) {
+          generations.push(server);
+          if (generations.length === 2) {
+            server.httpServer?.on('listening', replacementListened);
+            void server.restart(true);
+          }
+        },
+        async closeServer({ reason }) {
+          closeReasons.push(reason);
+          if (reason === 'restart') await generations[1]!.close();
+        },
+      }))!;
+      const port = owner.vite.config.server.port!;
+      await expect(owner.vite.restart()).rejects.toThrow(
+        'E2E Vite replacement closed after predecessor teardown began'
+      );
+      await owner.close();
+      expect(generations).toHaveLength(2);
+      expect(closeReasons).toEqual(['restart', 'close']);
+      expect(replacementListened).not.toHaveBeenCalled();
+      expect(await canConnect(port)).toBe(false);
+      expect(await canConnect(Number(database().port))).toBe(false);
+    } finally {
+      diagnostic.mockRestore();
+    }
   });
 });
 

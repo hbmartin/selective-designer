@@ -413,9 +413,10 @@ export function createViteResourceObserver(
             if (part !== owner && !part.independent) part.parent ??= owner;
           const listen = environment.listen;
           if (listen)
-            environment.listen = function (server) {
+            environment.listen = async function (server) {
               callbacks.onListen?.(server);
-              return listen.call(this, server);
+              await listen.call(this, server);
+              callbacks.onListen?.(server);
             };
           const initialize = environment.init.bind(environment);
           environment.init = (input) => {
