@@ -3,7 +3,10 @@ import { stripVTControlCharacters } from 'node:util';
 import type { Logger } from 'vite';
 
 /** Vite stringifies watcher failures; only our exact cancellations are quiet. */
-export function createE2ERestartCancellation(isStopped: () => boolean) {
+export function createE2ERestartCancellation(
+  isStopped: () => boolean,
+  isCandidateVeto?: (message: string, logger: Logger) => boolean
+) {
   const diagnostics = new Set<string>();
   const cancellations = new WeakSet<object>();
   const decorated = new WeakMap<Logger, Logger>();
@@ -27,6 +30,11 @@ export function createE2ERestartCancellation(isStopped: () => boolean) {
       if (previous) return previous;
       const methods = new Map<Function, Function>();
       const error: Logger['error'] = (message, options) => {
+        if (
+          typeof message === 'string' &&
+          isCandidateVeto?.(stripVTControlCharacters(message), logger)
+        )
+          return;
         if (
           isStopped() &&
           ((typeof message === 'string' &&

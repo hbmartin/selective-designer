@@ -78,6 +78,27 @@ it.each(['SIGINT', 'SIGTERM'] as const)(
   60_000
 );
 
+it('exits unsuccessfully when a predecessor closes its replacement during restart', async () => {
+  const fixture = await launch('restart-close-replacement');
+  try {
+    await fixture.ready();
+    fixture.child.send('restart');
+    expect(await fixture.waitForExit()).toEqual([1, null]);
+    expect(fixture.messages.some(({ type }) => type === 'restarted')).toBe(
+      false
+    );
+    expect(fixture.output()).toContain(
+      'E2E restart failed: E2E Vite replacement closed after predecessor teardown began'
+    );
+    expect(fixture.output()).not.toContain(
+      'Fixture cancelled replacement listened'
+    );
+    await expectListenersClosed(fixture);
+  } finally {
+    await fixture.dispose();
+  }
+}, 30_000);
+
 it('closes resources idempotently without exiting its caller', async () => {
   const fixture = await launch();
   try {

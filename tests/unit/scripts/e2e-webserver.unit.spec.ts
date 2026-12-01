@@ -616,6 +616,9 @@ it('reports the original Vite creation failure before hard-stopping stuck cleanu
   try {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(console.error).toHaveBeenCalledWith(
+      'E2E cleanup delayed: E2E Vite startup cleanup exceeded its reserved deadline'
+    );
+    expect(console.error).toHaveBeenCalledWith(
       'E2E startup failed: Vite creation failed'
     );
     expect(exit).not.toHaveBeenCalled();
@@ -633,6 +636,22 @@ it('reports the original Vite creation failure before hard-stopping stuck cleanu
     await vi.advanceTimersByTimeAsync(0);
     await command;
   }
+  expect(closeVite).toHaveBeenCalledOnce();
+  expect(mocks.dbClose).toHaveBeenCalledOnce();
+});
+
+it('reports the startup cleanup deadline once even when Vite swallows it and cleanup later finishes', async () => {
+  const failure = new Error('Vite creation failed');
+  const release = deferred<void>();
+  closeVite.mockReturnValue(release.promise);
+  mockViteCreationFailure(failure);
+  const starting = startE2EWebserver({ setupScripts: [] });
+  await vi.advanceTimersByTimeAsync(5_000);
+  release.resolve();
+  await expect(starting).rejects.toBe(failure);
+  expect(console.error).toHaveBeenCalledExactlyOnceWith(
+    'E2E cleanup delayed: E2E Vite startup cleanup exceeded its reserved deadline'
+  );
   expect(closeVite).toHaveBeenCalledOnce();
   expect(mocks.dbClose).toHaveBeenCalledOnce();
 });
