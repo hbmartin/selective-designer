@@ -13,6 +13,10 @@ import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
 import { type Draft, modelIds } from '@/modules/rendering';
 import { RenderingEditor } from '@/modules/rendering/presentation';
 import { createDraftStore } from '@/modules/rendering/presentation/editor/draft-store';
+import {
+  type DraftReloadOutcome,
+  RenderDialog,
+} from '@/modules/rendering/presentation/editor/render-dialog';
 
 const rpc = vi.hoisted(() => ({
   source: vi.fn(),
@@ -82,6 +86,8 @@ const placementUnavailable =
 const draftChanged = 'The draft changed. Review it and render again.';
 const reloadFailed = 'Could not load the latest draft.';
 const applyReloadFailed = 'Could not update the editor with the latest draft.';
+const retryApplyReloadFailed =
+  'Still couldn’t update the editor with the latest draft.';
 const staleDraftRejection =
   'The render didn’t start because the draft changed.';
 const missingPlacementRejection =
@@ -370,6 +376,8 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
     });
     const retry = dialog.getByRole('button', { name: 'Reload draft' });
     const alert = dialog.getByRole('alert');
+    const failureMessage =
+      action === 'retry' ? retryApplyReloadFailed : applyReloadFailed;
     const close = dialog.getByRole('button', { name: 'Close' });
     const loading = Promise.withResolvers<Draft>();
     rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
@@ -395,19 +403,18 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
     await vi.waitFor(() =>
       expect(logError).toHaveBeenCalledExactlyOnceWith(
         'rendering.draft.reload.error',
-        { error: failure }
+        { error: failure, details: { outcome: 'reload_failed' } }
       )
     );
     if (action !== 'dismissed submission') {
-      await expect.element(alert).toHaveTextContent(applyReloadFailed);
+      await expect.element(alert).toHaveTextContent(failureMessage);
       await expect.element(confirm).toBeDisabled();
       await close.click();
     }
     await openRender.click();
-    await expect.element(alert).toHaveTextContent(applyReloadFailed);
+    await expect.element(alert).toHaveTextContent(failureMessage);
     await expect.element(confirm).toBeDisabled();
     await expect.element(retry).toBeEnabled();
-    (confirm.element() as HTMLButtonElement).click();
     expect(rpc.single).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
     expect(errorToast).not.toHaveBeenCalled();
@@ -428,30 +435,41 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
   }
 );
 
-it('uses the applied draft when a store listener throws after the reload commits', async () => {
-  const { onSubmitted } = await mountEditor();
+it('uses the applied draft when a store listener throws before React is notified', async () => {
   const info = watchInfoToasts();
   const failure = new Error('Reload listener failed');
   const logError = vi
     .spyOn(frontendLogger, 'error')
     .mockImplementation(() => {});
+  const actual = await vi.importActual<
+    typeof import('@/modules/rendering/presentation/editor/draft-store')
+  >('@/modules/rendering/presentation/editor/draft-store');
+  vi.mocked(createDraftStore).mockImplementationOnce((seed) => {
+    const store = actual.createDraftStore(seed);
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.loadVersion === previous.loadVersion) return;
+      unsubscribe();
+      throw failure;
+    });
+    onTestFinished(unsubscribe);
+    return store;
+  });
+
+  const { client, onSubmitted } = await mountEditor();
+  const latest = draft(2, { ...initial.editSet, prompt: 'Other tab notes' });
+  // Return the fetched draft without notifying the editor's query observer.
+  const fetchQuery = vi
+    .spyOn(client, 'fetchQuery')
+    .mockResolvedValueOnce(latest);
   onTestFinished(() => {
+    fetchQuery.mockRestore();
     logError.mockRestore();
   });
-  await openRender.click();
-  const created = vi.mocked(createDraftStore).mock.results.at(-1);
-  if (created?.type !== 'return')
-    throw new Error('Draft store was not created');
-  const unsubscribe = created.value.subscribe((state, previous) => {
-    if (state.loadVersion === previous.loadVersion) return;
-    unsubscribe();
-    throw failure;
-  });
-  onTestFinished(unsubscribe);
-
-  const latest = draft(2, { ...initial.editSet, prompt: 'Other tab notes' });
   rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
-  rpc.draft.mockResolvedValueOnce(latest);
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await expect.element(notes).toHaveValue('');
+  const noteInput = notes.element() as HTMLTextAreaElement;
+  await openRender.click();
   await confirm.click();
   await expect
     .element(dialog.getByRole('status'))
@@ -460,8 +478,9 @@ it('uses the applied draft when a store listener throws after the reload commits
   await expect.element(confirm).toBeEnabled();
   expect(logError).toHaveBeenCalledExactlyOnceWith(
     'rendering.draft.reload.error',
-    { error: failure }
+    { error: failure, details: { outcome: 'applied' } }
   );
+  expect(noteInput.value).toBe(latest.editSet.prompt);
   expect(info).not.toHaveBeenCalled();
   expect(rpc.preview).toHaveBeenLastCalledWith({
     data: { imageId, editSet: latest.editSet },
@@ -472,6 +491,108 @@ it('uses the applied draft when a store listener throws after the reload commits
     data: { imageId, revision: 2 },
   });
 });
+
+it.each(['current', 'superseded'] as const)(
+  'contains an unexpected reload action rejection for a %s retry',
+  async (scenario) => {
+    const client = new QueryClient();
+    const onSubmitted = vi.fn();
+    const failure = new Error('Reload callback rejected');
+    const logError = vi
+      .spyOn(frontendLogger, 'error')
+      .mockImplementation(() => {});
+    const errorToast = vi.spyOn(toast, 'error');
+    onTestFinished(() => {
+      logError.mockRestore();
+      errorToast.mockRestore();
+    });
+    let current = { version: 0, revision: 1 };
+    const reloading = Promise.withResolvers<DraftReloadOutcome>();
+    const reloadDraftAction = vi
+      .fn<(snapshot: typeof current) => Promise<DraftReloadOutcome>>()
+      .mockResolvedValueOnce({
+        type: 'reload_failed',
+        stage: 'fetch',
+        revision: 1,
+      })
+      .mockReturnValueOnce(reloading.promise);
+    const editor = () => (
+      <QueryClientProvider client={client}>
+        <RenderDialog
+          open
+          onOpenChange={vi.fn()}
+          imageId={imageId}
+          editSet={initial.editSet}
+          draftRevision={current.revision}
+          draftVersion={current.version}
+          draftLoadVersion={current.version}
+          items={new Map()}
+          flushAction={async () => ({ type: 'ready', snapshot: current })}
+          isCurrentDraftSnapshot={(snapshot) =>
+            snapshot.version === current.version &&
+            snapshot.revision === current.revision
+          }
+          reloadDraftAction={reloadDraftAction}
+          onSubmitted={onSubmitted}
+        />
+      </QueryClientProvider>
+    );
+    rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+    const view = await render(editor());
+    await confirm.click();
+    const alert = dialog.getByRole('alert');
+    const retry = dialog.getByRole('button', { name: 'Reload draft' });
+    await expect.element(alert).toHaveTextContent(reloadFailed);
+    await retry.click();
+    await expect.element(retry).toHaveAttribute('aria-busy', 'true');
+    await expect.element(retry).toHaveFocus();
+
+    if (scenario === 'superseded') {
+      current = { version: 1, revision: 2 };
+      await view.rerender(editor());
+    }
+    reloading.reject(failure);
+    const outcome = scenario === 'current' ? 'reload_failed' : 'superseded';
+    await vi.waitFor(() =>
+      expect(logError).toHaveBeenCalledExactlyOnceWith(
+        'rendering.draft.reload.error',
+        {
+          error: failure,
+          details: { outcome },
+        }
+      )
+    );
+
+    if (scenario === 'superseded') {
+      await expect.element(alert).not.toBeInTheDocument();
+      await expect.element(confirm).toBeEnabled();
+      await confirm.click();
+      await vi.waitFor(() =>
+        expect(onSubmitted).toHaveBeenCalledWith(['render'])
+      );
+      expect(rpc.single).toHaveBeenLastCalledWith({
+        data: { imageId, revision: 2 },
+      });
+    } else {
+      await expect.element(alert).toHaveTextContent(retryApplyReloadFailed);
+      await expect.element(confirm).toBeDisabled();
+      await expect.element(retry).toHaveFocus();
+      const previousAlert = alert.element();
+      const user = setupUser();
+      reloadDraftAction.mockImplementationOnce(() => {
+        throw failure;
+      });
+      await user.keyboard('{Enter}');
+      await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(2));
+      await expect.element(previousAlert).not.toBeInTheDocument();
+      await expect.element(alert).toHaveTextContent(retryApplyReloadFailed);
+      await expect.element(retry).toHaveFocus();
+      await expect.element(confirm).toBeDisabled();
+      expect(rpc.single).toHaveBeenCalledOnce();
+    }
+    expect(errorToast).not.toHaveBeenCalled();
+  }
+);
 
 it('clears the selection after the server rejects the placement', async () => {
   await mountEditor();
@@ -779,7 +900,11 @@ it('requires separate confirmation to repeat a render accepted after dismissal',
   await expect.element(confirm).toHaveTextContent('Render again');
   await expect.element(confirm).toBeEnabled();
   await expect
-    .element(dialog.getByText('A previous render started.', { exact: true }))
+    .element(
+      dialog
+        .getByRole('status')
+        .filter({ hasText: 'A previous render started.' })
+    )
     .toBeVisible();
   expect(onSubmitted).not.toHaveBeenCalled();
 
@@ -835,9 +960,9 @@ it('shows the accepted batch and lets the user view it after reopening', async (
   await openRender.click();
   await expect
     .element(
-      dialog.getByText('A previous batch started with 2 variants.', {
-        exact: true,
-      })
+      dialog
+        .getByRole('status')
+        .filter({ hasText: 'A previous batch started with 2 variants.' })
     )
     .toBeVisible();
   await expect.element(confirm).toHaveTextContent('Render again');

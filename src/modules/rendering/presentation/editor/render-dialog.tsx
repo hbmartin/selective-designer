@@ -25,6 +25,7 @@ import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import type { EditorItem } from './editor-types';
 import type {
@@ -52,6 +53,11 @@ type DraftReloadFailure = {
   stage: 'fetch' | 'apply';
   revision: number;
 };
+type ReloadTrigger = 'submission' | 'retry';
+const reloadFailureMessages = {
+  fetch: { submission: 'reloadFailed', retry: 'retryReloadFailed' },
+  apply: { submission: 'applyReloadFailed', retry: 'retryApplyReloadFailed' },
+} as const;
 export type DraftReloadOutcome =
   | { type: 'applied'; loadVersion: number; changed: boolean }
   | { type: 'superseded' }
@@ -67,6 +73,7 @@ export const RenderDialog = (props: {
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
+  isCurrentDraftSnapshot: (snapshot: DraftSubmissionSnapshot) => boolean;
   reloadDraftAction: (
     snapshot: DraftSubmissionSnapshot
   ) => Promise<DraftReloadOutcome>;
@@ -96,9 +103,9 @@ export const RenderDialog = (props: {
   const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
   );
-  const [failedReload, setFailedReload] = useState<DraftReloadFailure | null>(
-    null
-  );
+  const [failedReload, setFailedReload] = useState<
+    (DraftReloadFailure & { attempt: number; trigger: ReloadTrigger }) | null
+  >(null);
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
     byInputs: ReadonlyMap<string, AcceptedRender>;
@@ -185,13 +192,34 @@ export const RenderDialog = (props: {
     });
   };
 
-  const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
-    const outcome = await props.reloadDraftAction(snapshot);
+  const refreshDraft = async (
+    snapshot: DraftSubmissionSnapshot,
+    trigger: ReloadTrigger
+  ) => {
+    let outcome: DraftReloadOutcome;
+    try {
+      outcome = await props.reloadDraftAction(snapshot);
+    } catch (error) {
+      outcome = props.isCurrentDraftSnapshot(snapshot)
+        ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
+        : { type: 'superseded' };
+      frontendLogger.error('rendering.draft.reload.error', {
+        error,
+        details: { outcome: outcome.type },
+      });
+    }
     if (outcome.type === 'applied') {
       setFailedReload(null);
       if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
     }
-    if (outcome.type === 'reload_failed') setFailedReload(outcome);
+    if (outcome.type === 'reload_failed') {
+      const failure = outcome;
+      setFailedReload((previous) => ({
+        ...failure,
+        attempt: (previous?.attempt ?? 0) + 1,
+        trigger,
+      }));
+    }
     return outcome;
   };
 
@@ -220,7 +248,7 @@ export const RenderDialog = (props: {
       setBatchNotice('batchPlacementUnavailable');
       setInlineRejectionId(rejectionId);
     }
-    const reloaded = await refreshDraft(snapshot);
+    const reloaded = await refreshDraft(snapshot, 'submission');
     if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
     if (reloaded.type === 'applied') {
       setDraftChanged(true);
@@ -250,7 +278,7 @@ export const RenderDialog = (props: {
         return;
       }
       if (flushed.type !== 'ready') return;
-      await refreshDraft(flushed.snapshot);
+      await refreshDraft(flushed.snapshot, 'retry');
     });
   };
 
@@ -425,14 +453,19 @@ export const RenderDialog = (props: {
             </div>
             {reloadFailure && (
               <>
-                <p className="text-destructive-text" role="alert">
-                  {reloadFailure.stage === 'apply'
-                    ? t('rendering:render.applyReloadFailed')
-                    : t('rendering:render.reloadFailed')}
+                <p
+                  key={reloadFailure.attempt}
+                  className="text-destructive-text"
+                  role="alert"
+                >
+                  {t(
+                    `rendering:render.${reloadFailureMessages[reloadFailure.stage][reloadFailure.trigger]}`
+                  )}
                 </p>
                 <Button
                   size="sm"
                   variant="secondary"
+                  focusableWhenDisabled
                   loading={isPending}
                   onClick={retryReload}
                 >
