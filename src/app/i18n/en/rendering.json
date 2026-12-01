@@ -106,6 +106,8 @@
     "needsEdit": "Add at least one edit to render.",
     "title": "Render with every model",
     "checking": "Checking the edits\u2026",
+    "planFailed": "Could not check the edits.",
+    "retryPlan": "Check again",
     "willRender": "Will render",
     "skipped": "Skipped",
     "tooManyReferences": "Needs {{references}} reference images; takes at most {{limit}}.",

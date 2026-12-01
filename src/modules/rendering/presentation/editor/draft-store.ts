@@ -13,6 +13,7 @@ export type DraftStoreState = {
   /** Increments on every local change; autosave compares it with `savedVersion`. */
   version: number;
   savedVersion: number;
+  loadVersion: number;
   selectedEditId: string | null;
   load: (draft: { editSet: EditSet; revision: number }) => void;
   apply: (update: (editSet: EditSet) => EditSet) => void;
@@ -36,6 +37,7 @@ export const createDraftStore = (initial: {
     future: [],
     version: 0,
     savedVersion: 0,
+    loadVersion: 0,
     selectedEditId: null,
     load: (draft) =>
       set((state) => ({
@@ -45,6 +47,7 @@ export const createDraftStore = (initial: {
         future: [],
         version: state.version + 1,
         savedVersion: state.version + 1,
+        loadVersion: state.loadVersion + 1,
         selectedEditId: draft.editSet.edits.some(
           (e) => e.id === state.selectedEditId
         )

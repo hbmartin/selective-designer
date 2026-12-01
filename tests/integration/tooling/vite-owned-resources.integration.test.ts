@@ -1,5 +1,6 @@
 import { verificationFailureMessage } from '@tests/support/verification-failure-message';
 import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { createConnection } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -580,6 +581,168 @@ it('does not replay actual failed candidate lifecycle requests and preserves lat
     () => rm(root, { recursive: true, force: true }),
   ]);
 });
+
+type OwnedLauncher = NonNullable<
+  Awaited<
+    ReturnType<typeof import('@tests/server/e2e-webserver').startE2EWebserver>
+  >
+>;
+
+async function withOwnedLauncher(
+  test: (
+    start: (
+      plugin: import('vite').Plugin
+    ) => Promise<OwnedLauncher | undefined>,
+    database: () => URL
+  ) => Promise<void>
+) {
+  const { startE2EWebserver } = await import('@tests/server/e2e-webserver');
+  const root = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), 'vite-launcher-close-'))
+  );
+  const previous = { ...process.env };
+  let owner: OwnedLauncher | undefined;
+  let databaseUrl: URL;
+  await withVerificationCleanup(async () => {
+    process.env.E2E_DATABASE_URL = '';
+    await test(
+      async (plugin) => {
+        owner = await startE2EWebserver({
+          setupScripts: [],
+          databasePort: 0,
+          onDatabaseReady: (url) => {
+            databaseUrl = new URL(url);
+          },
+          viteConfig: {
+            root,
+            configFile: false,
+            envDir: false,
+            logLevel: 'silent',
+            server: { host: '127.0.0.1', port: 0, strictPort: true },
+            optimizeDeps: { noDiscovery: true },
+            plugins: [plugin],
+          },
+        });
+        return owner;
+      },
+      () => databaseUrl
+    );
+  }, [
+    () => owner?.close(),
+    () => {
+      for (const key of Object.keys(process.env))
+        if (!(key in previous)) delete process.env[key];
+      Object.assign(process.env, previous);
+    },
+    () => rm(root, { recursive: true, force: true }),
+  ]);
+}
+
+function canConnect(port: number) {
+  return new Promise<boolean>((resolve, reject) => {
+    const socket = createConnection({ host: '127.0.0.1', port });
+    socket.setTimeout(2_000, () =>
+      socket.destroy(new Error('Socket probe timed out'))
+    );
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
+    });
+    socket.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'ECONNREFUSED') resolve(false);
+      else reject(error);
+    });
+  });
+}
+
+it.each(['request only', 'then throw'] as const)(
+  'handles a real configureServer close request during startup that runs %s',
+  async (outcome) => {
+    await withOwnedLauncher(async (start, database) => {
+      let configured!: ViteDevServer;
+      const ready = vi.fn();
+      const log = vi.spyOn(console, 'log').mockImplementation(ready);
+      const failure = new Error('Plugin failed after requesting close');
+      try {
+        const startup = start({
+          name: 'startup-close-request',
+          async configureServer(server) {
+            configured = server;
+            await server.close();
+            if (outcome === 'then throw') throw failure;
+          },
+          async closeServer() {
+            await configured.close();
+          },
+        });
+        if (outcome === 'then throw')
+          await expect(startup).rejects.toBe(failure);
+        else await expect(startup).resolves.toBeUndefined();
+        expect(ready).not.toHaveBeenCalledWith('E2E webserver ready');
+        expect(configured.httpServer?.listening).toBe(false);
+        expect(await canConnect(Number(database().port))).toBe(false);
+      } finally {
+        log.mockRestore();
+      }
+    });
+  }
+);
+
+it('keeps the predecessor listening when a real candidate post-hook requests close', async () => {
+  await withOwnedLauncher(async (start, database) => {
+    const configs: ResolvedConfig[] = [];
+    const owner = (await start({
+      name: 'discard-replacement',
+      configureServer(server) {
+        configs.push(server.config);
+        if (configs.length === 2)
+          return () => {
+            void server.close();
+          };
+      },
+    }))!;
+    const port = owner.vite.config.server.port!;
+
+    await owner.vite.restart();
+    expect(configs).toHaveLength(2);
+    expect(owner.vite.config).toBe(configs[0]);
+    expect(await canConnect(port)).toBe(true);
+    expect(await canConnect(Number(database().port))).toBe(true);
+
+    await owner.vite.restart();
+    expect(configs).toHaveLength(3);
+    expect(owner.vite.config).toBe(configs[2]);
+    await owner.close();
+    expect(await canConnect(port)).toBe(false);
+    expect(await canConnect(Number(database().port))).toBe(false);
+  });
+});
+
+it('joins an adopted-server hook shutdown without opening the replacement listener', async () => {
+  await withOwnedLauncher(async (start, database) => {
+    let predecessor: ViteDevServer | undefined;
+    const replacementListened = vi.fn();
+    const owner = (await start({
+      name: 'close-adopted-server-during-restart',
+      configureServer(server) {
+        if (!predecessor) predecessor = server;
+        else server.httpServer?.on('listening', replacementListened);
+      },
+      async closeServer({ reason }) {
+        if (reason === 'restart') await predecessor?.close();
+      },
+    }))!;
+    const port = owner.vite.config.server.port!;
+    expect(await canConnect(port)).toBe(true);
+
+    await owner.vite.restart();
+    await owner.close();
+    expect(replacementListened).not.toHaveBeenCalled();
+    expect(await canConnect(port)).toBe(false);
+    expect(await canConnect(Number(database().port))).toBe(false);
+  });
+});
+
 it('preserves inline watcher ignore functions and late hooks on writable facades', async () => {
   await harness(async ({ create, observer }) => {
     const ignored = () => false;

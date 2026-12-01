@@ -37,8 +37,8 @@ type CleanupAttempt = {
 };
 
 export class ViteRetirementTimeout extends Error {
-  constructor(cause: unknown) {
-    super('E2E Vite retirement exceeded five seconds', { cause });
+  constructor() {
+    super('E2E Vite retirement exceeded five seconds');
   }
 }
 
@@ -552,17 +552,9 @@ export function createViteResourceObserver(
       if (scope.attempt === attempt && !scope.finishing)
         scope.attempt = undefined;
     });
-    const retirement = attempt.started.then(async (deadline) => {
-      try {
-        await beforeDeadline(
-          ready,
-          deadline,
-          'E2E Vite retirement exceeded five seconds'
-        );
-      } catch (error) {
-        throw new ViteRetirementTimeout(error);
-      }
-    });
+    const retirement = attempt.started.then((deadline) =>
+      beforeDeadline(ready, deadline, () => new ViteRetirementTimeout())
+    );
     return Promise.race([operation, retirement.then(() => operation)]);
   }
   return {

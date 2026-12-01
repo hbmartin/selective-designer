@@ -4,6 +4,7 @@ import {
   runE2EWebserverCommand,
   startE2EWebserver,
 } from '@tests/server/e2e-webserver';
+import { runViteLifecycleHook } from '@tests/server/vite-close-hook';
 
 const mocks = vi.hoisted(() => ({
   ready: vi.fn(),
@@ -581,6 +582,30 @@ function mockViteCreationFailure(failure: Error) {
     throw failure;
   });
 }
+
+it('exits the CLI cleanly when a startup hook requests close', async () => {
+  mocks.create.mockImplementation(async (inline) => {
+    const server = { config: {}, close: closeVite, listen, restart: vi.fn() };
+    const { api } = inline.plugins[0];
+    api.register(server);
+    try {
+      await runViteLifecycleHook((finish) => server.close().finally(finish));
+      api.checkConfiguration(server);
+    } catch (error) {
+      await server.close();
+      throw error;
+    }
+    return server;
+  });
+
+  await runE2EWebserverCommand({ setupScripts: [] });
+
+  expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+  expect(listen).not.toHaveBeenCalled();
+  expect(closeVite).toHaveBeenCalledOnce();
+  expect(mocks.dbClose).toHaveBeenCalledOnce();
+  expect(console.error).not.toHaveBeenCalled();
+});
 
 it('reports the original Vite creation failure before hard-stopping stuck cleanup', async () => {
   const failure = new Error('Vite creation failed');
@@ -1473,6 +1498,62 @@ it('preserves a late hook failure when Vite closes its own failed candidate', as
     await owner.close().catch(() => {});
   }
 });
+
+it.each(['success', 'late failure'] as const)(
+  'joins a detached native candidate close through %s',
+  async (outcome) => {
+    const pending = deferred<void>();
+    const failure = new Error('Detached close failed');
+    const candidateClose = vi.fn(() => pending.promise);
+    const candidate = {
+      config: {},
+      close: candidateClose,
+      restart: vi.fn(),
+    };
+    mocks.create.mockImplementation(async (inline) => {
+      const register = inline.plugins[0].configureServer.handler;
+      const active = {
+        config: {},
+        close: closeVite,
+        listen,
+        async restart() {
+          register(candidate);
+          void candidate.close().catch(() => {});
+        },
+      };
+      register(active);
+      return active;
+    });
+    const owner = (await startE2EWebserver({ setupScripts: [] }))!;
+    const restarting = vi.fn();
+    const restart = owner.vite.restart().then(restarting, restarting);
+    try {
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(candidateClose).toHaveBeenCalledOnce();
+      expect(restarting).not.toHaveBeenCalled();
+      if (outcome === 'success') {
+        pending.resolve();
+        await restart;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(restarting).toHaveBeenCalledExactlyOnceWith(undefined);
+        expect(console.error).not.toHaveBeenCalled();
+      } else {
+        await vi.advanceTimersByTimeAsync(1);
+        await restart;
+        expect(restarting).toHaveBeenCalledWith(
+          expect.objectContaining({
+            message: 'E2E Vite retirement exceeded five seconds',
+          })
+        );
+        pending.reject(failure);
+        await expect(owner.close()).rejects.toBe(failure);
+      }
+    } finally {
+      pending.resolve();
+      await owner.close().catch(() => {});
+    }
+  }
+);
 it('logs a restart timeout once and exits zero after late cleanup succeeds during SIGTERM shutdown', async () => {
   const delayed = deferred<void>();
   const owner = await startCandidates({

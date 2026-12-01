@@ -340,14 +340,14 @@ const createAndSchedule = async (
   deps: RenderingUseCaseDeps,
   input: {
     source: SourceImage;
-    submission: PlannedSubmission;
+    plan: RenderPlan;
+    recipe: RenderRecipe;
     batchId: BatchId | null;
     batchOptionItemId: string | null;
   }
 ): Promise<RenderingResult<RenderId>> => {
-  const { inputs, plan } = input.submission;
   const results: NewRenderResult[] = [];
-  for (const model of plan.models) {
+  for (const model of input.plan.models) {
     const id = newId(deps, toRenderResultId);
     if (id.isError()) return Result.Error(id.getError());
     results.push({
@@ -362,15 +362,13 @@ const createAndSchedule = async (
   }
   const renderId = newId(deps, toRenderId);
   if (renderId.isError()) return Result.Error(renderId.getError());
-  const recipe = await composeRenderRecipe(deps, inputs);
-  if (recipe.isError()) return Result.Error(recipe.getError());
   const created = await deps.renderRepository.createRender({
     id: renderId.get(),
     designId: input.source.designId,
     renderSourceImageId: input.source.imageId,
     batchId: input.batchId,
     batchOptionItemId: input.batchOptionItemId,
-    recipe: recipe.get(),
+    recipe: input.recipe,
     results,
     attemptStartedAt: deps.clock.now(),
   });
@@ -414,9 +412,12 @@ export async function submitRender(
     enabledModels(deps.enabledModelIds)
   );
   if (submission.type !== 'planned') return Result.Ok(submission);
+  const recipe = await composeRenderRecipe(deps, submission.inputs);
+  if (recipe.isError()) return Result.Error(recipe.getError());
   const created = await createAndSchedule(deps, {
     source: loadedOutcome.source,
-    submission,
+    plan: submission.plan,
+    recipe: recipe.get(),
     batchId: null,
     batchOptionItemId: null,
   });
@@ -426,8 +427,8 @@ export async function submitRender(
 
 /**
  * A batch: one render per item option for one placement edit; every other
- * edit stays the same. Validate every option before writing masks or creating
- * renders. Persistence and scheduling can still fail once creation starts.
+ * edit stays the same. Validate all options and finish all masks before
+ * creating renders. Persistence and scheduling can still fail partway through.
  */
 export async function submitBatch(
   deps: RenderingUseCaseDeps,
@@ -484,12 +485,22 @@ export async function submitBatch(
 
   const batchId = newId(deps, toBatchId);
   if (batchId.isError()) return Result.Error(batchId.getError());
-  const renderIds: RenderId[] = [];
+  const prepared: { itemId: string; plan: RenderPlan; recipe: RenderRecipe }[] =
+    [];
   for (const { itemId, submission } of submissions) {
-    // oxlint-disable-next-line no-await-in-loop -- see above.
+    // oxlint-disable-next-line no-await-in-loop -- options are few and ordered.
+    const recipe = await composeRenderRecipe(deps, submission.inputs);
+    if (recipe.isError()) return Result.Error(recipe.getError());
+    prepared.push({ itemId, plan: submission.plan, recipe: recipe.get() });
+  }
+
+  const renderIds: RenderId[] = [];
+  for (const { itemId, plan, recipe } of prepared) {
+    // oxlint-disable-next-line no-await-in-loop -- schedule in option order.
     const created = await createAndSchedule(deps, {
       source,
-      submission,
+      plan,
+      recipe,
       batchId: batchId.get(),
       batchOptionItemId: itemId,
     });

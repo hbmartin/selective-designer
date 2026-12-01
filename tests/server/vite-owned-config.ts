@@ -12,12 +12,13 @@ import type {
   Logger,
 } from 'vite';
 import { createLogger } from 'vite';
-import { wrapViteCloseHook } from './vite-close-hook';
+import { runViteLifecycleHook, wrapViteCloseHook } from './vite-close-hook';
 
 const ownerName = 'e2e-owned-database';
 export type ViteOwnerApi = {
   prepare(config: ResolvedConfig): void;
   register(server: ViteDevServer): void;
+  checkConfiguration?(server: ViteDevServer): void;
   isFinalClose?: () => boolean;
 };
 function owner(config: ResolvedConfig): ViteOwnerApi {
@@ -244,18 +245,28 @@ function decorateLifecycle(
             const api = owner(server.config);
             api.register(server);
             try {
-              const post = (await (callback as Function).call(this, server)) as
-                | (() => void)
-                | undefined;
+              const post = await runViteLifecycleHook(async (finish) => {
+                try {
+                  return (await (callback as Function).call(this, server)) as
+                    | (() => void)
+                    | undefined;
+                } finally {
+                  finish();
+                }
+              });
+              api.checkConfiguration?.(server);
               if (post)
-                return () => {
-                  try {
-                    post();
-                  } finally {
-                    api.prepare(server.config);
-                    api.register(server);
-                  }
-                };
+                return () =>
+                  runViteLifecycleHook((finish) => {
+                    try {
+                      post();
+                    } finally {
+                      finish();
+                      api.prepare(server.config);
+                      api.register(server);
+                    }
+                    api.checkConfiguration?.(server);
+                  });
             } finally {
               api.prepare(server.config);
               api.register(server);

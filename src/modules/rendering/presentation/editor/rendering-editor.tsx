@@ -263,6 +263,7 @@ const EditorBody = (
   const queryClient = useQueryClient();
   const { store, source } = props;
   const editSet = useStore(store, (state) => state.editSet);
+  const draftLoadVersion = useStore(store, (state) => state.loadVersion);
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
   const canUndo = useStore(store, (state) => state.past.length > 0);
   const canRedo = useStore(store, (state) => state.future.length > 0);
@@ -687,6 +688,7 @@ const EditorBody = (
           imageId={props.imageId}
           editSet={editSet}
           draftVersion={autosave.version}
+          draftLoadVersion={draftLoadVersion}
           items={items}
           flushAction={autosave.flushAction}
           reloadDraftAction={reloadDraftAction}

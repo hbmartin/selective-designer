@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { okValue } from '@tests/support/result';
 import { page } from '@tests/utils';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
 import i18n from '@/platform/lib/i18n';
@@ -64,6 +64,13 @@ const draft = (revision: number, editSet: Draft['editSet']): Draft => ({
 });
 const initial = draft(1, { edits: [placement, removal], prompt: '' });
 const success = { type: 'submitted', renderIds: ['render'] };
+const plan = {
+  type: 'plan',
+  plan: {
+    models: modelIds.map((modelId) => ({ modelId, decision: 'include' })),
+    warnings: [],
+  },
+};
 const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
 const placementUnavailable =
   'That placement is no longer available. Choose another placement or render the current draft.';
@@ -84,13 +91,7 @@ beforeEach(async () => {
     type: 'saved',
     draft: draft(data.revision + 1, data.editSet),
   }));
-  rpc.preview.mockResolvedValue({
-    type: 'plan',
-    plan: {
-      models: modelIds.map((modelId) => ({ modelId, decision: 'include' })),
-      warnings: [],
-    },
-  });
+  rpc.preview.mockResolvedValue(plan);
   rpc.single.mockResolvedValue(success);
   rpc.batch.mockResolvedValue(success);
 });
@@ -148,6 +149,8 @@ it.each([
 ])(
   'clears a deleted placement before reopening the dialog on $viewport',
   async ({ width, height }) => {
+    const original = { width: window.innerWidth, height: window.innerHeight };
+    onTestFinished(() => page.viewport(original.width, original.height));
     await page.viewport(width, height);
     const { onSubmitted } = await mountEditor();
     await openRender.click();
@@ -283,17 +286,135 @@ it('clears the selection after the server rejects the placement', async () => {
   expect(rpc.single).not.toHaveBeenCalled();
 });
 
-it('clears an incomplete batch when only one ready item remains', async () => {
+it('keeps valid selections until the user switches to a single render', async () => {
   const { changeItems } = await mountEditor();
   await openRender.click();
-  await dialog.getByText('Batch: try several items in one placement').click();
-  await placementSelect.selectOptions('placement');
+  await chooseBatch();
+  await changeItems(['chair-a', 'chair-c']);
+  await expect.element(placementSelect).toHaveValue('placement');
+  await expect
+    .element(dialog.getByRole('checkbox', { name: 'chair-a' }))
+    .toBeChecked();
   await expect.element(confirm).toBeDisabled();
 
+  await dialog.getByRole('checkbox', { name: 'chair-c' }).click();
+  await expect.element(confirm).toHaveTextContent('Render 2 variants');
   await changeItems(['chair-a']);
+  await expect.element(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Single render' }).click();
   await expect.element(placementSelect).not.toBeInTheDocument();
   await expect.element(confirm).toHaveTextContent('Render');
   await expect.element(confirm).toBeEnabled();
   expect(rpc.single).not.toHaveBeenCalled();
   expect(rpc.batch).not.toHaveBeenCalled();
+});
+
+it('keeps the placement notice when a stale batch reload deletes the placement', async () => {
+  await mountEditor();
+  rpc.batch.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockResolvedValueOnce(draft(2, { edits: [removal], prompt: '' }));
+  await openRender.click();
+  await chooseBatch();
+  await confirm.click();
+
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(placementUnavailable);
+  await expect.element(confirm).toHaveTextContent('Render');
+  await expect.element(confirm).toBeEnabled();
+  expect(rpc.single).not.toHaveBeenCalled();
+});
+
+it('checks the plan again after reloading an identical edit set', async () => {
+  await mountEditor();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockResolvedValueOnce(draft(2, initial.editSet));
+  await openRender.click();
+  await expect.element(confirm).toBeEnabled();
+  const checking = Promise.withResolvers<typeof plan>();
+  rpc.preview.mockReturnValueOnce(checking.promise);
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.preview).toHaveBeenCalledTimes(2));
+  expect(rpc.preview).toHaveBeenLastCalledWith({
+    data: { imageId, editSet: initial.editSet },
+  });
+  await expect.element(confirm).toBeDisabled();
+  checking.resolve(plan);
+  await expect.element(confirm).toBeEnabled();
+});
+
+it('drops a failed recovery block after autosave loads the latest draft', async () => {
+  await mountEditor();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
+  await openRender.click();
+  await confirm.click();
+  await expect.element(dialog.getByRole('alert')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  rpc.save.mockResolvedValueOnce({
+    type: 'conflict',
+    draft: draft(2, initial.editSet),
+  });
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Local note');
+  await expect.element(notes).toHaveValue('');
+  await openRender.click();
+  await expect.element(dialog.getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(confirm).toBeEnabled();
+});
+
+it('leaves newer local edits alone when a dismissed reload completes', async () => {
+  await mountEditor();
+  const loading = Promise.withResolvers<Draft>();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockReturnValueOnce(loading.promise);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Keep my new note');
+  loading.resolve(draft(2, { ...initial.editSet, prompt: 'Server draft' }));
+  await openRender.click();
+  await expect.element(confirm).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect.element(notes).toHaveValue('Keep my new note');
+});
+
+it('withdraws a confirmation dismissed while the draft is saving', async () => {
+  const { onSubmitted } = await mountEditor();
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  rpc.save.mockReturnValueOnce(saving.promise);
+  await page
+    .getByRole('textbox', { name: 'Notes for every model' })
+    .fill('Save this note');
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await openRender.click();
+  saving.resolve({
+    type: 'saved',
+    draft: draft(2, { ...initial.editSet, prompt: 'Save this note' }),
+  });
+  await expect.element(confirm).toBeEnabled();
+  expect(rpc.single).not.toHaveBeenCalled();
+  expect(onSubmitted).not.toHaveBeenCalled();
+});
+
+it('tracks a sent render after dismissal without closing or navigating the reopened dialog', async () => {
+  const { onSubmitted } = await mountEditor();
+  const submitting = Promise.withResolvers<typeof success>();
+  rpc.single.mockReturnValueOnce(submitting.promise);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await openRender.click();
+  await expect.element(confirm).toBeDisabled();
+  submitting.resolve(success);
+  await expect.element(confirm).toBeEnabled();
+  expect(onSubmitted).not.toHaveBeenCalled();
+  expect(rpc.single).toHaveBeenCalledOnce();
 });
