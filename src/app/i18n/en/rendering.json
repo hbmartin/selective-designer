@@ -142,6 +142,7 @@
     "submissionDraftOutOfDate": "The render didn’t start because the draft changed.",
     "submissionPlacementMissing": "The batch didn’t start because the placement was unavailable for that submission.",
     "reloadFailed": "Could not load the latest draft.",
+    "applyReloadFailed": "Could not update the editor with the latest draft.",
     "reloadDraft": "Reload draft",
     "failed": "Could not start the render."
   },

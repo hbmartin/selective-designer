@@ -25,7 +25,6 @@ import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
-import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import type { EditorItem } from './editor-types';
 import type {
@@ -48,10 +47,15 @@ type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
+type DraftReloadFailure = {
+  type: 'reload_failed';
+  stage: 'fetch' | 'apply';
+  revision: number;
+};
 export type DraftReloadOutcome =
   | { type: 'applied'; loadVersion: number; changed: boolean }
   | { type: 'superseded' }
-  | { type: 'reload_failed'; revision: number };
+  | DraftReloadFailure;
 
 export const RenderDialog = (props: {
   open: boolean;
@@ -63,7 +67,6 @@ export const RenderDialog = (props: {
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
-  /** Returns a tagged outcome for draft fetch failures. */
   reloadDraftAction: (
     snapshot: DraftSubmissionSnapshot
   ) => Promise<DraftReloadOutcome>;
@@ -93,7 +96,9 @@ export const RenderDialog = (props: {
   const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
   );
-  const [failedRevision, setFailedRevision] = useState<number | null>(null);
+  const [failedReload, setFailedReload] = useState<DraftReloadFailure | null>(
+    null
+  );
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
     byInputs: ReadonlyMap<string, AcceptedRender>;
@@ -107,9 +112,10 @@ export const RenderDialog = (props: {
     type: SubmissionRejection;
     show: () => void;
   } | null>(null);
-  const reloadFailed = failedRevision === props.draftRevision;
+  const reloadFailure =
+    failedReload?.revision === props.draftRevision ? failedReload : null;
   const showDraftNotice =
-    !reloadFailed &&
+    !reloadFailure &&
     (draftChanged || reviewLoadVersion === props.draftLoadVersion);
   const inputs = hashKey([
     props.editSet,
@@ -180,19 +186,12 @@ export const RenderDialog = (props: {
   };
 
   const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
-    let outcome: DraftReloadOutcome;
-    try {
-      outcome = await props.reloadDraftAction(snapshot);
-    } catch (error) {
-      frontendLogger.error('rendering.draft.reload.error', { error });
-      toast.error(t('rendering:render.reloadFailed'));
-      return { type: 'unexpected_error' } as const;
-    }
+    const outcome = await props.reloadDraftAction(snapshot);
     if (outcome.type === 'applied') {
-      setFailedRevision(null);
+      setFailedReload(null);
       if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
     }
-    if (outcome.type === 'reload_failed') setFailedRevision(outcome.revision);
+    if (outcome.type === 'reload_failed') setFailedReload(outcome);
     return outcome;
   };
 
@@ -279,7 +278,7 @@ export const RenderDialog = (props: {
     canRender &&
     plan.isSuccess &&
     !plan.isFetching &&
-    !reloadFailed &&
+    !reloadFailure &&
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
@@ -409,31 +408,39 @@ export const RenderDialog = (props: {
               </div>
             </div>
           )}
-          {(batchNotice || showDraftNotice || reloadFailed) && (
-            <div className="flex flex-col items-start gap-2 text-sm">
-              {(batchNotice || showDraftNotice) && (
-                <div role="status">
-                  {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
-                  {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
-                </div>
-              )}
-              {reloadFailed && (
-                <>
-                  <p className="text-destructive-text" role="alert">
-                    {t('rendering:render.reloadFailed')}
-                  </p>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    loading={isPending}
-                    onClick={retryReload}
-                  >
-                    {t('rendering:render.reloadDraft')}
-                  </Button>
-                </>
-              )}
+          <div
+            className={
+              batchNotice || showDraftNotice || reloadFailure
+                ? 'flex flex-col items-start gap-2 text-sm'
+                : 'sr-only'
+            }
+          >
+            <div
+              role="status"
+              aria-atomic="true"
+              className={batchNotice || showDraftNotice ? undefined : 'sr-only'}
+            >
+              {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
+              {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
             </div>
-          )}
+            {reloadFailure && (
+              <>
+                <p className="text-destructive-text" role="alert">
+                  {reloadFailure.stage === 'apply'
+                    ? t('rendering:render.applyReloadFailed')
+                    : t('rendering:render.reloadFailed')}
+                </p>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  loading={isPending}
+                  onClick={retryReload}
+                >
+                  {t('rendering:render.reloadDraft')}
+                </Button>
+              </>
+            )}
+          </div>
           {plan.isError ? (
             <div className="flex flex-col items-start gap-2 text-sm">
               <p className="text-destructive-text" role="alert">

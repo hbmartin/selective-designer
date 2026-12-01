@@ -20,6 +20,7 @@ import { Textarea } from '@/platform/components/ui/textarea';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import {
   addEdit,
@@ -292,17 +293,49 @@ const EditorBody = (
       });
     } catch {
       return matchesSnapshot(store.getState())
-        ? { type: 'reload_failed', revision: snapshot.revision }
+        ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
         : { type: 'superseded' };
     }
     const current = store.getState();
     if (!matchesSnapshot(current)) return { type: 'superseded' };
-    const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
-    current.load(latest);
+
+    let prepared:
+      | (Pick<Draft, 'editSet' | 'revision'> & { changed: boolean })
+      | undefined;
+    try {
+      const { editSet, revision } = latest;
+      prepared = {
+        editSet,
+        revision,
+        changed: hashKey([current.editSet]) !== hashKey([editSet]),
+      };
+      current.load(prepared);
+    } catch (error) {
+      frontendLogger.error('rendering.draft.reload.error', { error });
+      const after = store.getState();
+      if (matchesSnapshot(after)) {
+        return {
+          type: 'reload_failed',
+          stage: 'apply',
+          revision: snapshot.revision,
+        };
+      }
+      // Store listeners can throw after the draft and its versions have been committed.
+      if (
+        !prepared ||
+        after.loadVersion !== current.loadVersion + 1 ||
+        after.version !== current.version + 1 ||
+        after.savedVersion !== after.version ||
+        after.revision !== prepared.revision ||
+        after.editSet !== prepared.editSet
+      ) {
+        return { type: 'superseded' };
+      }
+    }
     return {
       type: 'applied',
       loadVersion: store.getState().loadVersion,
-      changed,
+      changed: prepared.changed,
     };
   };
 
