@@ -101,7 +101,11 @@ try {
             )?.api;
             isFinalClose = () => !!api?.isFinalClose();
             servers.push(server);
-            if (mode === 'restart-close-replacement' && servers.length === 2)
+            if (
+              (mode === 'restart-close-replacement' ||
+                mode.startsWith('restart-build-close-')) &&
+              servers.length === 2
+            )
               server.httpServer?.on('listening', () =>
                 console.log('Fixture cancelled replacement listened')
               );
@@ -157,6 +161,17 @@ try {
                 return server;
               };
             }
+          },
+          async buildStart() {
+            if (
+              !mode.startsWith('restart-build-close-') ||
+              servers.length !== 2
+            )
+              return;
+            await servers[1]!.close();
+            console.log('Fixture replacement close acknowledged');
+            if (mode.endsWith('-failure'))
+              throw new Error('Fixture genuine replacement build failure');
           },
           async closeServer({ reason }) {
             instancesClosed++;

@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BrushIcon,
   LassoIcon,
@@ -37,7 +37,7 @@ import {
   type FractionalPoint,
   ITEM_DRAG_TYPE,
 } from './editor-types';
-import { RenderDialog } from './render-dialog';
+import { type DraftReloadOutcome, RenderDialog } from './render-dialog';
 import {
   type DraftSubmissionSnapshot,
   useDraftAutosave,
@@ -263,6 +263,7 @@ const EditorBody = (
   const queryClient = useQueryClient();
   const { store, source } = props;
   const editSet = useStore(store, (state) => state.editSet);
+  const draftRevision = useStore(store, (state) => state.revision);
   const draftLoadVersion = useStore(store, (state) => state.loadVersion);
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
   const canUndo = useStore(store, (state) => state.past.length > 0);
@@ -276,19 +277,34 @@ const EditorBody = (
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const reloadDraftAction = async (snapshot: DraftSubmissionSnapshot) => {
-    const latest = await queryClient.fetchQuery({
-      ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
-      staleTime: 0,
-    });
+  const reloadDraftAction = async (
+    snapshot: DraftSubmissionSnapshot
+  ): Promise<DraftReloadOutcome> => {
+    let latest: Draft;
+    try {
+      latest = await queryClient.fetchQuery({
+        ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
+        staleTime: 0,
+      });
+    } catch {
+      return store.getState().revision === snapshot.revision
+        ? { type: 'reload_failed', revision: snapshot.revision }
+        : { type: 'superseded' };
+    }
     const current = store.getState();
     if (
-      current.version === snapshot.version &&
-      current.savedVersion === snapshot.version &&
-      current.revision === snapshot.revision
-    ) {
-      current.load(latest);
-    }
+      current.version !== snapshot.version ||
+      current.savedVersion !== snapshot.version ||
+      current.revision !== snapshot.revision
+    )
+      return { type: 'superseded' };
+    const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
+    current.load(latest);
+    return {
+      type: 'applied',
+      loadVersion: store.getState().loadVersion,
+      changed,
+    };
   };
 
   const items = useMemo(
@@ -688,6 +704,7 @@ const EditorBody = (
           imageId={props.imageId}
           editSet={editSet}
           draftVersion={autosave.version}
+          draftRevision={draftRevision}
           draftLoadVersion={draftLoadVersion}
           items={items}
           flushAction={autosave.flushAction}

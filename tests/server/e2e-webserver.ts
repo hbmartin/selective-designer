@@ -39,6 +39,7 @@ type OwnedViteInstance = {
   adopted: boolean;
   requestedClose?: Error;
   closing?: Promise<{ native: unknown[]; observed: unknown[] }>;
+  handoff?: { settled: boolean };
   replaced: boolean;
 };
 type RestartRequest = ReturnType<typeof Promise.withResolvers<void>> & {
@@ -49,9 +50,11 @@ type RestartBatch = { requests: Map<object, RestartRequest>; expired: boolean };
 type RestartOperation = {
   source: object;
   candidateRetirements: Map<object, Promise<unknown[]>>;
+  handoff: { settled: boolean };
   timeout: (error: unknown) => void;
-  configurationVeto?: { message: string; loggedBy?: Logger };
+  configurationVeto?: { error: Error; loggedBy?: Logger; consumed?: boolean };
   predecessorTornDown?: boolean;
+  listenShutdown?: boolean;
   lateVeto?: Error;
   retired?: Promise<unknown[]>;
   deadline?: number;
@@ -73,7 +76,7 @@ class E2EStartupCancelled extends Error {
 
 class ViteCandidateVeto extends Error {
   constructor() {
-    super(`E2E Vite replacement closed during configuration [${randomUUID()}]`);
+    super('E2E Vite replacement closed during configuration');
   }
 }
 
@@ -130,9 +133,15 @@ async function startOwnedWebserver(
     target: object;
     purpose: 'retirement' | 'shutdown';
   }>();
+  const listenContext = new AsyncLocalStorage<{
+    token: object | undefined;
+    active: boolean;
+  }>();
   const observer = createViteResourceObserver({
-    onListen(server) {
-      if (server === vite) checkListening();
+    listen(server, delegate) {
+      return server === vite
+        ? runListening(currentInstance()?.token, delegate)
+        : delegate();
     },
     onBegin(deadline, config) {
       const operation = restartContext.getStore()?.operation;
@@ -164,13 +173,13 @@ async function startOwnedWebserver(
       const operation = context?.active && context.operation;
       if (!operation) return false;
       const veto = operation.configurationVeto;
-      if (!veto) return false;
-      if (!veto.loggedBy && message === veto.message) {
+      if (!veto || veto.consumed) return false;
+      if (!veto.loggedBy && message === veto.error.message) {
         veto.loggedBy = logger;
         return true;
       }
       if (veto.loggedBy !== logger) return false;
-      delete operation.configurationVeto;
+      veto.consumed = true;
       return message === 'server restart failed';
     }
   );
@@ -284,7 +293,11 @@ async function startOwnedWebserver(
   }
   function pruneRetired() {
     for (const [token, candidate] of instances) {
-      if (candidate.data?.config === vite?.config || !candidate.settled)
+      if (
+        candidate.data?.config === vite?.config ||
+        !candidate.settled ||
+        candidate.handoff?.settled === false
+      )
         continue;
       observer.release(candidate.data!.config);
       candidate.data = undefined;
@@ -358,6 +371,22 @@ async function startOwnedWebserver(
     if (lateVeto) throw lateVeto;
     if (hookShutdown) throw listenCancelled;
   }
+  function runListening<T>(
+    token: object | undefined,
+    delegate: () => Promise<T>
+  ) {
+    const listening = { token, active: true };
+    return listenContext.run(listening, async () => {
+      try {
+        checkListening();
+        const result = await delegate();
+        checkListening();
+        return result;
+      } finally {
+        listening.active = false;
+      }
+    });
+  }
   function boundRetirement(
     pending: Promise<unknown[]>,
     deadline: number,
@@ -376,6 +405,8 @@ async function startOwnedWebserver(
   function retireCandidate(operation: RestartOperation, token: object) {
     const started = operation.candidateRetirements.get(token);
     if (started) return started;
+    // Native Vite can still transfer this config after scoped close completes.
+    instances.get(token)!.handoff = operation.handoff;
     const pending = closeInstance(token, 'retirement').then(
       ({ native, observed }) => [...native, ...observed]
     );
@@ -405,6 +436,7 @@ async function startOwnedWebserver(
     const operation: RestartOperation = {
       source: token,
       candidateRetirements: new Map(),
+      handoff: { settled: false },
       timeout,
     };
     const operationContext = { active: true, operation };
@@ -422,12 +454,22 @@ async function startOwnedWebserver(
       try {
         await native;
       } catch (error) {
-        if (!(error instanceof ViteCandidateVeto) && error !== listenCancelled)
+        if (
+          !(error instanceof ViteCandidateVeto) &&
+          error !== listenCancelled &&
+          !(
+            operation.configurationVeto &&
+            error === operation.configurationVeto.error
+          )
+        ) {
           failures.push(error);
+          if (operation.listenShutdown) reportRestartFailure(error);
+        }
       }
       // Public listen observes adoption early; this also reconciles native exits
       // before listening and synthetic implementations with no listening phase.
       restartContext.run(operationContext, reconcileAdoption);
+      operation.handoff.settled = true;
       if (operation.lateVeto) failures.push(operation.lateVeto);
       const candidates = [...instances.values()]
         .filter(
@@ -468,10 +510,11 @@ async function startOwnedWebserver(
         recordCleanupFailure(error);
       }
       failures.push(...retirementFailures);
-      pruneRetired();
       throwFailures(failures, 'E2E Vite restart failed');
     } finally {
+      operation.handoff.settled = true;
       operationContext.active = false;
+      pruneRetired();
     }
   }
   function settleBatch(batch: RestartBatch, failure?: { error: unknown }) {
@@ -605,11 +648,12 @@ async function startOwnedWebserver(
     });
     return shutdown;
   }
+  function reportRestartFailure(error: unknown) {
+    if (commandTerminal) commandTerminal.fail(error, 'E2E restart failed');
+    else terminal.report(error, 'E2E restart failed');
+  }
   function requestHookShutdown(failure?: Error) {
-    if (failure) {
-      if (commandTerminal) commandTerminal.fail(failure, 'E2E restart failed');
-      else terminal.report(failure, 'E2E restart failed');
-    }
+    if (failure) reportRestartFailure(failure);
     if (hookShutdown) return;
     hookShutdown = true;
     commandTerminal?.begin();
@@ -691,24 +735,30 @@ async function startOwnedWebserver(
         const fromHook = inViteLifecycleHook();
         if (fromHook && generation.closing) return;
         if (context?.active) {
-          if (context === startupContext && !startupContext.creating) {
+          const operation = context.operation;
+          const listening = listenContext.getStore();
+          if (listening?.active && listening.token === token) {
             // Build and environment hooks can await close during listen.
             // The listener must unwind before owned shutdown can join it.
+            if (operation) operation.listenShutdown = true;
             requestHookShutdown();
             return;
           }
+          if (
+            !generation.adopted &&
+            (fromHook || operation?.predecessorTornDown)
+          ) {
+            generation.requestedClose ??= new ViteCandidateVeto();
+            if (operation?.predecessorTornDown)
+              refuseLateReplacement(operation);
+            return;
+          }
           if (fromHook) {
-            if (!generation.adopted) {
-              generation.requestedClose ??= new ViteCandidateVeto();
-              if (context.operation?.predecessorTornDown)
-                refuseLateReplacement(context.operation);
-            } else {
-              if (context === startupContext && startupContext.creating)
-                generation.requestedClose ??= new E2EStartupCancelled();
-              // The hook may await acceptance. Shutdown joins the enclosing
-              // acquisition or restart after this hook returns.
-              requestHookShutdown();
-            }
+            if (context === startupContext && startupContext.creating)
+              generation.requestedClose ??= new E2EStartupCancelled();
+            // The hook may await acceptance. Shutdown joins the enclosing
+            // acquisition or restart after this hook returns.
+            requestHookShutdown();
             return;
           }
           // Vite closes a failed server before its creation promise rejects.
@@ -732,8 +782,8 @@ async function startOwnedWebserver(
             );
             return;
           }
-          const operation = context.operation;
           if (operation && !generation.adopted) {
+            generation.requestedClose ??= new ViteCandidateVeto();
             const failures = await retireCandidate(operation, token);
             throwFailures(failures, 'E2E Vite candidate cleanup failed');
             return;
@@ -759,9 +809,9 @@ async function startOwnedWebserver(
         this: ViteDevServer,
         ...args
       ) {
-        if (instances.get(token)?.data?.config === vite?.config)
-          checkListening();
-        return delegate.apply(this, args);
+        return instances.get(token)?.data?.config === vite?.config
+          ? runListening(token, () => delegate.apply(this, args))
+          : delegate.apply(this, args);
       };
       listenWrappers.add(wrapper);
       server.listen = wrapper;
@@ -841,8 +891,16 @@ async function startOwnedWebserver(
               const requested = generation?.requestedClose;
               if (!requested) return;
               const operation = restartContext.getStore()?.operation;
-              if (operation && requested instanceof ViteCandidateVeto)
-                operation.configurationVeto = { message: requested.message };
+              if (operation && requested instanceof ViteCandidateVeto) {
+                const error = new Error(
+                  `${requested.message} [${randomUUID()}]`,
+                  {
+                    cause: requested,
+                  }
+                );
+                operation.configurationVeto = { error };
+                throw error;
+              }
               throw requested;
             },
             isFinalClose: () => {

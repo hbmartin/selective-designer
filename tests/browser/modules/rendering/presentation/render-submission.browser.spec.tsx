@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { okValue } from '@tests/support/result';
-import { page } from '@tests/utils';
+import { page, setupUser } from '@tests/utils';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
@@ -317,9 +317,9 @@ it('keeps the placement notice when a stale batch reload deletes the placement',
   await chooseBatch();
   await confirm.click();
 
-  await expect
-    .element(dialog.getByRole('status'))
-    .toHaveTextContent(placementUnavailable);
+  const status = dialog.getByRole('status');
+  await expect.element(status.getByText(placementUnavailable)).toBeVisible();
+  await expect.element(status.getByText(draftChanged)).toBeVisible();
   await expect.element(confirm).toHaveTextContent('Render');
   await expect.element(confirm).toBeEnabled();
   expect(rpc.single).not.toHaveBeenCalled();
@@ -378,8 +378,41 @@ it('leaves newer local edits alone when a dismissed reload completes', async () 
   loading.resolve(draft(2, { ...initial.editSet, prompt: 'Server draft' }));
   await openRender.click();
   await expect.element(confirm).toBeEnabled();
+  await expect.element(dialog.getByRole('status')).not.toBeInTheDocument();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect.element(notes).toHaveValue('Keep my new note');
+});
+
+it('shows the changed draft notice across reopens after a detached recovery applies it', async () => {
+  const { onSubmitted } = await mountEditor();
+  const submitting = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  const latest = draft(2, { ...initial.editSet, prompt: 'Other tab notes' });
+  rpc.single.mockReturnValueOnce(submitting.promise);
+  rpc.draft.mockResolvedValueOnce(latest);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  submitting.resolve({ type: 'draft_out_of_date' });
+  await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await expect.element(notes).toHaveValue('Other tab notes');
+
+  await openRender.click();
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(draftChanged);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await openRender.click();
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(draftChanged);
+  await expect.element(confirm).toBeEnabled();
+  await confirm.click();
+  await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(['render']));
+  expect(rpc.single).toHaveBeenLastCalledWith({
+    data: { imageId, revision: 2 },
+  });
 });
 
 it('withdraws a confirmation dismissed while the draft is saving', async () => {
@@ -404,9 +437,12 @@ it('withdraws a confirmation dismissed while the draft is saving', async () => {
 });
 
 it('requires separate confirmation to repeat a render accepted after dismissal', async () => {
+  const user = setupUser();
   const { onSubmitted } = await mountEditor();
   const submitting = Promise.withResolvers<typeof success>();
+  const repeating = Promise.withResolvers<typeof success>();
   rpc.single.mockReturnValueOnce(submitting.promise);
+  rpc.single.mockReturnValueOnce(repeating.promise);
   await openRender.click();
   await confirm.click();
   await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
@@ -443,7 +479,18 @@ it('requires separate confirmation to repeat a render accepted after dismissal',
   await expect.element(confirm).toBeEnabled();
   await expect.element(confirmRepeat).not.toBeInTheDocument();
   await confirm.click();
-  await confirmRepeat.click();
+  await user.tab();
+  await user.tab();
+  await expect.element(confirmRepeat).toHaveFocus();
+  await user.keyboard('{Enter}');
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledTimes(2));
+  await expect
+    .element(dialog.getByRole('heading', { name: 'Render with every model' }))
+    .toHaveFocus();
+  await expect
+    .element(dialog.getByRole('button', { name: 'Close' }))
+    .toBeEnabled();
+  repeating.resolve(success);
   await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledWith(['render']));
   expect(rpc.single).toHaveBeenCalledTimes(2);
 });
@@ -481,7 +528,7 @@ it('shows the accepted batch and lets the user view it after reopening', async (
 });
 
 it('uses normal submission for changed inputs and recognizes an undo back to accepted inputs', async () => {
-  await mountEditor();
+  const { onSubmitted } = await mountEditor();
   const submitting = Promise.withResolvers<typeof success>();
   rpc.single.mockReturnValueOnce(submitting.promise);
   await openRender.click();
@@ -498,11 +545,20 @@ it('uses normal submission for changed inputs and recognizes an undo back to acc
   await expect
     .element(dialog.getByRole('button', { name: 'Render', exact: true }))
     .toBeEnabled();
-  await dialog.getByRole('button', { name: 'Close' }).click();
+  await confirm.click();
+  await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
+  expect(rpc.single).toHaveBeenCalledTimes(2);
+  expect(rpc.single).toHaveBeenLastCalledWith({
+    data: { imageId, revision: 2 },
+  });
   await page.getByRole('button', { name: 'Undo' }).click();
   await openRender.click();
   await expect.element(confirm).toHaveTextContent('Render again');
-  expect(rpc.single).toHaveBeenCalledOnce();
+  await confirm.click();
+  await expect
+    .element(dialog.getByRole('button', { name: 'Confirm repeat render' }))
+    .toBeVisible();
+  expect(rpc.single).toHaveBeenCalledTimes(2);
 });
 
 it.each([
@@ -511,7 +567,7 @@ it.each([
   ['batch_placement_missing', 'success'],
   ['batch_placement_missing', 'failure'],
 ] as const)(
-  'does not write dialog state from a dismissed %s response when its reload is a %s',
+  'preserves the selection for a dismissed %s response when its reload is a %s',
   async (type, reloadOutcome) => {
     await mountEditor();
     const submitting = Promise.withResolvers<{ type: typeof type }>();
@@ -526,8 +582,22 @@ it.each([
     await openRender.click();
     submitting.resolve({ type });
     await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
-    if (reloadOutcome === 'success') reload.resolve(draft(2, initial.editSet));
-    else reload.reject(new Error('Draft unavailable'));
+    if (reloadOutcome === 'success') {
+      reload.resolve(draft(2, initial.editSet));
+    } else {
+      reload.reject(new Error('Draft unavailable'));
+      await expect
+        .element(dialog.getByRole('alert'))
+        .toHaveTextContent('Could not load the latest draft.');
+      await expect.element(confirm).toBeDisabled();
+      await dialog.getByRole('button', { name: 'Close' }).click();
+      await openRender.click();
+      await expect.element(confirm).toBeDisabled();
+      await expect.element(dialog.getByRole('alert')).toBeVisible();
+      rpc.draft.mockResolvedValueOnce(draft(2, initial.editSet));
+      await dialog.getByRole('button', { name: 'Reload draft' }).click();
+      await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(3));
+    }
 
     await expect.element(confirm).toBeEnabled();
     await expect.element(confirm).toHaveTextContent('Render 2 variants');

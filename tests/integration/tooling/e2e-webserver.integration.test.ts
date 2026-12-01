@@ -99,6 +99,34 @@ it('exits unsuccessfully when a predecessor closes its replacement during restar
   }
 }, 30_000);
 
+it.each([
+  { mode: 'clean', status: 0 },
+  { mode: 'failure', status: 1 },
+])(
+  'acknowledges a build hook close during replacement listen with $mode shutdown',
+  async ({ mode, status }) => {
+    const fixture = await launch(`restart-build-close-${mode}`);
+    try {
+      await fixture.ready();
+      fixture.child.send('restart');
+      expect(await fixture.waitForExit()).toEqual([status, null]);
+      const output = fixture.output();
+      expect(output).toContain('Fixture replacement close acknowledged');
+      expect(output).not.toContain('Fixture cancelled replacement listened');
+      expect(output).not.toContain('E2E resource cleanup exceeded ten seconds');
+      expect(
+        output.includes(
+          'E2E restart failed: Fixture genuine replacement build failure'
+        )
+      ).toBe(mode === 'failure');
+      await expectListenersClosed(fixture);
+    } finally {
+      await fixture.dispose();
+    }
+  },
+  30_000
+);
+
 it('closes resources idempotently without exiting its caller', async () => {
   const fixture = await launch();
   try {

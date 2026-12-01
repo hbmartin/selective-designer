@@ -46,6 +46,10 @@ const nativeSelectClass =
 type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
+export type DraftReloadOutcome =
+  | { type: 'applied'; loadVersion: number; changed: boolean }
+  | { type: 'superseded' }
+  | { type: 'reload_failed'; revision: number };
 
 export const RenderDialog = (props: {
   open: boolean;
@@ -53,10 +57,13 @@ export const RenderDialog = (props: {
   imageId: ImageId;
   editSet: EditSet;
   draftVersion: number;
+  draftRevision: number;
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
-  reloadDraftAction: (snapshot: DraftSubmissionSnapshot) => Promise<void>;
+  reloadDraftAction: (
+    snapshot: DraftSubmissionSnapshot
+  ) => Promise<DraftReloadOutcome>;
   onSubmitted: (renderIds: string[]) => void;
 }) => {
   const { t } = useTranslation(['rendering']);
@@ -77,9 +84,10 @@ export const RenderDialog = (props: {
   const [batch, setBatch] = useState<BatchSelection | null>(null);
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null);
   const [draftChanged, setDraftChanged] = useState(false);
-  const [failedLoadVersion, setFailedLoadVersion] = useState<number | null>(
+  const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
   );
+  const [failedRevision, setFailedRevision] = useState<number | null>(null);
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
     byInputs: ReadonlyMap<string, AcceptedRender>;
@@ -92,7 +100,7 @@ export const RenderDialog = (props: {
     props.editSet,
     batch && {
       placementEditId: batch.placementEditId,
-      optionItemIds: batch.optionItemIds.toSorted(),
+      optionItemIds: [...batch.optionItemIds].sort(),
     },
   ]);
   const matchingAccepted = accepted?.byInputs.get(inputs);
@@ -102,6 +110,7 @@ export const RenderDialog = (props: {
   const repeatNoticeId = useId();
   const repeatNotice = useRef<HTMLParagraphElement>(null);
   const renderButton = useRef<HTMLButtonElement>(null);
+  const dialogTitle = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     if (confirmingRepeat) repeatNotice.current?.focus();
   }, [confirmingRepeat]);
@@ -115,7 +124,7 @@ export const RenderDialog = (props: {
     },
     []
   );
-  const reloadFailed = failedLoadVersion === props.draftLoadVersion;
+  const reloadFailed = failedRevision === props.draftRevision;
   const placements = props.editSet.edits.flatMap((edit) =>
     edit.kind === 'placement' &&
     findBatchPlacement(props.editSet, edit.id) === edit
@@ -139,8 +148,10 @@ export const RenderDialog = (props: {
       setBatchNotice('batchOptionsUnavailable');
     }
   }
-  const notice =
-    batchNotice ?? (draftChanged || reloadFailed ? 'outOfDate' : null);
+  const showDraftNotice =
+    draftChanged ||
+    reloadFailed ||
+    reviewLoadVersion === props.draftLoadVersion;
 
   const describeProblem = (response: RecipeProblemResponse) => {
     const { problem } = response;
@@ -149,16 +160,14 @@ export const RenderDialog = (props: {
     });
   };
 
-  const refreshDraft = async (
-    snapshot: DraftSubmissionSnapshot,
-    session: number
-  ) => {
-    try {
-      await props.reloadDraftAction(snapshot);
-    } catch {
-      if (session === dialogSession.current)
-        setFailedLoadVersion(props.draftLoadVersion);
+  const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
+    const outcome = await props.reloadDraftAction(snapshot);
+    if (outcome.type === 'applied') {
+      setFailedRevision(null);
+      if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
     }
+    if (outcome.type === 'reload_failed') setFailedRevision(outcome.revision);
+    return outcome;
   };
 
   const runAction = (action: () => Promise<void>) => {
@@ -174,15 +183,12 @@ export const RenderDialog = (props: {
   };
 
   const retryReload = () => {
-    const session = dialogSession.current;
     runAction(async () => {
       try {
         const flushed = await props.flushAction(props.draftVersion);
-        if (flushed.type === 'ready')
-          await refreshDraft(flushed.snapshot, session);
+        if (flushed.type === 'ready') await refreshDraft(flushed.snapshot);
       } catch {
-        if (session === dialogSession.current)
-          setFailedLoadVersion(props.draftLoadVersion);
+        toast.error(t('rendering:editor.saveFailed'));
       }
     });
   };
@@ -221,6 +227,7 @@ export const RenderDialog = (props: {
     }
     if (repeat && (!matchingAccepted || !confirmingRepeat)) return;
     const session = dialogSession.current;
+    if (repeat) dialogTitle.current?.focus();
     setRepeatInputs(null);
     setDraftChanged(false);
     setBatchNotice(null);
@@ -233,6 +240,7 @@ export const RenderDialog = (props: {
           return;
         }
         if (inputs !== currentInputs.current) return;
+        setReviewLoadVersion(null);
         const { snapshot } = flushed;
         const input = { imageId: props.imageId, revision: snapshot.revision };
         const outcome = batch
@@ -261,11 +269,15 @@ export const RenderDialog = (props: {
               setBatch(null);
               setBatchNotice('batchPlacementUnavailable');
             }
-            await refreshDraft(snapshot, session);
+            await refreshDraft(snapshot);
           })
           .with({ type: 'draft_out_of_date' }, async () => {
-            if (session === dialogSession.current) setDraftChanged(true);
-            await refreshDraft(snapshot, session);
+            const reloaded = await refreshDraft(snapshot);
+            if (
+              reloaded.type === 'applied' &&
+              session === dialogSession.current
+            )
+              setDraftChanged(true);
           })
           .with({ type: 'no_models_can_render' }, () => {
             toast.error(t('rendering:render.noModels'));
@@ -287,7 +299,9 @@ export const RenderDialog = (props: {
         data-testid="render-dialog"
       >
         <DialogHeader>
-          <DialogTitle>{t('rendering:render.title')}</DialogTitle>
+          <DialogTitle ref={dialogTitle} tabIndex={-1}>
+            {t('rendering:render.title')}
+          </DialogTitle>
           <DialogDescription className="sr-only">
             {t('rendering:render.title')}
           </DialogDescription>
@@ -340,9 +354,12 @@ export const RenderDialog = (props: {
               </div>
             </div>
           )}
-          {notice && (
+          {(batchNotice || showDraftNotice) && (
             <div className="flex flex-col items-start gap-2 text-sm">
-              <p role="status">{t(`rendering:render.${notice}`)}</p>
+              <div role="status">
+                {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
+                {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
+              </div>
               {reloadFailed && (
                 <>
                   <p className="text-destructive-text" role="alert">

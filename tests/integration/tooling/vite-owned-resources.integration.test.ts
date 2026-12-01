@@ -591,7 +591,7 @@ type OwnedLauncher = NonNullable<
 async function withOwnedLauncher(
   test: (
     start: (
-      plugin: import('vite').Plugin,
+      plugins: import('vite').Plugin | import('vite').Plugin[],
       customLogger?: Logger
     ) => Promise<OwnedLauncher | undefined>,
     database: () => URL
@@ -607,7 +607,7 @@ async function withOwnedLauncher(
   await withVerificationCleanup(async () => {
     process.env.E2E_DATABASE_URL = '';
     await test(
-      async (plugin, customLogger) => {
+      async (plugins, customLogger) => {
         owner = await startE2EWebserver({
           setupScripts: [],
           databasePort: 0,
@@ -622,7 +622,7 @@ async function withOwnedLauncher(
             customLogger,
             server: { host: '127.0.0.1', port: 0, strictPort: true },
             optimizeDeps: { noDiscovery: true },
-            plugins: [plugin],
+            plugins: Array.isArray(plugins) ? plugins : [plugins],
           },
         });
         return owner;
@@ -811,6 +811,66 @@ it('keeps a replacement closed by the predecessor offline and releases both list
     }
   });
 });
+
+it.each(['predecessor watcher', 'deferred closeServer'] as const)(
+  'keeps a replacement offline when it is closed from %s',
+  async (phase) => {
+    await withOwnedLauncher(async (start, database) => {
+      let replacement: ViteDevServer | undefined;
+      const replacementListened = vi.fn();
+      const diagnostic = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      const deferredClose = Promise.withResolvers<void>();
+      try {
+        let configured = false;
+        const owner = (await start([
+          {
+            name: 'deferred-candidate-close',
+            configureServer(server) {
+              if (configured) {
+                replacement = server;
+                server.httpServer?.on('listening', replacementListened);
+              } else if (phase === 'predecessor watcher') {
+                const close = server.watcher.close.bind(server.watcher);
+                server.watcher.close = async () => {
+                  await replacement?.close();
+                  await close();
+                };
+              }
+              configured = true;
+            },
+            closeServer({ reason }) {
+              if (phase === 'deferred closeServer' && reason === 'restart')
+                setTimeout(() => {
+                  void replacement!
+                    .close()
+                    .then(deferredClose.resolve, deferredClose.reject);
+                }, 0);
+            },
+          },
+          {
+            name: 'hold-predecessor-close',
+            async closeServer({ reason }) {
+              if (phase === 'deferred closeServer' && reason === 'restart')
+                await deferredClose.promise;
+            },
+          },
+        ]))!;
+        const port = owner.vite.config.server.port!;
+        await expect(owner.vite.restart()).rejects.toThrow(
+          'E2E Vite replacement closed after predecessor teardown began'
+        );
+        await owner.close();
+        expect(replacementListened).not.toHaveBeenCalled();
+        expect(await canConnect(port)).toBe(false);
+        expect(await canConnect(Number(database().port))).toBe(false);
+      } finally {
+        diagnostic.mockRestore();
+      }
+    });
+  }
+);
 
 it('joins an adopted-server hook shutdown without opening the replacement listener', async () => {
   await withOwnedLauncher(async (start, database) => {

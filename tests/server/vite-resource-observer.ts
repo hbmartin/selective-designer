@@ -45,7 +45,10 @@ export class ViteRetirementTimeout extends Error {
 /** Observes public promises, without claiming completion of private closers. */
 export function createViteResourceObserver(
   callbacks: {
-    onListen?: (server: ViteDevServer) => void;
+    listen?: (
+      server: ViteDevServer,
+      delegate: () => Promise<void>
+    ) => Promise<void>;
     onBegin?: (deadline: number, config: ResolvedConfig) => void;
   } = {}
 ) {
@@ -412,11 +415,12 @@ export function createViteResourceObserver(
           for (const part of parts)
             if (part !== owner && !part.independent) part.parent ??= owner;
           const listen = environment.listen;
-          if (listen)
+          const coordinateListening = callbacks.listen;
+          if (listen && coordinateListening)
             environment.listen = async function (server) {
-              callbacks.onListen?.(server);
-              await listen.call(this, server);
-              callbacks.onListen?.(server);
+              return coordinateListening(server, () =>
+                listen.call(this, server)
+              );
             };
           const initialize = environment.init.bind(environment);
           environment.init = (input) => {
