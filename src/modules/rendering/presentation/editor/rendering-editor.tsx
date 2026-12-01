@@ -8,7 +8,14 @@ import {
   Trash2Icon,
   Undo2Icon,
 } from 'lucide-react';
-import { lazy, type ReactNode, Suspense, useMemo, useState } from 'react';
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useMemo,
+  useReducer,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
@@ -26,6 +33,7 @@ import {
   addEdit,
   createDraftStore,
   type DraftStore,
+  type DraftStoreState,
   newEditId,
   removeEdit,
   setPrompt,
@@ -256,6 +264,14 @@ const ToolButton = (props: {
   </Button>
 );
 
+const matchesDraftSnapshot = (
+  current: DraftStoreState,
+  snapshot: DraftSubmissionSnapshot
+) =>
+  current.version === snapshot.version &&
+  current.savedVersion === snapshot.version &&
+  current.revision === snapshot.revision;
+
 const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
@@ -277,14 +293,13 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
 
+  const isCurrentDraftSnapshot = (snapshot: DraftSubmissionSnapshot) =>
+    matchesDraftSnapshot(store.getState(), snapshot);
   const reloadDraftAction = async (
     snapshot: DraftSubmissionSnapshot
   ): Promise<DraftReloadOutcome> => {
-    const matchesSnapshot = (current: ReturnType<DraftStore['getState']>) =>
-      current.version === snapshot.version &&
-      current.savedVersion === snapshot.version &&
-      current.revision === snapshot.revision;
     let latest: Draft;
     try {
       latest = await queryClient.fetchQuery({
@@ -292,12 +307,12 @@ const EditorBody = (
         staleTime: 0,
       });
     } catch {
-      return matchesSnapshot(store.getState())
+      return isCurrentDraftSnapshot(snapshot)
         ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
         : { type: 'superseded' };
     }
     const current = store.getState();
-    if (!matchesSnapshot(current)) return { type: 'superseded' };
+    if (!matchesDraftSnapshot(current, snapshot)) return { type: 'superseded' };
 
     let prepared:
       | (Pick<Draft, 'editSet' | 'revision'> & { changed: boolean })
@@ -311,26 +326,35 @@ const EditorBody = (
       };
       current.load(prepared);
     } catch (error) {
-      frontendLogger.error('rendering.draft.reload.error', { error });
       const after = store.getState();
-      if (matchesSnapshot(after)) {
-        return {
+      let outcome: DraftReloadOutcome = { type: 'superseded' };
+      if (matchesDraftSnapshot(after, snapshot)) {
+        outcome = {
           type: 'reload_failed',
           stage: 'apply',
           revision: snapshot.revision,
         };
-      }
-      // Store listeners can throw after the draft and its versions have been committed.
-      if (
-        !prepared ||
-        after.loadVersion !== current.loadVersion + 1 ||
-        after.version !== current.version + 1 ||
-        after.savedVersion !== after.version ||
-        after.revision !== prepared.revision ||
-        after.editSet !== prepared.editSet
+      } else if (
+        prepared &&
+        after.loadVersion === current.loadVersion + 1 &&
+        after.version === current.version + 1 &&
+        after.savedVersion === after.version &&
+        after.revision === prepared.revision &&
+        after.editSet === prepared.editSet
       ) {
-        return { type: 'superseded' };
+        outcome = {
+          type: 'applied',
+          loadVersion: after.loadVersion,
+          changed: prepared.changed,
+        };
       }
+      // A throwing listener can prevent the editor's subscriptions from firing.
+      if (after !== current) rereadDraftStore();
+      frontendLogger.error('rendering.draft.reload.error', {
+        error,
+        details: { outcome: outcome.type },
+      });
+      return outcome;
     }
     return {
       type: 'applied',
@@ -740,6 +764,7 @@ const EditorBody = (
           draftLoadVersion={draftLoadVersion}
           items={items}
           flushAction={autosave.flushAction}
+          isCurrentDraftSnapshot={isCurrentDraftSnapshot}
           reloadDraftAction={reloadDraftAction}
           onSubmitted={props.onSubmitted}
         />
