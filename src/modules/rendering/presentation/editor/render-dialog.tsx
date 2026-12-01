@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangleIcon, CheckIcon, MinusCircleIcon } from 'lucide-react';
-import { useRef, useState, useTransition } from 'react';
+import { useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -39,17 +39,7 @@ const nativeSelectClass =
   'h-9 w-full rounded-md border border-input bg-background px-2 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background';
 
 type BatchSelection = { placementEditId: string; optionItemIds: string[] };
-type DraftNotice =
-  | 'outOfDate'
-  | 'batchPlacementUnavailable'
-  | 'batchOptionsUnavailable';
-type DraftRecovery =
-  | { type: 'notice'; message: DraftNotice }
-  | {
-      type: 'reload_failed';
-      message: DraftNotice;
-      snapshot: DraftSubmissionSnapshot;
-    };
+type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 
 export const RenderDialog = (props: {
   open: boolean;
@@ -57,6 +47,7 @@ export const RenderDialog = (props: {
   imageId: ImageId;
   editSet: EditSet;
   draftVersion: number;
+  draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
   reloadDraftAction: (snapshot: DraftSubmissionSnapshot) => Promise<void>;
@@ -70,6 +61,7 @@ export const RenderDialog = (props: {
       scopeKey,
       imageId: props.imageId,
       editSet: props.editSet,
+      draftLoadVersion: props.draftLoadVersion,
     }),
     enabled: props.open,
     staleTime: 0,
@@ -77,9 +69,25 @@ export const RenderDialog = (props: {
   const submit = useMutation(renderingQueries.submit());
   const submitBatch = useMutation(renderingQueries.submitBatch());
   const [batch, setBatch] = useState<BatchSelection | null>(null);
-  const [recovery, setRecovery] = useState<DraftRecovery | null>(null);
+  const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null);
+  const [draftChanged, setDraftChanged] = useState(false);
+  const [failedLoadVersion, setFailedLoadVersion] = useState<number | null>(
+    null
+  );
   const [isPending, startAction] = useTransition();
   const actionInFlight = useRef(false);
+  const dialogSession = useRef(0);
+  const currentBatch = useRef(batch);
+  useLayoutEffect(() => {
+    currentBatch.current = batch;
+  }, [batch]);
+  useLayoutEffect(
+    () => () => {
+      dialogSession.current += 1;
+    },
+    []
+  );
+  const reloadFailed = failedLoadVersion === props.draftLoadVersion;
   const placements = props.editSet.edits.flatMap((edit) =>
     edit.kind === 'placement' &&
     findBatchPlacement(props.editSet, edit.id) === edit
@@ -91,22 +99,20 @@ export const RenderDialog = (props: {
   );
   const placement =
     batch && findBatchPlacement(props.editSet, batch.placementEditId);
-  const optionsAvailable =
-    placeable.length >= 2 &&
-    batch?.optionItemIds.every((id) =>
+  if (batch && !placement) {
+    setBatch(null);
+    setBatchNotice('batchPlacementUnavailable');
+  } else if (batch) {
+    const optionItemIds = batch.optionItemIds.filter((id) =>
       placeable.some((item) => item.id === id)
     );
-  if (batch && (!placement || !optionsAvailable)) {
-    setBatch(null);
-    if (recovery?.type !== 'reload_failed') {
-      setRecovery({
-        type: 'notice',
-        message: placement
-          ? 'batchOptionsUnavailable'
-          : 'batchPlacementUnavailable',
-      });
+    if (optionItemIds.length !== batch.optionItemIds.length) {
+      setBatch({ ...batch, optionItemIds });
+      setBatchNotice('batchOptionsUnavailable');
     }
   }
+  const notice =
+    batchNotice ?? (draftChanged || reloadFailed ? 'outOfDate' : null);
 
   const describeProblem = (response: RecipeProblemResponse) => {
     const { problem } = response;
@@ -115,15 +121,11 @@ export const RenderDialog = (props: {
     });
   };
 
-  const refreshDraft = async (
-    snapshot: DraftSubmissionSnapshot,
-    message: DraftNotice
-  ) => {
+  const refreshDraft = async (snapshot: DraftSubmissionSnapshot) => {
     try {
       await props.reloadDraftAction(snapshot);
-      setRecovery({ type: 'notice', message });
     } catch {
-      setRecovery({ type: 'reload_failed', message, snapshot });
+      setFailedLoadVersion(props.draftLoadVersion);
     }
   };
 
@@ -139,6 +141,25 @@ export const RenderDialog = (props: {
     });
   };
 
+  const retryReload = () => {
+    runAction(async () => {
+      try {
+        const flushed = await props.flushAction(props.draftVersion);
+        if (flushed.type === 'ready') await refreshDraft(flushed.snapshot);
+      } catch {
+        setFailedLoadVersion(props.draftLoadVersion);
+      }
+    });
+  };
+
+  const changeOpen = (open: boolean) => {
+    if (!open) {
+      dialogSession.current += 1;
+      setDraftChanged(false);
+    }
+    props.onOpenChange(open);
+  };
+
   const response = plan.data;
   const itemName = (editId: string) => {
     const edit = props.editSet.edits.find((e) => e.id === editId);
@@ -151,18 +172,23 @@ export const RenderDialog = (props: {
     response.plan.models.some((model) => model.decision === 'include');
   const canSubmit =
     canRender &&
-    recovery?.type !== 'reload_failed' &&
-    (!batch ||
-      (placement && optionsAvailable && batch.optionItemIds.length >= 2));
+    plan.isSuccess &&
+    !plan.isFetching &&
+    !reloadFailed &&
+    (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = () => {
-    if (!canSubmit) return;
+    if (!canSubmit || isPending || actionInFlight.current) return;
+    const session = dialogSession.current;
+    setDraftChanged(false);
+    setBatchNotice(null);
     runAction(async () => {
-      setRecovery(null);
       try {
         const flushed = await props.flushAction(props.draftVersion);
+        if (session !== dialogSession.current || batch !== currentBatch.current)
+          return;
         if (flushed.type === 'draft_changed') {
-          setRecovery({ type: 'notice', message: 'outOfDate' });
+          setDraftChanged(true);
           return;
         }
         const { snapshot } = flushed;
@@ -172,20 +198,26 @@ export const RenderDialog = (props: {
           : await submit.mutateAsync(input);
         await match(outcome)
           .with({ type: 'submitted' }, async ({ renderIds }) => {
-            await queryClient.invalidateQueries({
+            const refresh = queryClient.invalidateQueries({
               queryKey: renderingQueries.all(),
             });
             toast.success(t('rendering:render.submitted'));
-            props.onOpenChange(false);
-            props.onSubmitted(renderIds);
+            if (session !== dialogSession.current) return;
+            await refresh;
+            if (session === dialogSession.current) {
+              changeOpen(false);
+              props.onSubmitted(renderIds);
+            }
           })
           .with({ type: 'batch_placement_missing' }, async () => {
             setBatch(null);
-            await refreshDraft(snapshot, 'batchPlacementUnavailable');
+            setBatchNotice('batchPlacementUnavailable');
+            await refreshDraft(snapshot);
           })
-          .with({ type: 'draft_out_of_date' }, () =>
-            refreshDraft(snapshot, 'outOfDate')
-          )
+          .with({ type: 'draft_out_of_date' }, async () => {
+            setDraftChanged(true);
+            await refreshDraft(snapshot);
+          })
           .with({ type: 'no_models_can_render' }, () => {
             toast.error(t('rendering:render.noModels'));
           })
@@ -200,12 +232,7 @@ export const RenderDialog = (props: {
   };
 
   return (
-    <Dialog
-      open={props.open}
-      onOpenChange={(open) => {
-        if (!actionInFlight.current) props.onOpenChange(open);
-      }}
-    >
+    <Dialog open={props.open} onOpenChange={changeOpen}>
       <DialogContent
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
         data-testid="render-dialog"
@@ -217,10 +244,10 @@ export const RenderDialog = (props: {
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-4 overflow-y-auto">
-          {recovery && (
+          {notice && (
             <div className="flex flex-col items-start gap-2 text-sm">
-              <p role="status">{t(`rendering:render.${recovery.message}`)}</p>
-              {recovery.type === 'reload_failed' && (
+              <p role="status">{t(`rendering:render.${notice}`)}</p>
+              {reloadFailed && (
                 <>
                   <p className="text-destructive-text" role="alert">
                     {t('rendering:render.reloadFailed')}
@@ -229,11 +256,7 @@ export const RenderDialog = (props: {
                     size="sm"
                     variant="secondary"
                     loading={isPending}
-                    onClick={() =>
-                      runAction(() =>
-                        refreshDraft(recovery.snapshot, recovery.message)
-                      )
-                    }
+                    onClick={retryReload}
                   >
                     {t('rendering:render.reloadDraft')}
                   </Button>
@@ -241,7 +264,21 @@ export const RenderDialog = (props: {
               )}
             </div>
           )}
-          {!response ? (
+          {plan.isError ? (
+            <div className="flex flex-col items-start gap-2 text-sm">
+              <p className="text-destructive-text" role="alert">
+                {t('rendering:render.planFailed')}
+              </p>
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={plan.isFetching}
+                onClick={() => void plan.refetch()}
+              >
+                {t('rendering:render.retryPlan')}
+              </Button>
+            </div>
+          ) : !response ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
               <Spinner /> {t('rendering:render.checking')}
             </p>
@@ -313,82 +350,95 @@ export const RenderDialog = (props: {
                   {t('rendering:render.noModels')}
                 </p>
               )}
-              {placements.length > 0 && placeable.length >= 2 && (
-                <details className="rounded-lg border p-3 text-sm">
-                  <summary className="cursor-pointer font-medium">
-                    {t('rendering:render.batch')}
-                  </summary>
-                  <div className="mt-2 flex flex-col gap-2">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-xs text-muted-foreground">
-                        {t('rendering:render.batchPlacement')}
-                      </span>
-                      <select
-                        className={nativeSelectClass}
-                        value={batch?.placementEditId ?? ''}
-                        disabled={isPending}
-                        onChange={(event) => {
-                          const edit = placements.find(
-                            (p) => p.id === event.target.value
-                          );
-                          setBatch(
-                            edit
-                              ? {
-                                  placementEditId: edit.id,
-                                  optionItemIds: placeable.some(
-                                    (item) => item.id === edit.itemId
-                                  )
-                                    ? [edit.itemId]
-                                    : [],
-                                }
-                              : null
-                          );
+            </>
+          )}
+          {placements.length > 0 && (placeable.length >= 2 || batch) && (
+            <details className="rounded-lg border p-3 text-sm">
+              <summary className="cursor-pointer font-medium">
+                {t('rendering:render.batch')}
+              </summary>
+              <div className="mt-2 flex flex-col gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    {t('rendering:render.batchPlacement')}
+                  </span>
+                  <select
+                    className={nativeSelectClass}
+                    value={batch?.placementEditId ?? ''}
+                    disabled={isPending}
+                    onChange={(event) => {
+                      const edit = placements.find(
+                        (p) => p.id === event.target.value
+                      );
+                      setBatchNotice(null);
+                      setBatch(
+                        edit
+                          ? {
+                              placementEditId: edit.id,
+                              optionItemIds: placeable.some(
+                                (item) => item.id === edit.itemId
+                              )
+                                ? [edit.itemId]
+                                : [],
+                            }
+                          : null
+                      );
+                    }}
+                  >
+                    <option value="">{t('rendering:render.single')}</option>
+                    {placements.map((edit) => (
+                      <option key={edit.id} value={edit.id}>
+                        {props.items.get(edit.itemId)?.name ?? edit.itemId}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {batch && (
+                  <fieldset
+                    className="flex flex-col gap-1"
+                    disabled={isPending}
+                  >
+                    <legend className="text-xs text-muted-foreground">
+                      {t('rendering:render.batchOptions')}
+                    </legend>
+                    {placeable.map((item) => (
+                      <Checkbox
+                        key={item.id}
+                        checked={batch.optionItemIds.includes(item.id)}
+                        onCheckedChange={(checked) => {
+                          const optionItemIds = checked
+                            ? [...batch.optionItemIds, item.id].slice(
+                                0,
+                                MAX_BATCH_OPTIONS
+                              )
+                            : batch.optionItemIds.filter(
+                                (id) => id !== item.id
+                              );
+                          setBatch({ ...batch, optionItemIds });
                         }}
                       >
-                        <option value="">{t('rendering:render.single')}</option>
-                        {placements.map((edit) => (
-                          <option key={edit.id} value={edit.id}>
-                            {props.items.get(edit.itemId)?.name ?? edit.itemId}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    {batch && (
-                      <fieldset
-                        className="flex flex-col gap-1"
-                        disabled={isPending}
-                      >
-                        <legend className="text-xs text-muted-foreground">
-                          {t('rendering:render.batchOptions')}
-                        </legend>
-                        {placeable.map((item) => (
-                          <Checkbox
-                            key={item.id}
-                            checked={batch.optionItemIds.includes(item.id)}
-                            onCheckedChange={(checked) => {
-                              const optionItemIds = checked
-                                ? [...batch.optionItemIds, item.id].slice(
-                                    0,
-                                    MAX_BATCH_OPTIONS
-                                  )
-                                : batch.optionItemIds.filter(
-                                    (id) => id !== item.id
-                                  );
-                              setBatch({ ...batch, optionItemIds });
-                            }}
-                          >
-                            {item.name}
-                          </Checkbox>
-                        ))}
-                      </fieldset>
-                    )}
-                  </div>
-                </details>
-              )}
-            </>
+                        {item.name}
+                      </Checkbox>
+                    ))}
+                  </fieldset>
+                )}
+              </div>
+            </details>
           )}
         </DialogBody>
         <DialogFooter>
+          {batch && (
+            <Button
+              variant="secondary"
+              disabled={isPending}
+              onClick={() => {
+                setBatch(null);
+                setBatchNotice(null);
+              }}
+            >
+              {t('rendering:render.single')}
+            </Button>
+          )}
           <Button
             onClick={confirm}
             disabled={!canSubmit}

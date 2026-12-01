@@ -622,6 +622,42 @@ describe('submitting renders', () => {
     }
   );
 
+  it('starts no renders when a later batch mask cannot be written', async () => {
+    const ctx = setup();
+    const optionItemIds = ['chair-a', 'chair-b', 'chair-c', 'chair-d'];
+    for (const id of optionItemIds) ctx.addItem(id);
+    await ctx.saveDraft({
+      edits: [placement('vary', 'chair-a')],
+      prompt: '',
+    });
+    const failure = new AppError({
+      code: 'OBJECT_STORAGE_WRITE_FAILED',
+      category: 'system',
+      status: 503,
+      message: 'Object storage unavailable',
+    });
+    const putObject = ctx.storage.storage.putObject;
+    const writes = vi
+      .spyOn(ctx.storage.storage, 'putObject')
+      .mockImplementationOnce(putObject)
+      .mockImplementationOnce(putObject)
+      .mockResolvedValueOnce(Result.Error(failure));
+
+    const outcome = await ctx.useCases.submitBatch({
+      currentUserId: ownerId,
+      imageId: baseImageId,
+      revision: 1,
+      placementEditId: 'vary',
+      optionItemIds,
+    });
+
+    expect(errorValue(outcome)).toBe(failure);
+    expect(writes).toHaveBeenCalledTimes(3);
+    expect(ctx.storage.objects.size).toBe(2);
+    expect(ctx.renders.renders).toHaveLength(0);
+    expect(ctx.scheduled.renders).toHaveLength(0);
+  });
+
   it('does not create a batch if a later option exceeds the reference limit', async () => {
     const ctx = setup({ enabledModelIds: ['ideogram-4-5'] });
     for (const id of ['a', 'b', 'c', 'd']) ctx.addItem(id);

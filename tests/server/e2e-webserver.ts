@@ -9,6 +9,7 @@ import { beforeDeadline } from '../support/promise-deadline';
 import { configureE2EDatabase } from './e2e-database-config';
 import { createE2ETerminal, flushE2EOutput } from './e2e-terminal';
 import { createE2ERestartCancellation } from './e2e-restart-cancellation';
+import { inViteLifecycleHook } from './vite-close-hook';
 import { createOwnedViteConfig } from './vite-owned-config';
 import {
   createViteResourceObserver,
@@ -23,6 +24,9 @@ const setupScripts = [
   'src/app/build-info/infrastructure/generate-build-info.ts',
 ] as const;
 
+const SHUTDOWN_BUDGET_MS = 10_000;
+const VITE_STARTUP_CLOSE_RESERVE_MS = 5_000;
+
 type OwnedViteInstance = {
   token: object;
   data?: {
@@ -32,6 +36,7 @@ type OwnedViteInstance = {
   };
   settled?: boolean;
   adopted: boolean;
+  configurationCancellation?: Error;
   closing?: Promise<{ native: unknown[]; observed: unknown[] }>;
   replaced: boolean;
 };
@@ -42,7 +47,7 @@ type RestartRequest = ReturnType<typeof Promise.withResolvers<void>> & {
 type RestartBatch = { requests: Map<object, RestartRequest>; expired: boolean };
 type RestartOperation = {
   source: object;
-  candidateFailures: unknown[];
+  candidateRetirements: Map<object, Promise<unknown[]>>;
   timeout: (error: unknown) => void;
   retired?: Promise<unknown[]>;
   deadline?: number;
@@ -111,7 +116,7 @@ async function startOwnedWebserver(
   }>();
   const observer = createViteResourceObserver({
     onListen(server) {
-      if (server === vite) confirmAdoption();
+      if (server === vite) checkListening();
     },
     onBegin(deadline, config) {
       const operation = restartContext.getStore()?.operation;
@@ -120,7 +125,11 @@ async function startOwnedWebserver(
     },
   });
   const listenWrappers = new WeakSet<Function>();
-  const startupContext = { active: true };
+  const startupContext = { active: true, creating: true };
+  const candidateCancelled = new Error(
+    'E2E Vite replacement closed during configuration'
+  );
+  const listenCancelled = new Error('E2E Vite close cancelled listening');
   const historicalCleanup = new Set<unknown>();
   let child: ChildProcess | undefined;
   let childResult: Promise<void> | undefined;
@@ -134,9 +143,11 @@ async function startOwnedWebserver(
   let cleanupSettled = false;
   let acquiring: Promise<unknown> | undefined;
   let stopped = false;
+  let hookShutdown = false;
   const cancellation = createE2ERestartCancellation(() => stopped);
   let databaseCleanup: Promise<void> | undefined;
   let shutdown: Promise<void> | undefined;
+  let cleanupDeadline: number | undefined;
   let signalShutdown: Promise<never> | undefined;
   let startupFailure: { error: unknown } | undefined;
   let pendingChildSignal: E2ESetupSignal | undefined;
@@ -147,7 +158,8 @@ async function startOwnedWebserver(
   });
 
   function recordStartupFailure(error: unknown) {
-    if (error instanceof E2EStartupCancelled) return;
+    if (error instanceof E2EStartupCancelled || error === listenCancelled)
+      return;
     if (
       error instanceof E2ESetupSignal &&
       (error.signal === 'SIGINT' || error.signal === 'SIGTERM')
@@ -227,7 +239,9 @@ async function startOwnedWebserver(
             () => [],
             (error: unknown) => [error]
           );
-        const observed = await observer.settle(liveData(token).config);
+        const observed = await Promise.resolve()
+          .then(() => observer.settle(liveData(token).config))
+          .catch((error: unknown) => [error]);
         for (const error of [...native, ...observed]) {
           historicalCleanup.add(error);
           recordCleanupFailure(error);
@@ -294,6 +308,40 @@ async function startOwnedWebserver(
     predecessor.replaced = true;
     operation.retired = settleRetired(predecessor.token);
   }
+  function checkListening() {
+    confirmAdoption();
+    if (hookShutdown) throw listenCancelled;
+  }
+  function boundRetirement(
+    pending: Promise<unknown[]>,
+    deadline: number,
+    timeout: RestartOperation['timeout']
+  ) {
+    return beforeDeadline(
+      pending,
+      deadline,
+      () => new ViteRetirementTimeout()
+    ).catch((error: unknown) => {
+      if (!(error instanceof ViteRetirementTimeout)) throw error;
+      timeout(error);
+      return pending;
+    });
+  }
+  function retireCandidate(operation: RestartOperation, token: object) {
+    const started = operation.candidateRetirements.get(token);
+    if (started) return started;
+    const pending = closeInstance(token, 'retirement').then(
+      ({ native, observed }) => [...native, ...observed]
+    );
+    const retirement = boundRetirement(
+      pending,
+      performance.now() + 5_000,
+      operation.timeout
+    );
+    operation.candidateRetirements.set(token, retirement);
+    void retirement.catch(() => {});
+    return retirement;
+  }
   function invokeNativeRestart(
     token: object,
     args: Parameters<ViteDevServer['restart']>
@@ -310,7 +358,7 @@ async function startOwnedWebserver(
     const failures: unknown[] = [];
     const operation: RestartOperation = {
       source: token,
-      candidateFailures: [],
+      candidateRetirements: new Map(),
       timeout,
     };
     const operationContext = { active: true, operation };
@@ -328,7 +376,8 @@ async function startOwnedWebserver(
       try {
         await native;
       } catch (error) {
-        failures.push(error);
+        if (error !== candidateCancelled && error !== listenCancelled)
+          failures.push(error);
       }
       // Public listen observes adoption early; this also reconciles native exits
       // before listening and synthetic implementations with no listening phase.
@@ -351,26 +400,22 @@ async function startOwnedWebserver(
         ]);
         return results.flat();
       });
-      try {
-        await Promise.all([
-          beforeDeadline(
-            source,
-            operation.deadline ?? performance.now() + 5_000,
-            'E2E Vite retirement exceeded five seconds'
-          ),
-          beforeDeadline(
-            disposal,
-            disposalDeadline,
-            'E2E Vite retirement exceeded five seconds'
-          ),
-        ]);
-      } catch (error) {
-        timeout(error);
-      }
-      const retirementFailures = [
-        ...operation.candidateFailures,
-        ...(await Promise.all([source, disposal])).flat(),
-      ];
+      const outcomes = await Promise.allSettled([
+        boundRetirement(
+          source,
+          operation.deadline ?? performance.now() + 5_000,
+          timeout
+        ),
+        boundRetirement(disposal, disposalDeadline, timeout),
+      ]);
+      outcomes.push(
+        ...(await Promise.allSettled(operation.candidateRetirements.values()))
+      );
+      const retirementFailures = outcomes.flatMap((outcome) =>
+        outcome.status === 'fulfilled'
+          ? outcome.value
+          : [outcome.reason as unknown]
+      );
       for (const error of retirementFailures) {
         historicalCleanup.add(error);
         recordCleanupFailure(error);
@@ -485,6 +530,9 @@ async function startOwnedWebserver(
     })();
     return serverCleanup;
   }
+  function getCleanupDeadline() {
+    return (cleanupDeadline ??= performance.now() + SHUTDOWN_BUDGET_MS);
+  }
   function close() {
     stopped = true;
     cancelQueued(cancellation.error());
@@ -502,13 +550,26 @@ async function startOwnedWebserver(
     void cleanup.catch(recordCleanupFailure);
     shutdown = beforeDeadline(
       cleanup,
-      performance.now() + 10_000,
+      getCleanupDeadline(),
       'E2E resource cleanup exceeded ten seconds'
     ).catch((error: unknown) => {
       recordCleanupFailure(error);
       throw error;
     });
     return shutdown;
+  }
+  function requestHookShutdown() {
+    if (hookShutdown) return;
+    hookShutdown = true;
+    commandTerminal?.begin();
+    const closing = close();
+    if (startupSettled && commandTerminal) {
+      void closing.catch(recordCleanupFailure).then(async () => {
+        if (!signalShutdown) await commandTerminal.finish();
+      });
+    } else {
+      void closing.catch(recordCleanupFailure);
+    }
   }
   function onSignal(signal: NodeJS.Signals) {
     receivedSignals.add(signal);
@@ -573,14 +634,36 @@ async function startOwnedWebserver(
       observer.register(server.config);
       server.restart = (...args) => requestRestart(token, args);
       server.close = async () => {
+        const generation = instances.get(token);
+        if (!generation || generation.replaced) return;
         const context = restartContext.getStore();
+        const fromHook = inViteLifecycleHook();
+        if (fromHook && generation.closing) return;
         if (context?.active) {
-          const generation = instances.get(token);
-          if (!generation) return;
+          if (fromHook) {
+            if (!generation.adopted) {
+              generation.configurationCancellation ??= candidateCancelled;
+            } else {
+              if (context === startupContext && startupContext.creating)
+                generation.configurationCancellation ??=
+                  new E2EStartupCancelled();
+              // The hook may await acceptance. Shutdown joins the enclosing
+              // acquisition or restart after this hook returns.
+              requestHookShutdown();
+            }
+            return;
+          }
           // Vite closes a failed server before its creation promise rejects.
           // Waiting for launcher shutdown here would wait on that same promise.
-          if (context === startupContext) {
-            const { native, observed } = await closeInstance(token, 'shutdown');
+          if (context === startupContext && startupContext.creating) {
+            commandTerminal?.begin();
+            // Reserve time for Vite to surface the creation error and for the
+            // launcher to report it before the shared shutdown deadline.
+            const { native, observed } = await beforeDeadline(
+              closeInstance(token, 'shutdown'),
+              getCleanupDeadline() - VITE_STARTUP_CLOSE_RESERVE_MS,
+              'E2E Vite startup cleanup exceeded five seconds'
+            );
             throwFailures(
               [...native, ...observed],
               'E2E Vite startup cleanup failed'
@@ -589,18 +672,7 @@ async function startOwnedWebserver(
           }
           const operation = context.operation;
           if (operation && !generation.adopted) {
-            const firstClose = !generation.closing;
-            const retirement = closeInstance(token, 'retirement');
-            if (firstClose) {
-              void beforeDeadline(
-                retirement,
-                performance.now() + 5_000,
-                'E2E Vite retirement exceeded five seconds'
-              ).catch(operation.timeout);
-            }
-            const { native, observed } = await retirement;
-            const failures = [...native, ...observed];
-            if (firstClose) operation.candidateFailures.push(...failures);
+            const failures = await retireCandidate(operation, token);
             throwFailures(failures, 'E2E Vite candidate cleanup failed');
             return;
           }
@@ -626,7 +698,7 @@ async function startOwnedWebserver(
         ...args
       ) {
         if (instances.get(token)?.data?.config === vite?.config)
-          confirmAdoption();
+          checkListening();
         return delegate.apply(this, args);
       };
       listenWrappers.add(wrapper);
@@ -700,6 +772,13 @@ async function startOwnedWebserver(
           api: {
             prepare: observer.prepare,
             register: registerServer,
+            checkConfiguration(server: ViteDevServer) {
+              const generation = [...instances.values()].find(
+                (candidate) => candidate.data?.config === server.config
+              );
+              if (generation?.configurationCancellation)
+                throw generation.configurationCancellation;
+            },
             isFinalClose: () => {
               const intent = closeContext.getStore();
               return (
@@ -730,6 +809,7 @@ async function startOwnedWebserver(
         vite = server;
       }
     );
+    startupContext.creating = false;
     await acquire(
       restartContext.run(startupContext, () => vite!.listen()),
       () => {}
@@ -754,9 +834,12 @@ async function startOwnedWebserver(
     removeReusableHandlers();
     if (
       error instanceof E2EStartupCancelled ||
+      error === listenCancelled ||
       (error instanceof E2ESetupSignal && isCancelledSignal(error))
     ) {
       if (cleanupFailure) throw cleanupFailure.error;
+      if (hookShutdown && commandTerminal && !signalShutdown)
+        return commandTerminal.finish();
       return undefined;
     }
     throw error;

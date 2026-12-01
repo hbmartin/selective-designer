@@ -46,13 +46,18 @@ export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
       }),
     /** Read-only preview of which models will run (POST: edit sets are large). */
     plan: (
-      input: { imageId: ImageId; editSet: EditSet } & ScopedQueryInput<ScopeKey>
+      input: {
+        imageId: ImageId;
+        editSet: EditSet;
+        draftLoadVersion: number;
+      } & ScopedQueryInput<ScopeKey>
     ) =>
       scopedEntityQueryOptions({
         baseKey: (scopeKey: ScopeKey) =>
           [...all(), { scopeKey }, 'plan'] as const,
         input,
-        queryFn: (data) => facade.renderPlanPreview({ data }),
+        queryFn: ({ imageId, editSet }) =>
+          facade.renderPlanPreview({ data: { imageId, editSet } }),
       }),
     render: (input: { renderId: RenderId } & ScopedQueryInput<ScopeKey>) => ({
       ...scopedEntityQueryOptions({

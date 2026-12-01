@@ -2,14 +2,15 @@
 export async function beforeDeadline<T>(
   pending: Promise<T>,
   deadline: number,
-  /** A callback builds the message at expiry, e.g. to include captured output. */
-  message: string | (() => string)
+  /** Build a typed error or include diagnostics known only at expiry. */
+  message: string | (() => string | Error)
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<void>((resolve) => {
     timer = setTimeout(resolve, Math.max(0, deadline - performance.now()));
   }).then(() => {
-    throw new Error(typeof message === 'function' ? message() : message);
+    const failure = typeof message === 'function' ? message() : message;
+    throw typeof failure === 'string' ? new Error(failure) : failure;
   });
   try {
     // Promise.race observes pending even when the deadline wins.
