@@ -96,6 +96,7 @@ export const RenderDialog = (props: {
   const [isPending, startAction] = useTransition();
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
+  const pendingRejectionToast = useRef<(() => void) | null>(null);
   const inputs = hashKey([
     props.editSet,
     batch && {
@@ -121,6 +122,7 @@ export const RenderDialog = (props: {
   useLayoutEffect(
     () => () => {
       dialogSession.current += 1;
+      pendingRejectionToast.current?.();
     },
     []
   );
@@ -170,6 +172,37 @@ export const RenderDialog = (props: {
     return outcome;
   };
 
+  const recoverRejectedSubmission = async (
+    type: 'draft_out_of_date' | 'batch_placement_missing',
+    snapshot: DraftSubmissionSnapshot,
+    session: number
+  ) => {
+    const isCurrentSession = () => session === dialogSession.current;
+    pendingRejectionToast.current = () => {
+      pendingRejectionToast.current = null;
+      toast.info(
+        type === 'draft_out_of_date'
+          ? t('rendering:render.submissionDraftOutOfDate')
+          : t('rendering:render.submissionPlacementMissing')
+      );
+    };
+    if (!isCurrentSession()) pendingRejectionToast.current();
+    else if (type === 'batch_placement_missing') {
+      setBatch(null);
+      setBatchNotice('batchPlacementUnavailable');
+    }
+    try {
+      const reloaded = await refreshDraft(snapshot);
+      if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
+      if (reloaded.type === 'superseded') pendingRejectionToast.current?.();
+      if (reloaded.type === 'applied') setDraftChanged(true);
+    } catch {
+      if (isCurrentSession()) toast.error(t('rendering:render.reloadFailed'));
+    } finally {
+      pendingRejectionToast.current = null;
+    }
+  };
+
   const runAction = (action: () => Promise<void>) => {
     if (actionInFlight.current || isPending) return;
     actionInFlight.current = true;
@@ -203,6 +236,7 @@ export const RenderDialog = (props: {
   const changeOpen = (open: boolean) => {
     if (!open) {
       dialogSession.current += 1;
+      pendingRejectionToast.current?.();
       setDraftChanged(false);
       setRepeatInputs(null);
     }
@@ -271,23 +305,11 @@ export const RenderDialog = (props: {
               props.onSubmitted(renderIds);
             }
           })
-          .with({ type: 'batch_placement_missing' }, async () => {
-            if (session === dialogSession.current) {
-              setBatch(null);
-              setBatchNotice('batchPlacementUnavailable');
-            }
-            await refreshDraft(snapshot);
-          })
-          .with({ type: 'draft_out_of_date' }, async () => {
-            const reloaded = await refreshDraft(snapshot);
-            if (reloaded.type === 'superseded')
-              toast.info(t('rendering:render.submissionSuperseded'));
-            if (
-              reloaded.type === 'applied' &&
-              session === dialogSession.current
-            )
-              setDraftChanged(true);
-          })
+          .with(
+            { type: 'batch_placement_missing' },
+            { type: 'draft_out_of_date' },
+            ({ type }) => recoverRejectedSubmission(type, snapshot, session)
+          )
           .with({ type: 'no_models_can_render' }, () => {
             toast.error(t('rendering:render.noModels'));
           })
