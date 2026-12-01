@@ -4,6 +4,7 @@ import { page, setupUser } from '@tests/utils';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
+import { Sonner } from '@/platform/components/ui/sonner';
 import i18n from '@/platform/lib/i18n';
 
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
@@ -96,7 +97,7 @@ beforeEach(async () => {
   rpc.batch.mockResolvedValue(success);
 });
 
-const mountEditor = async () => {
+const mountEditor = async ({ showNotifications = false } = {}) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -119,6 +120,7 @@ const mountEditor = async () => {
         onCreateRegion={vi.fn()}
         onSubmitted={onSubmitted}
       />
+      {showNotifications && <Sonner />}
     </QueryClientProvider>
   );
   const view = await render(editor(['chair-a', 'chair-b']));
@@ -364,24 +366,53 @@ it('drops a failed recovery block after autosave loads the latest draft', async 
   await expect.element(confirm).toBeEnabled();
 });
 
-it('leaves newer local edits alone when a dismissed reload completes', async () => {
-  await mountEditor();
-  const loading = Promise.withResolvers<Draft>();
-  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
-  rpc.draft.mockReturnValueOnce(loading.promise);
-  await openRender.click();
-  await confirm.click();
-  await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
-  await dialog.getByRole('button', { name: 'Close' }).click();
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill('Keep my new note');
-  loading.resolve(draft(2, { ...initial.editSet, prompt: 'Server draft' }));
-  await openRender.click();
-  await expect.element(confirm).toBeEnabled();
-  await expect.element(dialog.getByRole('status')).not.toBeInTheDocument();
-  await dialog.getByRole('button', { name: 'Close' }).click();
-  await expect.element(notes).toHaveValue('Keep my new note');
-});
+it.each(['succeeds', 'fails'] as const)(
+  'preserves newer unsaved edits and reports the rejected render when a superseded reload %s',
+  async (outcome) => {
+    const { onSubmitted } = await mountEditor({ showNotifications: true });
+    const loading = Promise.withResolvers<Draft>();
+    const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+    rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+    rpc.draft.mockReturnValueOnce(loading.promise);
+    rpc.save.mockReturnValueOnce(saving.promise);
+    await openRender.click();
+    await confirm.click();
+    await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    const prompt = 'Keep my new note';
+    await notes.fill(prompt);
+    if (outcome === 'succeeds')
+      loading.resolve(draft(2, { ...initial.editSet, prompt: 'Server draft' }));
+    else loading.reject(new Error('Draft unavailable'));
+
+    await expect
+      .element(
+        page.getByText('The render didn’t start because the draft changed.')
+      )
+      .toBeVisible();
+    await expect.element(notes).toHaveValue(prompt);
+    expect(onSubmitted).not.toHaveBeenCalled();
+    await openRender.click();
+    await expect.element(confirm).toBeEnabled();
+    await expect.element(dialog.getByRole('status')).not.toBeInTheDocument();
+    await expect.element(dialog.getByRole('alert')).not.toBeInTheDocument();
+
+    await confirm.click();
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+    expect(rpc.save).toHaveBeenCalledWith({
+      data: { imageId, revision: 1, editSet: { ...initial.editSet, prompt } },
+    });
+    saving.resolve({
+      type: 'saved',
+      draft: draft(2, { ...initial.editSet, prompt }),
+    });
+    await vi.waitFor(() => expect(onSubmitted).toHaveBeenCalledOnce());
+    expect(rpc.single).toHaveBeenLastCalledWith({
+      data: { imageId, revision: 2 },
+    });
+  }
+);
 
 it('shows the changed draft notice across reopens after a detached recovery applies it', async () => {
   const { onSubmitted } = await mountEditor();

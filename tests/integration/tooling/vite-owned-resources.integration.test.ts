@@ -897,6 +897,62 @@ it('joins an adopted-server hook shutdown without opening the replacement listen
   });
 });
 
+it('cancels replacement listening from a finished environment while its sibling listens', async () => {
+  await withOwnedLauncher(async (start, database) => {
+    let generation = 0;
+    const replacementListened = vi.fn();
+    const releaseSibling = Promise.withResolvers<void>();
+    const closeAcknowledged = Promise.withResolvers<void>();
+
+    function createEnvironment(name: string, config: ResolvedConfig) {
+      const environment = new DevEnvironment(name, config, { hot: false });
+      const listen = environment.listen.bind(environment);
+      environment.listen = async (server) => {
+        await listen(server);
+        if (generation !== 2) return;
+        if (name === 'ssr') {
+          await releaseSibling.promise;
+          return;
+        }
+        // The timer inherits this environment's context but runs after its
+        // listen promise settles. SSR keeps the outer listen in progress.
+        setTimeout(() => {
+          const closing = server.close();
+          releaseSibling.resolve();
+          void closing.then(
+            closeAcknowledged.resolve,
+            closeAcknowledged.reject
+          );
+        }, 0);
+      };
+      return environment;
+    }
+
+    const owner = (await start({
+      name: 'close-from-finished-environment',
+      config: () => ({
+        environments: {
+          client: { dev: { createEnvironment } },
+          ssr: { dev: { createEnvironment } },
+        },
+      }),
+      configureServer(server) {
+        if (++generation === 2)
+          server.httpServer?.on('listening', replacementListened);
+      },
+    }))!;
+    const port = owner.vite.config.server.port!;
+    expect(await canConnect(port)).toBe(true);
+
+    await owner.vite.restart();
+    await closeAcknowledged.promise;
+    await owner.close();
+    expect(replacementListened).not.toHaveBeenCalled();
+    expect(await canConnect(port)).toBe(false);
+    expect(await canConnect(Number(database().port))).toBe(false);
+  });
+});
+
 it('preserves inline watcher ignore functions and late hooks on writable facades', async () => {
   await harness(async ({ create, observer }) => {
     const ignored = () => false;

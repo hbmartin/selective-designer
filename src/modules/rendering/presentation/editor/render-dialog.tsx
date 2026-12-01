@@ -184,11 +184,18 @@ export const RenderDialog = (props: {
 
   const retryReload = () => {
     runAction(async () => {
+      let flushed: FlushDraftOutcome;
       try {
-        const flushed = await props.flushAction(props.draftVersion);
-        if (flushed.type === 'ready') await refreshDraft(flushed.snapshot);
+        flushed = await props.flushAction(props.draftVersion);
       } catch {
         toast.error(t('rendering:editor.saveFailed'));
+        return;
+      }
+      if (flushed.type !== 'ready') return;
+      try {
+        await refreshDraft(flushed.snapshot);
+      } catch {
+        toast.error(t('rendering:render.reloadFailed'));
       }
     });
   };
@@ -273,6 +280,8 @@ export const RenderDialog = (props: {
           })
           .with({ type: 'draft_out_of_date' }, async () => {
             const reloaded = await refreshDraft(snapshot);
+            if (reloaded.type === 'superseded')
+              toast.info(t('rendering:render.submissionSuperseded'));
             if (
               reloaded.type === 'applied' &&
               session === dialogSession.current
