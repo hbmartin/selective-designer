@@ -280,27 +280,29 @@ const EditorBody = (
   const reloadDraftAction = async (
     snapshot: DraftSubmissionSnapshot
   ): Promise<DraftReloadOutcome> => {
-    const latest = await queryClient
-      .fetchQuery({
+    const matchesSnapshot = (current: ReturnType<DraftStore['getState']>) =>
+      current.version === snapshot.version &&
+      current.savedVersion === snapshot.version &&
+      current.revision === snapshot.revision;
+    try {
+      const latest = await queryClient.fetchQuery({
         ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
         staleTime: 0,
-      })
-      .catch(() => undefined);
-    const current = store.getState();
-    if (
-      current.version !== snapshot.version ||
-      current.savedVersion !== snapshot.version ||
-      current.revision !== snapshot.revision
-    )
-      return { type: 'superseded' };
-    if (!latest) return { type: 'reload_failed', revision: snapshot.revision };
-    const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
-    current.load(latest);
-    return {
-      type: 'applied',
-      loadVersion: store.getState().loadVersion,
-      changed,
-    };
+      });
+      const current = store.getState();
+      if (!matchesSnapshot(current)) return { type: 'superseded' };
+      const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
+      current.load(latest);
+      return {
+        type: 'applied',
+        loadVersion: store.getState().loadVersion,
+        changed,
+      };
+    } catch {
+      return matchesSnapshot(store.getState())
+        ? { type: 'reload_failed', revision: snapshot.revision }
+        : { type: 'superseded' };
+    }
   };
 
   const items = useMemo(

@@ -46,6 +46,7 @@ const nativeSelectClass =
 type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
+type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
 export type DraftReloadOutcome =
   | { type: 'applied'; loadVersion: number; changed: boolean }
   | { type: 'superseded' }
@@ -96,7 +97,10 @@ export const RenderDialog = (props: {
   const [isPending, startAction] = useTransition();
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
-  const pendingRejectionToast = useRef<(() => void) | null>(null);
+  const pendingRejectionToast = useRef<{
+    type: SubmissionRejection;
+    show: () => void;
+  } | null>(null);
   const inputs = hashKey([
     props.editSet,
     batch && {
@@ -119,10 +123,19 @@ export const RenderDialog = (props: {
   useLayoutEffect(() => {
     currentInputs.current = inputs;
   }, [inputs]);
+  useLayoutEffect(() => {
+    const pending = pendingRejectionToast.current;
+    if (!props.open || !pending) return;
+    const showedNotice =
+      pending.type === 'draft_out_of_date'
+        ? draftChanged
+        : batchNotice === 'batchPlacementUnavailable';
+    if (showedNotice) pendingRejectionToast.current = null;
+  }, [batchNotice, draftChanged, props.open]);
   useLayoutEffect(
     () => () => {
       dialogSession.current += 1;
-      pendingRejectionToast.current?.();
+      pendingRejectionToast.current?.show();
     },
     []
   );
@@ -173,34 +186,31 @@ export const RenderDialog = (props: {
   };
 
   const recoverRejectedSubmission = async (
-    type: 'draft_out_of_date' | 'batch_placement_missing',
+    type: SubmissionRejection,
     snapshot: DraftSubmissionSnapshot,
     session: number
   ) => {
     const isCurrentSession = () => session === dialogSession.current;
-    pendingRejectionToast.current = () => {
-      pendingRejectionToast.current = null;
-      toast.info(
-        type === 'draft_out_of_date'
-          ? t('rendering:render.submissionDraftOutOfDate')
-          : t('rendering:render.submissionPlacementMissing')
-      );
+    pendingRejectionToast.current = {
+      type,
+      show: () => {
+        pendingRejectionToast.current = null;
+        toast.info(
+          type === 'draft_out_of_date'
+            ? t('rendering:render.submissionDraftOutOfDate')
+            : t('rendering:render.submissionPlacementMissing')
+        );
+      },
     };
-    if (!isCurrentSession()) pendingRejectionToast.current();
+    if (!isCurrentSession()) pendingRejectionToast.current.show();
     else if (type === 'batch_placement_missing') {
       setBatch(null);
       setBatchNotice('batchPlacementUnavailable');
     }
-    try {
-      const reloaded = await refreshDraft(snapshot);
-      if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
-      if (reloaded.type === 'superseded') pendingRejectionToast.current?.();
-      if (reloaded.type === 'applied') setDraftChanged(true);
-    } catch {
-      if (isCurrentSession()) toast.error(t('rendering:render.reloadFailed'));
-    } finally {
-      pendingRejectionToast.current = null;
-    }
+    const reloaded = await refreshDraft(snapshot);
+    if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
+    if (reloaded.type === 'applied') setDraftChanged(true);
+    else pendingRejectionToast.current?.show();
   };
 
   const runAction = (action: () => Promise<void>) => {
@@ -225,18 +235,14 @@ export const RenderDialog = (props: {
         return;
       }
       if (flushed.type !== 'ready') return;
-      try {
-        await refreshDraft(flushed.snapshot);
-      } catch {
-        toast.error(t('rendering:render.reloadFailed'));
-      }
+      await refreshDraft(flushed.snapshot);
     });
   };
 
   const changeOpen = (open: boolean) => {
     if (!open) {
       dialogSession.current += 1;
-      pendingRejectionToast.current?.();
+      pendingRejectionToast.current?.show();
       setDraftChanged(false);
       setRepeatInputs(null);
     }
