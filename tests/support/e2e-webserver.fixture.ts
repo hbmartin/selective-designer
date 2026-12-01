@@ -58,6 +58,8 @@ const cleanupReleased = new Promise<void>((resolve) => {
     if (message === 'finish-cleanup') resolve();
   });
 });
+const firstListenStarted = Promise.withResolvers<void>();
+const startupCloseRequested = Promise.withResolvers<void>();
 
 try {
   if (mode === 'config-plugin-failure')
@@ -124,6 +126,24 @@ try {
               process.exitCode = 7;
             if (mode.includes('lingering') || mode === 'cleanup-failure')
               setInterval(() => {}, 1000); // Deliberately survive Vite close.
+            if (mode === 'startup-listen-close-lingering') {
+              server.httpServer?.on('listening', () =>
+                console.log('Fixture cancelled startup listened')
+              );
+              setTimeout(() => {
+                void firstListenStarted.promise
+                  .then(() => {
+                    const closing = server.close();
+                    startupCloseRequested.resolve();
+                    return closing;
+                  })
+                  .then(
+                    () => console.log('Fixture startup close acknowledged'),
+                    (error: unknown) =>
+                      console.error('Fixture startup close failed', error)
+                  );
+              }, 0);
+            }
             if (mode === 'creating') {
               console.log('Fixture Vite creating');
               await released;
@@ -163,6 +183,10 @@ try {
             }
           },
           async buildStart() {
+            if (mode === 'startup-listen-close-lingering') {
+              firstListenStarted.resolve();
+              await startupCloseRequested.promise;
+            }
             if (
               !mode.startsWith('restart-build-close-') ||
               servers.length !== 2

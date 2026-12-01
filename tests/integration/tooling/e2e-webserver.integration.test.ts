@@ -99,6 +99,28 @@ it('exits unsuccessfully when a predecessor closes its replacement during restar
   }
 }, 30_000);
 
+it('exits cleanly when a configuration timer closes the first listener before bind', async () => {
+  const listener = net.createServer();
+  const http = await listen(listener);
+  await closeListener(listener);
+  const fixture = await launch('startup-listen-close-lingering', { http });
+  try {
+    const database = await fixture.message('database-ready');
+    expect(await fixture.waitForExit()).toEqual([0, null]);
+    const output = fixture.output();
+    expect(output).toContain('Fixture startup close acknowledged');
+    expect(output).toContain('Fixture final close');
+    expect(output).not.toContain('Fixture cancelled startup listened');
+    expect(output).not.toContain('E2E webserver ready');
+    expect(await canListen(Number(new URL(database.databaseUrl!).port))).toBe(
+      true
+    );
+    expect(await canListen(http)).toBe(true);
+  } finally {
+    await fixture.dispose();
+  }
+}, 30_000);
+
 it.each([
   { mode: 'clean', status: 0 },
   { mode: 'failure', status: 1 },

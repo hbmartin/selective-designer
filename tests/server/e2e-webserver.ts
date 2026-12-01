@@ -375,7 +375,11 @@ async function startOwnedWebserver(
     token: object | undefined,
     delegate: () => Promise<T>
   ) {
-    const listening = { token, active: true };
+    const parent = listenContext.getStore();
+    const listening =
+      parent?.active && parent.token === token
+        ? parent
+        : { token, active: true };
     return listenContext.run(listening, async () => {
       try {
         checkListening();
@@ -383,7 +387,7 @@ async function startOwnedWebserver(
         checkListening();
         return result;
       } finally {
-        listening.active = false;
+        if (listening !== parent) listening.active = false;
       }
     });
   }
@@ -737,9 +741,12 @@ async function startOwnedWebserver(
         if (context?.active) {
           const operation = context.operation;
           const listening = listenContext.getStore();
-          if (listening?.active && listening.token === token) {
-            // Build and environment hooks can await close during listen.
-            // The listener must unwind before owned shutdown can join it.
+          if (
+            (context === startupContext && !startupContext.creating) ||
+            (listening?.active && listening.token === token)
+          ) {
+            // Startup callbacks and listen hooks can request close before
+            // listening settles. Let listening unwind before joining cleanup.
             if (operation) operation.listenShutdown = true;
             requestHookShutdown();
             return;

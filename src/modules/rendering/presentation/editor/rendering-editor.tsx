@@ -280,17 +280,12 @@ const EditorBody = (
   const reloadDraftAction = async (
     snapshot: DraftSubmissionSnapshot
   ): Promise<DraftReloadOutcome> => {
-    let latest: Draft;
-    try {
-      latest = await queryClient.fetchQuery({
+    const latest = await queryClient
+      .fetchQuery({
         ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
         staleTime: 0,
-      });
-    } catch {
-      return store.getState().revision === snapshot.revision
-        ? { type: 'reload_failed', revision: snapshot.revision }
-        : { type: 'superseded' };
-    }
+      })
+      .catch(() => undefined);
     const current = store.getState();
     if (
       current.version !== snapshot.version ||
@@ -298,6 +293,7 @@ const EditorBody = (
       current.revision !== snapshot.revision
     )
       return { type: 'superseded' };
+    if (!latest) return { type: 'reload_failed', revision: snapshot.revision };
     const changed = hashKey([current.editSet]) !== hashKey([latest.editSet]);
     current.load(latest);
     return {

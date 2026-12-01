@@ -139,6 +139,7 @@
     "confirmRepeat": "Confirm repeat render",
     "cancelRepeat": "Cancel repeat",
     "outOfDate": "The draft changed. Review it and render again.",
+    "submissionSuperseded": "The render didn’t start because the draft changed.",
     "reloadFailed": "Could not load the latest draft.",
     "reloadDraft": "Reload draft",
     "failed": "Could not start the render."
