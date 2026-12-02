@@ -169,6 +169,116 @@ describe('createAppQueryClient', () => {
     expect(recordMetric).toHaveBeenCalledTimes(4);
   });
 
+  it('preserves a query when the key can be serialized but telemetry cannot inspect it', async () => {
+    const key = [
+      'rendering',
+      'v1',
+      'draft',
+      {
+        toJSON: () => 'serializable-key',
+        get unreadable(): never {
+          throw new Error('Metadata unavailable');
+        },
+      },
+    ] as const;
+    const recordMetric = vi.fn();
+    const telemetry = { ...createNoOpTelemetry(), recordMetric };
+    const startSpan = vi.spyOn(telemetry, 'startSpan');
+    onTestFinished(() => startSpan.mockRestore());
+    setTelemetry(telemetry);
+    const request = vi.fn(async () => 'loaded');
+    const client = createAppQueryClient();
+
+    await expect(
+      client.fetchQuery({
+        queryKey: key,
+        queryFn: () => observeQueryOperation(key, 'query', request),
+      })
+    ).resolves.toBe('loaded');
+
+    expect(request).toHaveBeenCalledOnce();
+    expect(client.getQueryState(key)?.status).toBe('success');
+    expect(startSpan).not.toHaveBeenCalled();
+    expect(recordMetric).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'before the operation',
+    'after invoking it',
+    'after settlement',
+  ] as const)(
+    'preserves an asynchronous mutation outcome when tracing fails %s',
+    async (stage) => {
+      const tracingError = new Error('Tracing failed');
+      setTelemetry({
+        ...createNoOpTelemetry(),
+        startSpan: (_options, fn) => {
+          if (stage === 'before the operation') throw tracingError;
+          const result = fn();
+          if (stage === 'after invoking it') throw tracingError;
+          const failTracing = () => {
+            throw tracingError;
+          };
+          return Promise.resolve(result).then(
+            failTracing,
+            failTracing
+          ) as typeof result;
+        },
+      });
+      const client = createAppQueryClient();
+      const completed = { renderIds: ['render'] };
+      const mutationError = new Error('Render unavailable');
+      const succeed = vi.fn(async () => completed);
+      const fail = vi.fn(async () => {
+        throw mutationError;
+      });
+      const mutationKey = ['rendering', 'v1', 'submit'];
+      const success = client.getMutationCache().build(client, {
+        mutationKey,
+        mutationFn: () =>
+          observeQueryOperation(mutationKey, 'mutation', succeed),
+      });
+      const failure = client.getMutationCache().build(client, {
+        mutationKey,
+        mutationFn: () => observeQueryOperation(mutationKey, 'mutation', fail),
+      });
+
+      await expect(success.execute(undefined)).resolves.toBe(completed);
+      await expect(failure.execute(undefined)).rejects.toBe(mutationError);
+      expect(succeed).toHaveBeenCalledOnce();
+      expect(fail).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('preserves synchronous outcomes without calling the operation again', () => {
+    const tracingError = new Error('Tracing failed');
+    setTelemetry({
+      ...createNoOpTelemetry(),
+      startSpan: (_options, fn) => {
+        try {
+          fn();
+        } catch {
+          // Simulate a tracing error that masks the original error.
+        }
+        throw tracingError;
+      },
+    });
+    const queryKey = ['rendering', 'v1', 'draft'];
+    const saved = { revision: 2 };
+    const requestError = new Error('Draft unavailable');
+    const succeed = vi.fn(() => saved);
+    const fail = vi.fn(() => {
+      throw requestError;
+    });
+
+    expect(observeQueryOperation(queryKey, 'query', succeed)).toBe(saved);
+    expect(() => observeQueryOperation(queryKey, 'query', fail)).toThrow(
+      requestError
+    );
+    expect(succeed).toHaveBeenCalledOnce();
+    expect(fail).toHaveBeenCalledOnce();
+  });
+
   it('keeps broad cache operations compatible with versioned query keys', async () => {
     const client = createAppQueryClient();
     const userListKey = [

@@ -5,6 +5,21 @@ import {
 } from '@/platform/telemetry/metadata';
 
 type OperationType = 'mutation' | 'query';
+type OperationResult<T> =
+  | { type: 'returned'; value: T }
+  | { type: 'threw'; error: unknown };
+
+export const getQueryOperationMetadata = (
+  queryKey: readonly unknown[],
+  operationType: OperationType
+): OperationMetadata | undefined => {
+  try {
+    return deriveOperationMetadataFromKey(queryKey, operationType);
+  } catch {
+    // A key can be usable by TanStack Query even when telemetry cannot describe it.
+    return undefined;
+  }
+};
 
 const recordMetric = (input: TelemetryMetricInput) => {
   try {
@@ -43,42 +58,60 @@ export const observeQueryOperation = <T>(
   operationType: OperationType,
   fn: () => T
 ): T => {
-  const metadata = deriveOperationMetadataFromKey(queryKey, operationType);
+  const metadata = getQueryOperationMetadata(queryKey, operationType);
+  if (!metadata) return fn();
   const start = performance.now();
+  const recordDuration = (status: 'error' | 'success') =>
+    recordOperationMetric(metadata, performance.now() - start, status);
+  let operation: OperationResult<T> | undefined;
 
-  return getTelemetry().startSpan(
-    {
-      attributes: metadata.attributes,
-      name: `${operationType}.${metadata.operationName}`,
-      op: `tanstack.${operationType}`,
-    },
-    () => {
+  const run = (): T => {
+    if (!operation) {
       try {
         const result = fn();
-        if (!isPromiseLike(result)) {
-          recordOperationMetric(metadata, performance.now() - start, 'success');
-          return result;
+        if (isPromiseLike(result)) {
+          operation = {
+            type: 'returned',
+            value: Promise.resolve(result).then(
+              (value) => {
+                recordDuration('success');
+                return value;
+              },
+              (error: unknown) => {
+                recordDuration('error');
+                throw error;
+              }
+            ) as T,
+          };
+        } else {
+          operation = { type: 'returned', value: result };
+          recordDuration('success');
         }
-
-        return result
-          .then((value) => {
-            recordOperationMetric(
-              metadata,
-              performance.now() - start,
-              'success'
-            );
-            return value;
-          })
-          .catch((error: unknown) => {
-            recordOperationMetric(metadata, performance.now() - start, 'error');
-            throw error;
-          }) as T;
       } catch (error) {
-        recordOperationMetric(metadata, performance.now() - start, 'error');
-        throw error;
+        operation = { type: 'threw', error };
+        recordDuration('error');
       }
     }
-  );
+    if (operation.type === 'threw') throw operation.error;
+    return operation.value;
+  };
+
+  // A span can fail after the request starts. The fallback reuses that request.
+  try {
+    const observed = getTelemetry().startSpan(
+      {
+        attributes: metadata.attributes,
+        name: `${operationType}.${metadata.operationName}`,
+        op: `tanstack.${operationType}`,
+      },
+      run
+    );
+    return isPromiseLike(observed)
+      ? (Promise.resolve(observed).catch(run) as T)
+      : observed;
+  } catch {
+    return run();
+  }
 };
 
 export const recordQueryCacheEvent = (
@@ -86,7 +119,8 @@ export const recordQueryCacheEvent = (
   operationType: OperationType,
   status: 'error' | 'success'
 ) => {
-  const metadata = deriveOperationMetadataFromKey(queryKey, operationType);
+  const metadata = getQueryOperationMetadata(queryKey, operationType);
+  if (!metadata) return;
   recordMetric({
     attributes: {
       ...metadata.attributes,

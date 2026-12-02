@@ -19,6 +19,7 @@ import {
   type Ref,
   Suspense,
   useCallback,
+  useEffect,
   useMemo,
   useReducer,
   useRef,
@@ -307,6 +308,13 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const editorLifetime = useRef<AbortSignal | null>(null);
+  useEffect(() => {
+    const lifetime = new AbortController();
+    editorLifetime.current = lifetime.signal;
+    return () => lifetime.abort();
+  }, []);
+  const getReloadSignal = () => editorLifetime.current;
   const moveTool = useRef<HTMLButtonElement>(null);
   const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
@@ -373,10 +381,10 @@ const EditorBody = (
   const reloadLatestDraftAction = async (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave',
-    signal?: AbortSignal
+    signal: AbortSignal
   ): Promise<DraftReloadOutcome> => {
     const isCurrent = () =>
-      !signal?.aborted && matchesDraftSnapshot(store.getState(), snapshot);
+      !signal.aborted && matchesDraftSnapshot(store.getState(), snapshot);
     const failed = (
       stage: 'fetch' | 'apply' | 'unexpected'
     ): DraftReloadOutcome =>
@@ -384,7 +392,7 @@ const EditorBody = (
         ? { type: 'reload_failed', stage, revision: snapshot.revision }
         : { type: 'superseded' };
     const reportFailure = (error: unknown, outcome: DraftReloadOutcome) => {
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
@@ -410,8 +418,6 @@ const EditorBody = (
     } catch {
       return failed('fetch');
     }
-    if (signal?.aborted) return { type: 'superseded' };
-
     let prepared: Pick<Draft, 'editSet' | 'revision'>;
     let changed: boolean;
     try {
@@ -420,6 +426,8 @@ const EditorBody = (
       );
       if (cached && cached.revision > latest.revision) latest = cached;
       const { editSet, revision } = latest;
+      cacheCommittedDraft(latest);
+      if (!isCurrent()) return { type: 'superseded' };
       prepared = { editSet, revision };
       changed = hashKey([store.getState().editSet]) !== hashKey([editSet]);
     } catch (error) {
@@ -427,17 +435,9 @@ const EditorBody = (
       reportFailure(error, outcome);
       return outcome;
     }
-    if (origin === 'editor') cacheCommittedDraft(latest);
     if (!isCurrent()) return { type: 'superseded' };
     const outcome = applyLoadedDraft(prepared, origin);
     if (outcome.type === 'reload_failed') return failed('apply');
-    if (
-      outcome.type === 'applied' &&
-      origin === 'autosave' &&
-      !signal?.aborted
-    ) {
-      cacheCommittedDraft(latest);
-    }
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
   const autosave = useDraftAutosave(
@@ -445,6 +445,7 @@ const EditorBody = (
     props.imageId,
     applyLoadedDraft,
     cacheCommittedDraft,
+    getReloadSignal,
     (snapshot, signal) => reloadLatestDraftAction(snapshot, 'autosave', signal)
   );
   const items = useMemo(
@@ -861,10 +862,12 @@ const EditorBody = (
           items={items}
           flushAction={autosave.flushAction}
           isCurrentDraftSnapshot={isCurrentDraftSnapshot}
-          reloadDraftAction={(snapshot) =>
+          getReloadSignal={getReloadSignal}
+          reloadDraftAction={(snapshot, signal) =>
             reloadLatestDraftAction(
               { ...snapshot, savedVersion: snapshot.version },
-              'editor'
+              'editor',
+              signal
             )
           }
           autosaveRecovery={{

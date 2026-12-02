@@ -1,5 +1,6 @@
 import {
   hashKey,
+  onlineManager,
   useMutation,
   useQuery,
   useQueryClient,
@@ -30,6 +31,7 @@ import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 import { notifyDraftRecovery } from './draft-recovery-notifications';
 import { DraftReloadNotice } from './draft-reload-notice';
 import type {
+  DraftReloadFailure,
   DraftReloadFeedback,
   DraftReloadOutcome,
   EditorItem,
@@ -68,8 +70,10 @@ export const RenderDialog = (props: {
   items: ReadonlyMap<string, EditorItem>;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
   isCurrentDraftSnapshot: (snapshot: DraftSubmissionSnapshot) => boolean;
+  getReloadSignal: () => AbortSignal | null;
   reloadDraftAction: (
-    snapshot: DraftSubmissionSnapshot
+    snapshot: DraftSubmissionSnapshot,
+    signal: AbortSignal
   ) => Promise<DraftReloadOutcome>;
   autosaveRecovery?: {
     failure: DraftReloadFeedback | null;
@@ -219,14 +223,31 @@ export const RenderDialog = (props: {
     });
   };
 
-  const refreshDraft = async (
-    snapshot: DraftSubmissionSnapshot,
+  const recordReloadFailure = (
+    failure: DraftReloadFailure,
     trigger: ReloadTrigger
   ) => {
+    setFailedReload((previous) => ({
+      ...failure,
+      attempt: (previous?.attempt ?? 0) + 1,
+      repeated:
+        trigger === 'retry' &&
+        previous?.revision === failure.revision &&
+        previous.stage === failure.stage,
+    }));
+  };
+
+  const refreshDraft = async (
+    snapshot: DraftSubmissionSnapshot,
+    trigger: ReloadTrigger,
+    signal: AbortSignal | null
+  ): Promise<DraftReloadOutcome> => {
+    if (!signal || signal.aborted) return { type: 'superseded' };
     let outcome: DraftReloadOutcome;
     try {
-      outcome = await props.reloadDraftAction(snapshot);
+      outcome = await props.reloadDraftAction(snapshot, signal);
     } catch (error) {
+      if (signal.aborted) return { type: 'superseded' };
       outcome = props.isCurrentDraftSnapshot(snapshot)
         ? {
             type: 'reload_failed',
@@ -241,21 +262,12 @@ export const RenderDialog = (props: {
         })
       );
     }
+    if (signal.aborted) return { type: 'superseded' };
     if (outcome.type === 'applied') {
       setFailedReload(null);
       if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
     }
-    if (outcome.type === 'reload_failed') {
-      const failure = outcome;
-      setFailedReload((previous) => ({
-        ...failure,
-        attempt: (previous?.attempt ?? 0) + 1,
-        repeated:
-          trigger === 'retry' &&
-          previous?.revision === failure.revision &&
-          previous.stage === failure.stage,
-      }));
-    }
+    if (outcome.type === 'reload_failed') recordReloadFailure(outcome, trigger);
     return outcome;
   };
 
@@ -284,7 +296,11 @@ export const RenderDialog = (props: {
       setBatchNotice('batchPlacementUnavailable');
       setInlineRejectionId(rejectionId);
     }
-    const reloaded = await refreshDraft(snapshot, 'submission');
+    const reloaded = await refreshDraft(
+      snapshot,
+      'submission',
+      props.getReloadSignal()
+    );
     if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
     if (reloaded.type === 'applied') {
       setDraftChanged(true);
@@ -311,15 +327,28 @@ export const RenderDialog = (props: {
       return;
     }
     runAction(async () => {
+      const signal = props.getReloadSignal();
+      if (!signal || signal.aborted) return;
+      if (!onlineManager.isOnline()) {
+        recordReloadFailure(
+          {
+            type: 'reload_failed',
+            stage: 'fetch',
+            revision: props.draftRevision,
+          },
+          'retry'
+        );
+        return;
+      }
       let flushed: FlushDraftOutcome;
       try {
         flushed = await props.flushAction(props.draftVersion);
       } catch {
-        toast.error(t('rendering:editor.saveFailed'));
+        if (!signal.aborted) toast.error(t('rendering:editor.saveFailed'));
         return;
       }
       if (flushed.type !== 'ready') return;
-      await refreshDraft(flushed.snapshot, 'retry');
+      await refreshDraft(flushed.snapshot, 'retry', signal);
     });
   };
 
