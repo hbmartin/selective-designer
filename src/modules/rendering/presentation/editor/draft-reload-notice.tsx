@@ -1,4 +1,4 @@
-import type { Ref } from 'react';
+import { type Ref, useId } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/platform/components/ui/button';
@@ -28,22 +28,33 @@ export const DraftReloadNotice = ({
   ref?: Ref<HTMLButtonElement>;
 }) => {
   const { t } = useTranslation(['rendering']);
+  const warningId = useId();
   const { stage, attempt, repeated } = failure;
 
   return (
     <>
-      <p key={attempt} className="text-destructive-text" role="alert">
-        {t(
-          `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
+      <div
+        key={attempt}
+        className="space-y-1 text-destructive-text"
+        role="alert"
+      >
+        <p>
+          {t(
+            `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
+          )}
+        </p>
+        {replacesUnsavedChanges && (
+          <p id={warningId}>
+            {t('rendering:editor.reloadReplacesUnsavedChanges')}
+          </p>
         )}
-        {replacesUnsavedChanges &&
-          ` ${t('rendering:editor.reloadReplacesUnsavedChanges')}`}
-      </p>
+      </div>
       <Button
         ref={ref}
         size="sm"
         variant="secondary"
         focusableWhenDisabled
+        aria-describedby={replacesUnsavedChanges ? warningId : undefined}
         loading={loading}
         onClick={onReload}
       >

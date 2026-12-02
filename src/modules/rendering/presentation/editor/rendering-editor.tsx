@@ -15,6 +15,7 @@ import {
   useCallback,
   useMemo,
   useReducer,
+  useRef,
   useState,
   useTransition,
 } from 'react';
@@ -57,6 +58,7 @@ import {
   type DraftSubmissionSnapshot,
   useDraftAutosave,
 } from './use-draft-autosave';
+import { useDraftReloadFocus } from './use-draft-reload-focus';
 import { renderingQueries } from '../wired-queries';
 import type { RenderSourceView } from '../../application/use-cases/renders';
 import {
@@ -291,6 +293,8 @@ const EditorBody = (
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflictReloadPending, startConflictReload] = useTransition();
+  const draftStatus = useRef<HTMLSpanElement>(null);
+  const reloadButtonRef = useDraftReloadFocus(draftStatus, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
     (draft, origin) => {
@@ -499,8 +503,10 @@ const EditorBody = (
             <Redo2Icon />
           </Button>
           <span
+            ref={draftStatus}
             className="ml-auto text-xs text-muted-foreground"
             aria-live="polite"
+            tabIndex={-1}
             data-testid="draft-status"
           >
             {status}
@@ -510,9 +516,10 @@ const EditorBody = (
           <div className="flex flex-col items-start gap-2 text-sm">
             <DraftReloadNotice
               failure={autosave.conflictReloadFailure}
-              loading={conflictReloadPending}
+              loading={conflictReloadPending || autosave.isReloadingConflict}
               onReload={retryConflictReload}
               replacesUnsavedChanges
+              ref={reloadButtonRef}
             />
           </div>
         )}
@@ -806,15 +813,12 @@ const EditorBody = (
               'editor'
             )
           }
-          autosaveRecovery={
-            autosave.conflictReloadFailure
-              ? {
-                  failure: autosave.conflictReloadFailure,
-                  pending: conflictReloadPending,
-                  onReload: retryConflictReload,
-                }
-              : null
-          }
+          autosaveRecovery={{
+            failure: autosave.conflictReloadFailure,
+            isReloading: autosave.isReloadingConflict,
+            reloadAction: autosave.retryConflictReloadAction,
+            reviewLoadVersion: autosave.conflictReviewLoadVersion,
+          }}
           onSubmitted={props.onSubmitted}
         />
       </aside>
