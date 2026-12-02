@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { observeQueryOperation } from '@/platform/lib/tanstack-query/observability';
 import {
   createAppQueryClient,
   shouldRetryQuery,
@@ -10,6 +11,7 @@ import {
   setTelemetry,
   type TelemetryAdapter,
 } from '@/platform/telemetry';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 import { deriveOperationMetadataFromKey } from '@/platform/telemetry/metadata';
 
 afterEach(() => {
@@ -113,6 +115,58 @@ describe('createAppQueryClient', () => {
         },
       ],
     ]);
+  });
+
+  it('preserves query results and errors when metrics and logging throw', async () => {
+    const telemetryFailure = new Error('Telemetry unavailable');
+    const recordMetric = vi.fn(() => {
+      throw telemetryFailure;
+    });
+    setTelemetry({ ...createNoOpTelemetry(), recordMetric });
+    const logSuccess = vi
+      .spyOn(frontendLogger, 'debug')
+      .mockImplementation(() => {
+        throw telemetryFailure;
+      });
+    const logError = vi
+      .spyOn(frontendLogger, 'error')
+      .mockImplementation(() => {
+        throw telemetryFailure;
+      });
+    onTestFinished(() => {
+      logSuccess.mockRestore();
+      logError.mockRestore();
+    });
+    const onError = vi.fn();
+    const client = createAppQueryClient({ onError });
+    const successKey = ['rendering', 'v1', 'draft', { reloadAttempt: 1 }];
+    const failureKey = ['rendering', 'v1', 'draft', { reloadAttempt: 2 }];
+    const success = vi.fn(async () => 'loaded');
+    const requestFailure = { status: 401 };
+
+    await expect(
+      client.fetchQuery({
+        queryKey: successKey,
+        queryFn: () => observeQueryOperation(successKey, 'query', success),
+      })
+    ).resolves.toBe('loaded');
+    expect(client.getQueryState(successKey)?.status).toBe('success');
+    expect(success).toHaveBeenCalledOnce();
+    expect(logSuccess).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+
+    await expect(
+      client.fetchQuery({
+        queryKey: failureKey,
+        queryFn: () =>
+          observeQueryOperation(failureKey, 'query', async () => {
+            throw requestFailure;
+          }),
+      })
+    ).rejects.toBe(requestFailure);
+    expect(logError).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(requestFailure);
+    expect(recordMetric).toHaveBeenCalledTimes(4);
   });
 
   it('keeps broad cache operations compatible with versioned query keys', async () => {

@@ -52,15 +52,15 @@ const logQueryCacheEvent = (
     status,
   };
 
-  if (status === 'error') {
-    frontendLogger.error(event, {
-      details,
-      error,
-    });
-    return;
+  try {
+    if (status === 'error') {
+      frontendLogger.error(event, { details, error });
+    } else {
+      frontendLogger.debug(event, { details });
+    }
+  } catch {
+    // Diagnostic logging must leave the operation's result intact.
   }
-
-  frontendLogger.debug(event, { details });
 };
 
 const queryTelemetryKey = (

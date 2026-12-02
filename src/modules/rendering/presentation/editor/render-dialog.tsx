@@ -27,6 +27,7 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
+import { notifyDraftRecovery } from './draft-recovery-notifications';
 import { DraftReloadNotice } from './draft-reload-notice';
 import type {
   DraftReloadFeedback,
@@ -233,10 +234,12 @@ export const RenderDialog = (props: {
             revision: snapshot.revision,
           }
         : { type: 'superseded' };
-      frontendLogger.error('rendering.draft.reload.error', {
-        error,
-        details: { outcome: outcome.type, source: 'dialog' },
-      });
+      notifyDraftRecovery(() =>
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: outcome.type, source: 'dialog' },
+        })
+      );
     }
     if (outcome.type === 'applied') {
       setFailedReload(null);
