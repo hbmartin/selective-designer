@@ -448,7 +448,7 @@ export const RenderDialog = (props: {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={isBusy}
+                disabled={isPending}
                 onClick={() => {
                   changeOpen(false);
                   props.onSubmitted(visibleAccepted.renderIds);

@@ -7,6 +7,7 @@ import { useStore } from 'zustand';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
+import { notifyDraftRecovery } from './draft-recovery-notifications';
 import {
   type DraftSnapshot,
   type DraftStore,
@@ -33,6 +34,11 @@ export type ApplyLoadedDraft = (
 type SaveDraftOutcome =
   | { type: 'settled' }
   | { type: 'conflict_reload_failed' };
+type ConflictReloadAttempt = {
+  failure: DraftReloadFeedback;
+  snapshot: DraftSnapshot;
+  outcome?: DraftReloadOutcome;
+};
 
 /**
  * Debounced autosave against the draft revision. If applying the stored draft
@@ -42,6 +48,7 @@ export const useDraftAutosave = (
   store: DraftStore,
   imageId: ImageId,
   applyLoadedDraft: ApplyLoadedDraft,
+  cacheCommittedDraft: (draft: Draft) => void,
   reloadConflictDraftAction: (
     snapshot: DraftSnapshot
   ) => Promise<DraftReloadOutcome>
@@ -75,43 +82,75 @@ export const useDraftAutosave = (
   );
   const conflictReloadFailure =
     failedReload?.revision === revision ? failedReload : null;
-  const reload = useMutation({
-    mutationKey: [...renderingQueries.all(), 'reloadConflictDraft'],
-    mutationFn: async ({
-      failure,
-      snapshot,
-    }: {
-      failure: DraftReloadFeedback;
-      snapshot: DraftSnapshot;
-    }): Promise<DraftReloadOutcome> => {
-      const isCurrent = () =>
-        failedReloadRef.current === failure &&
-        matchesDraftSnapshot(store.getState(), snapshot);
-      let outcome: DraftReloadOutcome;
-      try {
-        outcome = await reloadConflictDraftAction(snapshot);
-        if (outcome.type !== 'applied' && !isCurrent())
-          outcome = { type: 'superseded' };
-      } catch (error) {
-        outcome = isCurrent()
-          ? {
-              type: 'reload_failed',
-              stage: 'unexpected',
-              revision: snapshot.revision,
-            }
-          : { type: 'superseded' };
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: 'autosave' },
-        });
-      }
+  const finishConflictReload = (
+    attempt: ConflictReloadAttempt,
+    result: DraftReloadOutcome
+  ): DraftReloadOutcome => {
+    if (attempt.outcome) return attempt.outcome;
+    const { failure, snapshot } = attempt;
+    const current = store.getState();
+    const ownsFailure = failedReloadRef.current === failure;
+    const outcome: DraftReloadOutcome =
+      result.type !== 'applied' &&
+      (!ownsFailure || !matchesDraftSnapshot(current, snapshot))
+        ? { type: 'superseded' }
+        : result;
+    attempt.outcome = outcome;
+    const applied = ownsFailure && outcome.type === 'applied';
+    if (applied) {
+      updateFailedReload(null);
+      if (outcome.changed) setConflictReviewLoadVersion(outcome.loadVersion);
+    } else if (ownsFailure && current.revision === failure.revision) {
+      const feedback =
+        outcome.type === 'reload_failed'
+          ? { ...outcome, repeated: failure.stage === outcome.stage }
+          : { ...failure, retrySuperseded: true as const };
+      updateFailedReload({ ...feedback, attempt: failure.attempt + 1 });
+    }
+    notifyDraftRecovery(() =>
       frontendLogger.info('rendering.draft.conflict_reload.outcome', {
         details: {
           outcome: outcome.type,
           ...(outcome.type === 'reload_failed' && { stage: outcome.stage }),
         },
-      });
-      return outcome;
+      })
+    );
+    if (applied) {
+      notifyDraftRecovery(() =>
+        toast.info(t('rendering:editor.draftReloaded'))
+      );
+    }
+    return outcome;
+  };
+  const finishUnexpectedReload = (
+    attempt: ConflictReloadAttempt,
+    error: unknown
+  ) => {
+    const outcome = finishConflictReload(attempt, {
+      type: 'reload_failed',
+      stage: 'unexpected',
+      revision: attempt.snapshot.revision,
+    });
+    notifyDraftRecovery(() =>
+      frontendLogger.error('rendering.draft.reload.error', {
+        error,
+        details: { outcome: outcome.type, source: 'autosave' },
+      })
+    );
+    return outcome;
+  };
+  const reload = useMutation({
+    mutationKey: [...renderingQueries.all(), 'reloadConflictDraft'],
+    mutationFn: async (
+      attempt: ConflictReloadAttempt
+    ): Promise<DraftReloadOutcome> => {
+      let outcome: DraftReloadOutcome;
+      try {
+        outcome = await reloadConflictDraftAction(attempt.snapshot);
+      } catch (error) {
+        return finishUnexpectedReload(attempt, error);
+      }
+      return finishConflictReload(attempt, outcome);
     },
   });
   const isReloadingConflict =
@@ -140,6 +179,7 @@ export const useDraftAutosave = (
         revision: state.revision,
       });
       if (response.type === 'saved') {
+        cacheCommittedDraft(response.draft);
         store.getState().markSaved(response.draft.revision, savingVersion);
         return { type: 'settled' };
       }
@@ -156,7 +196,10 @@ export const useDraftAutosave = (
         return { type: 'conflict_reload_failed' };
       }
       if (outcome.type === 'applied') {
-        toast.info(t('rendering:editor.draftReloaded'));
+        cacheCommittedDraft(response.draft);
+        notifyDraftRecovery(() =>
+          toast.info(t('rendering:editor.draftReloaded'))
+        );
       }
       return { type: 'settled' };
     })();
@@ -166,7 +209,15 @@ export const useDraftAutosave = (
     } finally {
       if (saveInFlight.current === attempt) saveInFlight.current = null;
     }
-  }, [applyLoadedDraft, imageId, saveDraft, store, t, updateFailedReload]);
+  }, [
+    applyLoadedDraft,
+    cacheCommittedDraft,
+    imageId,
+    saveDraft,
+    store,
+    t,
+    updateFailedReload,
+  ]);
 
   const retryConflictReloadAction = (): Promise<void> => {
     const failure = failedReloadRef.current;
@@ -175,30 +226,16 @@ export const useDraftAutosave = (
     if (reloadInFlight.current?.failure === failure) {
       return reloadInFlight.current.promise;
     }
-    const snapshot = { version, savedVersion, revision };
+    const attempt: ConflictReloadAttempt = {
+      failure,
+      snapshot: { version, savedVersion, revision },
+    };
     const promise = (async () => {
-      const outcome = await reload.mutateAsync({ failure, snapshot });
-      if (failedReloadRef.current !== failure) return;
-      if (outcome.type === 'applied') {
-        updateFailedReload(null);
-        if (outcome.changed) setConflictReviewLoadVersion(outcome.loadVersion);
-        toast.info(t('rendering:editor.draftReloaded'));
-        return;
-      }
-      const current = store.getState();
-      if (current.revision !== revision) return;
-      const attempt = failure.attempt + 1;
-      if (
-        outcome.type === 'reload_failed' &&
-        matchesDraftSnapshot(current, snapshot)
-      ) {
-        updateFailedReload({
-          ...outcome,
-          attempt,
-          repeated: failure.stage === outcome.stage,
-        });
-      } else {
-        updateFailedReload({ ...failure, attempt, retrySuperseded: true });
+      try {
+        await reload.mutateAsync(attempt);
+      } catch (error) {
+        // Query lifecycle callbacks can throw after the draft outcome was handled.
+        if (!attempt.outcome) finishUnexpectedReload(attempt, error);
       }
     })().finally(() => {
       if (reloadInFlight.current?.promise === promise)

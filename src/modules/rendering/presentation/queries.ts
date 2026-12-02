@@ -1,3 +1,5 @@
+import { queryOptions, replaceEqualDeep } from '@tanstack/react-query';
+
 import {
   scopedEntityQueryOptions,
   scopedListQueryOptions,
@@ -9,6 +11,7 @@ import type { ServerFunctionFacade } from '@/platform/lib/tanstack-start/server-
 import type { ImageId, RenderId, ScopeKey } from '@/modules/kernel/domain/ids';
 
 import type { EditSet } from '../domain/edit-set';
+import type { Draft } from '../domain/render';
 import type { RenderingServerFunctions } from '../server';
 
 export type RenderingQueryFacade =
@@ -18,6 +21,22 @@ export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
   facade: TFacade
 ) => {
   const all = () => ['rendering', 'v1'] as const;
+  const draftBaseKey = (scopeKey: ScopeKey) =>
+    [...all(), { scopeKey }, 'draft'] as const;
+  const draft = (input: { imageId: ImageId } & ScopedQueryInput<ScopeKey>) => ({
+    ...scopedEntityQueryOptions({
+      baseKey: draftBaseKey,
+      input,
+      queryFn: (data) => facade.renderDraftGet({ data }),
+    }),
+    structuralSharing: (previous: unknown, next: unknown) => {
+      const cached = previous as Draft | undefined;
+      const latest = next as Draft;
+      return cached && cached.revision > latest.revision
+        ? cached
+        : replaceEqualDeep(cached, latest);
+    },
+  });
   return {
     all,
     source: (input: { imageId: ImageId } & ScopedQueryInput<ScopeKey>) => ({
@@ -30,13 +49,22 @@ export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
       // Signed URLs last an hour; refresh well before that.
       staleTime: 20 * 60 * 1000,
     }),
-    draft: (input: { imageId: ImageId } & ScopedQueryInput<ScopeKey>) =>
-      scopedEntityQueryOptions({
-        baseKey: (scopeKey: ScopeKey) =>
-          [...all(), { scopeKey }, 'draft'] as const,
-        input,
-        queryFn: (data) => facade.renderDraftGet({ data }),
-      }),
+    draft,
+    draftReload: (input: { imageId: ImageId } & ScopedQueryInput<ScopeKey>) => {
+      const canonical = draft(input);
+      const attempt = {
+        imageId: input.imageId,
+        reloadAttempt: crypto.randomUUID(),
+      };
+      return queryOptions({
+        ...canonical,
+        // A different conflict must be able to read while an older one is still pending.
+        queryKey: [...draftBaseKey(input.scopeKey), attempt] as const,
+        meta: { telemetryQueryKey: canonical.queryKey },
+        staleTime: 0,
+        gcTime: 0,
+      });
+    },
     renders: (input: { imageId: ImageId } & ScopedQueryInput<ScopeKey>) =>
       scopedEntityQueryOptions({
         baseKey: (scopeKey: ScopeKey) =>

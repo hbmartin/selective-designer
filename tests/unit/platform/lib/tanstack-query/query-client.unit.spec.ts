@@ -10,6 +10,7 @@ import {
   setTelemetry,
   type TelemetryAdapter,
 } from '@/platform/telemetry';
+import { deriveOperationMetadataFromKey } from '@/platform/telemetry/metadata';
 
 afterEach(() => {
   setTelemetry(createNoOpTelemetry());
@@ -63,6 +64,55 @@ describe('createAppQueryClient', () => {
         name: 'app.query.cache.event',
       })
     );
+  });
+
+  it('uses the same telemetry key for independent query attempts', async () => {
+    const recordMetric = vi.fn();
+    setTelemetry({ ...createNoOpTelemetry(), recordMetric });
+    const client = createAppQueryClient();
+    const key = [
+      'rendering',
+      'v1',
+      { scopeKey: 'owner' },
+      'draft',
+      { imageId: 'image' },
+    ];
+    const expected = deriveOperationMetadataFromKey(key, 'query').attributes;
+    const failure = { status: 401 };
+
+    await client.fetchQuery({
+      queryKey: [...key, { reloadAttempt: 'first' }],
+      queryFn: async () => 'loaded',
+      meta: { telemetryQueryKey: key },
+    });
+    await expect(
+      client.fetchQuery({
+        queryKey: [...key, { reloadAttempt: 'second' }],
+        queryFn: async () => {
+          throw failure;
+        },
+        meta: { telemetryQueryKey: key },
+      })
+    ).rejects.toBe(failure);
+
+    expect(recordMetric.mock.calls).toEqual([
+      [
+        {
+          attributes: { ...expected, status: 'success' },
+          name: 'app.query.cache.event',
+          type: 'counter',
+          value: 1,
+        },
+      ],
+      [
+        {
+          attributes: { ...expected, status: 'error' },
+          name: 'app.query.cache.event',
+          type: 'counter',
+          value: 1,
+        },
+      ],
+    ]);
   });
 
   it('keeps broad cache operations compatible with versioned query keys', async () => {

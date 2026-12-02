@@ -11,6 +11,7 @@ import {
 import {
   lazy,
   type ReactNode,
+  type Ref,
   Suspense,
   useCallback,
   useMemo,
@@ -31,6 +32,7 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
+import { notifyDraftRecovery } from './draft-recovery-notifications';
 import { DraftReloadNotice } from './draft-reload-notice';
 import {
   addEdit,
@@ -66,7 +68,6 @@ import {
   PROMPT_MAX_LENGTH,
 } from '../../domain/edit-set';
 import type { Draft } from '../../domain/render';
-import { renderDraftGet } from '../../server';
 
 const EditorCanvas = lazy(async () => ({
   default: (await import('./editor-canvas')).EditorCanvas,
@@ -254,21 +255,30 @@ const RegionActions = (props: {
   );
 };
 
-const ToolButton = (props: {
+const ToolButton = ({
+  tool,
+  active,
+  icon,
+  label,
+  onSelect,
+  ref,
+}: {
   tool: EditorTool;
   active: EditorTool;
   icon: ReactNode;
   label: string;
   onSelect: (tool: EditorTool) => void;
+  ref?: Ref<HTMLButtonElement>;
 }) => (
   <Button
+    ref={ref}
     size="sm"
-    variant={props.active === props.tool ? 'secondary' : 'ghost'}
-    aria-pressed={props.active === props.tool}
-    onClick={() => props.onSelect(props.tool)}
+    variant={active === tool ? 'secondary' : 'ghost'}
+    aria-pressed={active === tool}
+    onClick={() => onSelect(tool)}
   >
-    {props.icon}
-    {props.label}
+    {icon}
+    {label}
   </Button>
 );
 
@@ -292,8 +302,8 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const notesField = useRef<HTMLTextAreaElement>(null);
-  const reloadButtonRef = useDraftReloadFocus(notesField, !renderOpen);
+  const moveTool = useRef<HTMLButtonElement>(null);
+  const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
     (draft, origin) => {
@@ -317,15 +327,37 @@ const EditorBody = (
         ) {
           outcome = { type: 'applied', loadVersion: after.loadVersion };
         }
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: origin },
-        });
+        notifyDraftRecovery(() =>
+          frontendLogger.error('rendering.draft.reload.error', {
+            error,
+            details: { outcome: outcome.type, source: origin },
+          })
+        );
         return outcome;
       }
       return { type: 'applied', loadVersion: store.getState().loadVersion };
     },
     [store]
+  );
+
+  const cacheCommittedDraft = useCallback(
+    (draft: Draft) => {
+      const { queryKey } = renderingQueries.draft({
+        scopeKey,
+        imageId: props.imageId,
+      });
+      try {
+        queryClient.setQueryData(queryKey, (cached) =>
+          cached && cached.revision <= draft.revision ? draft : undefined
+        );
+      } catch (error) {
+        // Cache notifications can fail after the draft has been committed.
+        notifyDraftRecovery(() =>
+          frontendLogger.error('rendering.draft.cache.error', { error })
+        );
+      }
+    },
+    [props.imageId, queryClient, scopeKey]
   );
 
   const isCurrentDraftSnapshot = (snapshot: DraftSubmissionSnapshot) =>
@@ -337,31 +369,19 @@ const EditorBody = (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave'
   ): Promise<DraftReloadOutcome> => {
-    const draftQuery = renderingQueries.draft({
-      scopeKey,
-      imageId: props.imageId,
-    });
+    const input = { scopeKey, imageId: props.imageId };
+    const draftQuery = renderingQueries.draft(input);
     let latest: Draft;
     try {
-      // Different autosave conflicts need independent reads, even if an older retry is still pending.
-      latest =
+      latest = await queryClient.fetchQuery(
         origin === 'autosave'
-          ? await renderDraftGet({ data: { imageId: props.imageId } })
-          : await queryClient.fetchQuery({ ...draftQuery, staleTime: 0 });
-    } catch (error) {
-      const outcome: DraftReloadOutcome = matchesDraftSnapshot(
-        store.getState(),
-        snapshot
-      )
+          ? renderingQueries.draftReload(input)
+          : { ...draftQuery, staleTime: 0 }
+      );
+    } catch {
+      return matchesDraftSnapshot(store.getState(), snapshot)
         ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
         : { type: 'superseded' };
-      if (origin === 'autosave') {
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: origin },
-        });
-      }
-      return outcome;
     }
     const current = store.getState();
     if (!matchesDraftSnapshot(current, snapshot)) return { type: 'superseded' };
@@ -369,6 +389,8 @@ const EditorBody = (
     let prepared: Pick<Draft, 'editSet' | 'revision'>;
     let changed: boolean;
     try {
+      const cached = queryClient.getQueryData(draftQuery.queryKey);
+      if (cached && cached.revision > latest.revision) latest = cached;
       const { editSet, revision } = latest;
       prepared = { editSet, revision };
       changed = hashKey([current.editSet]) !== hashKey([editSet]);
@@ -379,10 +401,12 @@ const EditorBody = (
       )
         ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
         : { type: 'superseded' };
-      frontendLogger.error('rendering.draft.reload.error', {
-        error,
-        details: { outcome: outcome.type, source: origin },
-      });
+      notifyDraftRecovery(() =>
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: outcome.type, source: origin },
+        })
+      );
       return outcome;
     }
     if (!matchesDraftSnapshot(store.getState(), snapshot))
@@ -396,17 +420,7 @@ const EditorBody = (
       };
     }
     if (outcome.type === 'applied' && origin === 'autosave') {
-      try {
-        queryClient.setQueryData(draftQuery.queryKey, (cached) =>
-          cached && cached.revision > latest.revision ? cached : latest
-        );
-      } catch (error) {
-        // A cache notification failure cannot undo an applied editor draft.
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: 'applied', source: origin },
-        });
-      }
+      cacheCommittedDraft(latest);
     }
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
@@ -414,6 +428,7 @@ const EditorBody = (
     store,
     props.imageId,
     applyLoadedDraft,
+    cacheCommittedDraft,
     (snapshot) => reloadLatestDraftAction(snapshot, 'autosave')
   );
   const items = useMemo(
@@ -480,6 +495,7 @@ const EditorBody = (
           aria-label={t('rendering:tools.title')}
         >
           <ToolButton
+            ref={moveTool}
             tool="select"
             active={tool}
             onSelect={setTool}
@@ -795,7 +811,6 @@ const EditorBody = (
         <label className="flex flex-col gap-1 text-sm">
           <span className="font-medium">{t('rendering:prompt.label')}</span>
           <Textarea
-            ref={notesField}
             value={editSet.prompt}
             rows={3}
             placeholder={t('rendering:prompt.placeholder')}
