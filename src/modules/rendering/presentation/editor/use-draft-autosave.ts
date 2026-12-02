@@ -90,7 +90,7 @@ export const useDraftAutosave = (
     result: DraftReloadOutcome
   ): DraftReloadOutcome => {
     if (attempt.outcome) return attempt.outcome;
-    if (attempt.signal.aborted) {
+    if (getReloadSignal() !== attempt.signal) {
       attempt.outcome = { type: 'superseded' };
       return attempt.outcome;
     }
@@ -138,7 +138,7 @@ export const useDraftAutosave = (
       stage: 'unexpected',
       revision: attempt.snapshot.revision,
     });
-    if (!attempt.signal.aborted) {
+    if (getReloadSignal() === attempt.signal) {
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
@@ -154,7 +154,7 @@ export const useDraftAutosave = (
     mutationFn: async (
       attempt: ConflictReloadAttempt
     ): Promise<DraftReloadOutcome> => {
-      if (attempt.signal.aborted)
+      if (getReloadSignal() !== attempt.signal)
         return finishConflictReload(attempt, { type: 'superseded' });
       let outcome: DraftReloadOutcome;
       try {

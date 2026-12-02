@@ -6,7 +6,14 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { AlertTriangleIcon, CheckIcon, MinusCircleIcon } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, useTransition } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  useTransition,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -59,6 +66,24 @@ type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
 type ReloadTrigger = 'submission' | 'retry';
 
+const readOnline = () => onlineManager.isOnline();
+
+const flushWhileOnline = async (flush: () => Promise<FlushDraftOutcome>) => {
+  const offline = { type: 'offline' } as const;
+  if (!readOnline()) return offline;
+  let unsubscribe: (() => void) | undefined;
+  const disconnected = new Promise<typeof offline>((resolve) => {
+    unsubscribe = onlineManager.subscribe((online) => {
+      if (!online) resolve(offline);
+    });
+  });
+  try {
+    return await Promise.race([disconnected, flush()]);
+  } finally {
+    unsubscribe?.();
+  }
+};
+
 export const RenderDialog = (props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -73,7 +98,8 @@ export const RenderDialog = (props: {
   getReloadSignal: () => AbortSignal | null;
   reloadDraftAction: (
     snapshot: DraftSubmissionSnapshot,
-    signal: AbortSignal
+    signal: AbortSignal | null,
+    trigger: ReloadTrigger
   ) => Promise<DraftReloadOutcome>;
   autosaveRecovery?: {
     failure: DraftReloadFeedback | null;
@@ -86,6 +112,11 @@ export const RenderDialog = (props: {
   const { t } = useTranslation(['rendering']);
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
+  const isOnline = useSyncExternalStore(
+    onlineManager.subscribe,
+    readOnline,
+    () => true
+  );
   const plan = useQuery({
     ...renderingQueries.plan({
       scopeKey,
@@ -96,8 +127,17 @@ export const RenderDialog = (props: {
     enabled: props.open,
     staleTime: 0,
   });
-  const submit = useMutation(renderingQueries.submit());
-  const submitBatch = useMutation(renderingQueries.submitBatch());
+  // A paid confirmation must never be queued for reconnect.
+  const submit = useMutation({
+    ...renderingQueries.submit(),
+    networkMode: 'always',
+    retry: false,
+  });
+  const submitBatch = useMutation({
+    ...renderingQueries.submitBatch(),
+    networkMode: 'always',
+    retry: false,
+  });
   const [batch, setBatch] = useState<BatchSelection | null>(null);
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null);
   const [inlineRejectionId, setInlineRejectionId] = useState<symbol | null>(
@@ -242,12 +282,14 @@ export const RenderDialog = (props: {
     trigger: ReloadTrigger,
     signal: AbortSignal | null
   ): Promise<DraftReloadOutcome> => {
-    if (!signal || signal.aborted) return { type: 'superseded' };
+    const isActive = () =>
+      signal !== null && props.getReloadSignal() === signal;
+    if (trigger === 'retry' && !isActive()) return { type: 'superseded' };
     let outcome: DraftReloadOutcome;
     try {
-      outcome = await props.reloadDraftAction(snapshot, signal);
+      outcome = await props.reloadDraftAction(snapshot, signal, trigger);
     } catch (error) {
-      if (signal.aborted) return { type: 'superseded' };
+      if (!isActive()) return { type: 'superseded' };
       outcome = props.isCurrentDraftSnapshot(snapshot)
         ? {
             type: 'reload_failed',
@@ -262,7 +304,7 @@ export const RenderDialog = (props: {
         })
       );
     }
-    if (signal.aborted) return { type: 'superseded' };
+    if (!isActive()) return { type: 'superseded' };
     if (outcome.type === 'applied') {
       setFailedReload(null);
       if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
@@ -276,7 +318,11 @@ export const RenderDialog = (props: {
     snapshot: DraftSubmissionSnapshot,
     session: number
   ) => {
-    const isCurrentSession = () => session === dialogSession.current;
+    const signal = props.getReloadSignal();
+    const isCurrentSession = () =>
+      signal !== null &&
+      props.getReloadSignal() === signal &&
+      session === dialogSession.current;
     const rejectionId = Symbol();
     pendingRejectionToast.current = {
       id: rejectionId,
@@ -296,11 +342,7 @@ export const RenderDialog = (props: {
       setBatchNotice('batchPlacementUnavailable');
       setInlineRejectionId(rejectionId);
     }
-    const reloaded = await refreshDraft(
-      snapshot,
-      'submission',
-      props.getReloadSignal()
-    );
+    const reloaded = await refreshDraft(snapshot, 'submission', signal);
     if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
     if (reloaded.type === 'applied') {
       setDraftChanged(true);
@@ -344,7 +386,8 @@ export const RenderDialog = (props: {
       try {
         flushed = await props.flushAction(props.draftVersion);
       } catch {
-        if (!signal.aborted) toast.error(t('rendering:editor.saveFailed'));
+        if (props.getReloadSignal() === signal)
+          toast.error(t('rendering:editor.saveFailed'));
         return;
       }
       if (flushed.type !== 'ready') return;
@@ -378,6 +421,7 @@ export const RenderDialog = (props: {
     response?.type === 'plan' &&
     response.plan.models.some((model) => model.decision === 'include');
   const canSubmit =
+    isOnline &&
     canRender &&
     plan.isSuccess &&
     !plan.isFetching &&
@@ -385,7 +429,7 @@ export const RenderDialog = (props: {
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
-    if (!canSubmit || isBusy || actionInFlight.current) return;
+    if (!canSubmit || !readOnline() || isBusy || actionInFlight.current) return;
     if (matchingAccepted && !repeat) {
       setRepeatInputs(inputs);
       return;
@@ -400,8 +444,14 @@ export const RenderDialog = (props: {
     setBatchNotice(null);
     runAction(async () => {
       try {
-        const flushed = await props.flushAction(props.draftVersion);
+        const flushed = await flushWhileOnline(() =>
+          props.flushAction(props.draftVersion)
+        );
         if (session !== dialogSession.current) return;
+        if (flushed.type === 'offline' || !readOnline()) {
+          toast.info(t('rendering:render.connectionLost'));
+          return;
+        }
         if (flushed.type === 'draft_changed') {
           setDraftChanged(true);
           return;
@@ -517,7 +567,7 @@ export const RenderDialog = (props: {
           )}
           <div
             className={
-              batchNotice || showDraftNotice || reloadFailure
+              batchNotice || showDraftNotice || reloadFailure || !isOnline
                 ? 'flex flex-col items-start gap-2 text-sm'
                 : 'sr-only'
             }
@@ -525,8 +575,13 @@ export const RenderDialog = (props: {
             <div
               role="status"
               aria-atomic="true"
-              className={batchNotice || showDraftNotice ? undefined : 'sr-only'}
+              className={
+                batchNotice || showDraftNotice || !isOnline
+                  ? undefined
+                  : 'sr-only'
+              }
             >
+              {!isOnline && <p>{t('rendering:render.offline')}</p>}
               {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
               {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
             </div>

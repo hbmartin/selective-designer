@@ -13,6 +13,7 @@ import {
 
 import { envClient } from '@/platform/env/client';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
+import { deriveOperationMetadataFromKey } from '@/platform/telemetry/metadata';
 
 const networkMode = envClient.DEV ? 'always' : undefined;
 const DEFAULT_STALE_TIME_MS = 60_000;
@@ -40,14 +41,19 @@ export function shouldRetryQuery(
   return failureCount < MAX_QUERY_RETRIES;
 }
 
-const logQueryCacheEvent = (
+const reportQueryCacheEvent = (
   queryKey: readonly unknown[],
   operationType: 'mutation' | 'query',
   status: 'error' | 'success',
   error?: unknown
 ) => {
-  const metadata = getQueryOperationMetadata(queryKey, operationType);
+  const metadata =
+    getQueryOperationMetadata(queryKey, operationType) ??
+    (status === 'error'
+      ? deriveOperationMetadataFromKey([], operationType)
+      : undefined);
   if (!metadata) return;
+  recordQueryCacheEvent(metadata, status);
   const event = `query.${operationType}.${status}`;
   const details = {
     operationName: metadata.operationName,
@@ -77,28 +83,27 @@ export const createAppQueryClient = (options: QueryClientOptions = {}) =>
   new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
-        const key = queryTelemetryKey(query);
-        recordQueryCacheEvent(key, 'query', 'error');
-        logQueryCacheEvent(key, 'query', 'error', error);
+        reportQueryCacheEvent(
+          queryTelemetryKey(query),
+          'query',
+          'error',
+          error
+        );
         options.onError?.(error);
       },
       onSuccess: (_data, query) => {
-        const key = queryTelemetryKey(query);
-        recordQueryCacheEvent(key, 'query', 'success');
-        logQueryCacheEvent(key, 'query', 'success');
+        reportQueryCacheEvent(queryTelemetryKey(query), 'query', 'success');
       },
     }),
     mutationCache: new MutationCache({
       onError: (error, _variables, _onMutateResult, mutation) => {
         const mutationKey = mutation.options.mutationKey ?? ['mutation'];
-        recordQueryCacheEvent(mutationKey, 'mutation', 'error');
-        logQueryCacheEvent(mutationKey, 'mutation', 'error', error);
+        reportQueryCacheEvent(mutationKey, 'mutation', 'error', error);
         options.onError?.(error);
       },
       onSuccess: (_data, _variables, _onMutateResult, mutation) => {
         const mutationKey = mutation.options.mutationKey ?? ['mutation'];
-        recordQueryCacheEvent(mutationKey, 'mutation', 'success');
-        logQueryCacheEvent(mutationKey, 'mutation', 'success');
+        reportQueryCacheEvent(mutationKey, 'mutation', 'success');
       },
     }),
     defaultOptions: {

@@ -108,6 +108,8 @@
     "needsEdit": "Add at least one edit to render.",
     "title": "Render with every model",
     "checking": "Checking the edits\u2026",
+    "offline": "Reconnect to render.",
+    "connectionLost": "The render didn’t start because the connection was lost. Try again when you’re back online.",
     "planFailed": "Could not check the edits.",
     "retryPlan": "Check again",
     "willRender": "Will render",

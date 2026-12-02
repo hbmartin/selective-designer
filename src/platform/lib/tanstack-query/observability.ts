@@ -115,12 +115,9 @@ export const observeQueryOperation = <T>(
 };
 
 export const recordQueryCacheEvent = (
-  queryKey: readonly unknown[],
-  operationType: OperationType,
+  metadata: OperationMetadata,
   status: 'error' | 'success'
 ) => {
-  const metadata = getQueryOperationMetadata(queryKey, operationType);
-  if (!metadata) return;
   recordMetric({
     attributes: {
       ...metadata.attributes,
