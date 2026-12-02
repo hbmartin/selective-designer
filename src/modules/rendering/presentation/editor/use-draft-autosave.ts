@@ -1,11 +1,5 @@
 import { useMutation } from '@tanstack/react-query';
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { useStore } from 'zustand';
@@ -56,6 +50,7 @@ export const useDraftAutosave = (
   imageId: ImageId,
   applyLoadedDraft: ApplyLoadedDraft,
   cacheCommittedDraft: (draft: Draft) => void,
+  getReloadSignal: () => AbortSignal | null,
   reloadConflictDraftAction: (
     snapshot: DraftSnapshot,
     signal: AbortSignal
@@ -69,16 +64,10 @@ export const useDraftAutosave = (
     renderingQueries.saveDraft()
   );
   const saveInFlight = useRef<Promise<SaveDraftOutcome> | null>(null);
-  const editorLifetime = useRef<AbortSignal | null>(null);
   const reloadInFlight = useRef<{
     attempt: ConflictReloadAttempt;
     promise: Promise<void>;
   } | null>(null);
-  useLayoutEffect(() => {
-    const lifetime = new AbortController();
-    editorLifetime.current = lifetime.signal;
-    return () => lifetime.abort();
-  }, []);
   const [failedReload, setFailedReload] = useState<DraftReloadFeedback | null>(
     null
   );
@@ -245,7 +234,7 @@ export const useDraftAutosave = (
   ]);
 
   const retryConflictReloadAction = (): Promise<void> => {
-    const signal = editorLifetime.current;
+    const signal = getReloadSignal();
     const failure = failedReloadRef.current;
     const { version, savedVersion, revision } = store.getState();
     if (!signal || signal.aborted || failure?.revision !== revision)

@@ -17,8 +17,6 @@ import type { RenderingServerFunctions } from '../server';
 export type RenderingQueryFacade =
   ServerFunctionFacade<RenderingServerFunctions>;
 
-let draftReloadAttempt = 0;
-
 export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
   facade: TFacade
 ) => {
@@ -56,7 +54,7 @@ export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
       const canonical = draft(input);
       const attempt = {
         imageId: input.imageId,
-        reloadAttempt: ++draftReloadAttempt,
+        reloadAttempt: crypto.getRandomValues(new Uint32Array(4)).join('-'),
       };
       return queryOptions({
         ...canonical,

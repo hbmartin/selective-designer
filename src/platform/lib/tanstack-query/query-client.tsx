@@ -6,11 +6,13 @@ import {
 } from '@tanstack/react-query';
 import { isMatching, P } from 'ts-pattern';
 
-import { recordQueryCacheEvent } from '@/platform/lib/tanstack-query/observability';
+import {
+  getQueryOperationMetadata,
+  recordQueryCacheEvent,
+} from '@/platform/lib/tanstack-query/observability';
 
 import { envClient } from '@/platform/env/client';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
-import { deriveOperationMetadataFromKey } from '@/platform/telemetry/metadata';
 
 const networkMode = envClient.DEV ? 'always' : undefined;
 const DEFAULT_STALE_TIME_MS = 60_000;
@@ -44,7 +46,8 @@ const logQueryCacheEvent = (
   status: 'error' | 'success',
   error?: unknown
 ) => {
-  const metadata = deriveOperationMetadataFromKey(queryKey, operationType);
+  const metadata = getQueryOperationMetadata(queryKey, operationType);
+  if (!metadata) return;
   const event = `query.${operationType}.${status}`;
   const details = {
     operationName: metadata.operationName,
