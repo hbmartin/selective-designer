@@ -53,6 +53,10 @@ const clientSchema = () =>
       .optional()
       .prefault('false')
       .transform((value) => value === 'true'),
+    VITE_RENDERING_ALLOW_OFFLINE_LOOPBACK: z
+      .enum(['true', 'false'])
+      .prefault('false')
+      .transform((value) => value === 'true' && isDev()),
     DEV: z
       .union([z.boolean(), z.string()])
       .optional()
