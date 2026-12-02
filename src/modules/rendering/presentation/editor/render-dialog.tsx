@@ -43,7 +43,10 @@ import type {
   DraftReloadOutcome,
   EditorItem,
 } from './editor-types';
-import { canReachRenderingServer } from './rendering-connectivity';
+import {
+  canReachRenderingServer,
+  whileRenderingServerReachable,
+} from './rendering-connectivity';
 import type {
   DraftSubmissionSnapshot,
   FlushDraftOutcome,
@@ -67,22 +70,6 @@ type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
 type ReloadTrigger = 'submission' | 'retry';
 
-const flushWhileOnline = async (flush: () => Promise<FlushDraftOutcome>) => {
-  const offline = { type: 'offline' } as const;
-  if (!canReachRenderingServer()) return offline;
-  let unsubscribe: (() => void) | undefined;
-  const disconnected = new Promise<typeof offline>((resolve) => {
-    unsubscribe = onlineManager.subscribe(() => {
-      if (!canReachRenderingServer()) resolve(offline);
-    });
-  });
-  try {
-    return await Promise.race([disconnected, flush()]);
-  } finally {
-    unsubscribe?.();
-  }
-};
-
 export const RenderDialog = (props: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -92,6 +79,7 @@ export const RenderDialog = (props: {
   draftRevision: number;
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
+  canReachServer?: () => boolean;
   flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
   isCurrentDraftSnapshot: (snapshot: DraftSubmissionSnapshot) => boolean;
   getReloadSignal: () => AbortSignal | null;
@@ -111,9 +99,10 @@ export const RenderDialog = (props: {
   const { t } = useTranslation(['rendering']);
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
+  const canReachServer = props.canReachServer ?? canReachRenderingServer;
   const isOnline = useSyncExternalStore(
     onlineManager.subscribe,
-    canReachRenderingServer,
+    canReachServer,
     () => true
   );
   const plan = useQuery({
@@ -370,9 +359,9 @@ export const RenderDialog = (props: {
     runAction(async () => {
       const signal = props.getReloadSignal();
       if (!signal || signal.aborted) return;
-      let flushed: Awaited<ReturnType<typeof flushWhileOnline>>;
+      let flushed: FlushDraftOutcome;
       try {
-        flushed = await flushWhileOnline(() =>
+        flushed = await whileRenderingServerReachable(canReachServer, () =>
           props.flushAction(props.draftVersion)
         );
       } catch {
@@ -381,19 +370,27 @@ export const RenderDialog = (props: {
         return;
       }
       if (props.getReloadSignal() !== signal) return;
-      if (flushed.type === 'offline') {
-        recordReloadFailure(
-          {
-            type: 'reload_failed',
-            stage: 'fetch',
-            revision: props.draftRevision,
-          },
-          'retry'
-        );
-        return;
-      }
-      if (flushed.type !== 'ready') return;
-      await refreshDraft(flushed.snapshot, 'retry', signal);
+      await match(flushed)
+        .with({ type: 'offline' }, () => {
+          recordReloadFailure(
+            {
+              type: 'reload_failed',
+              stage: 'fetch',
+              revision: props.draftRevision,
+            },
+            'retry'
+          );
+        })
+        .with({ type: 'ready' }, ({ snapshot }) =>
+          refreshDraft(snapshot, 'retry', signal)
+        )
+        .with(
+          { type: 'draft_changed' },
+          { type: 'conflict_reload_failed' },
+          { type: 'save_failed' },
+          () => {}
+        )
+        .exhaustive();
     });
   };
 
@@ -431,12 +428,7 @@ export const RenderDialog = (props: {
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
-    if (
-      !canSubmit ||
-      !canReachRenderingServer() ||
-      isBusy ||
-      actionInFlight.current
-    )
+    if (!canSubmit || !canReachServer() || isBusy || actionInFlight.current)
       return;
     if (matchingAccepted && !repeat) {
       setRepeatInputs(inputs);
@@ -452,28 +444,34 @@ export const RenderDialog = (props: {
     setBatchNotice(null);
     runAction(async () => {
       try {
-        const flushed = await flushWhileOnline(() =>
-          props.flushAction(props.draftVersion)
+        const flushed = await whileRenderingServerReachable(
+          canReachServer,
+          () => props.flushAction(props.draftVersion)
         );
         if (session !== dialogSession.current) return;
-        if (flushed.type === 'offline' || !canReachRenderingServer()) {
-          toast.info(t('rendering:render.connectionLost'));
-          return;
-        }
-        if (flushed.type === 'draft_changed') {
-          setDraftChanged(true);
-          return;
-        }
-        if (
-          flushed.type === 'conflict_reload_failed' ||
-          flushed.type === 'save_failed'
+        const snapshot = match(
+          canReachServer() ? flushed : ({ type: 'offline' } as const)
         )
-          return;
+          .with({ type: 'offline' }, () => {
+            toast.info(t('rendering:render.connectionLost'));
+            return null;
+          })
+          .with({ type: 'draft_changed' }, () => {
+            setDraftChanged(true);
+            return null;
+          })
+          .with(
+            { type: 'conflict_reload_failed' },
+            { type: 'save_failed' },
+            () => null
+          )
+          .with({ type: 'ready' }, ({ snapshot }) => snapshot)
+          .exhaustive();
+        if (!snapshot) return;
         if (inputs !== currentInputs.current) return;
         setReviewLoadVersion(null);
         if (shouldReviewConflictReload)
           setReviewedConflictLoadVersion(props.draftLoadVersion);
-        const { snapshot } = flushed;
         const input = { imageId: props.imageId, revision: snapshot.revision };
         const outcome = batch
           ? await submitBatch.mutateAsync({ ...input, ...batch })

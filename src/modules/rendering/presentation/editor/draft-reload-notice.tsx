@@ -6,6 +6,7 @@ import { Button } from '@/platform/components/ui/button';
 import type { DraftReloadFeedback } from './editor-types';
 
 const reloadFailureMessages = {
+  conflict: { initial: 'saveConflict', repeated: 'saveConflict' },
   fetch: { initial: 'reloadFailed', repeated: 'retryReloadFailed' },
   apply: { initial: 'applyReloadFailed', repeated: 'retryApplyReloadFailed' },
   unexpected: {

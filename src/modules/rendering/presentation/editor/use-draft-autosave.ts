@@ -1,7 +1,14 @@
-import { useMutation } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { hashKey, onlineManager, useMutation } from '@tanstack/react-query';
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { isMatching, match, P } from 'ts-pattern';
 import { useStore } from 'zustand';
 
 import type { ImageId } from '@/modules/kernel/domain/ids';
@@ -14,6 +21,7 @@ import {
   matchesDraftSnapshot,
 } from './draft-store';
 import type { DraftReloadFeedback, DraftReloadOutcome } from './editor-types';
+import { canReachRenderingServer } from './rendering-connectivity';
 import { renderingQueries } from '../wired-queries';
 import type { Draft } from '../../domain/render';
 
@@ -22,6 +30,7 @@ const AUTOSAVE_DELAY_MS = 800;
 export type DraftSubmissionSnapshot = { version: number; revision: number };
 export type FlushDraftOutcome =
   | { type: 'ready'; snapshot: DraftSubmissionSnapshot }
+  | { type: 'offline' }
   | { type: 'draft_changed' }
   | { type: 'save_failed' }
   | { type: 'conflict_reload_failed' };
@@ -34,8 +43,19 @@ export type ApplyLoadedDraft = (
   | { type: 'superseded' };
 type SaveDraftOutcome =
   | { type: 'settled' }
+  | { type: 'offline' }
   | { type: 'save_failed'; version: number }
   | { type: 'conflict_reload_failed' };
+type SaveIssue = { snapshot: DraftSnapshot } & (
+  | { type: 'offline' }
+  | { type: 'failed'; retryOnReconnect: boolean }
+);
+type SaveTrigger = 'debounce' | 'explicit' | 'reconnect';
+const isTransientSaveFailure = (error: unknown, online: boolean) => {
+  if (!isMatching({ status: P.number }, error))
+    return error instanceof TypeError || !online;
+  return error.status === 408 || error.status === 429 || error.status >= 500;
+};
 type ConflictReloadAttempt = {
   failure: DraftReloadFeedback;
   snapshot: DraftSnapshot;
@@ -56,16 +76,47 @@ export const useDraftAutosave = (
   reloadConflictDraftAction: (
     snapshot: DraftSnapshot,
     signal: AbortSignal
-  ) => Promise<DraftReloadOutcome>
+  ) => Promise<DraftReloadOutcome>,
+  {
+    canReachServer = canReachRenderingServer,
+    preserveConflict = () => false,
+  }: {
+    canReachServer?: () => boolean;
+    preserveConflict?: () => boolean;
+  } = {}
 ) => {
   const { t } = useTranslation(['rendering']);
   const version = useStore(store, (state) => state.version);
   const savedVersion = useStore(store, (state) => state.savedVersion);
   const revision = useStore(store, (state) => state.revision);
-  const { mutateAsync: saveDraft, isPending: isSaving } = useMutation(
-    renderingQueries.saveDraft()
-  );
+  const discarded = useRef(false);
+  const saveOptions = renderingQueries.saveDraft();
+  const { mutateAsync: saveDraft, isPending: isSaving } = useMutation({
+    mutationKey: saveOptions.mutationKey,
+    networkMode: 'always',
+    retry: false,
+    mutationFn: async ({
+      input,
+      signal,
+    }: {
+      input: Parameters<typeof saveOptions.mutationFn>[0];
+      signal: AbortSignal;
+    }) => {
+      // Mutation lifecycle callbacks can run before the request is dispatched.
+      if (discarded.current || getReloadSignal() !== signal)
+        return { type: 'abandoned' } as const;
+      if (!canReachServer()) return { type: 'offline' } as const;
+      return saveOptions.mutationFn(input);
+    },
+  });
   const saveInFlight = useRef<Promise<SaveDraftOutcome> | null>(null);
+  const uncertainSaveRevision = useRef<number | null>(null);
+  const saveIssueRef = useRef<SaveIssue | null>(null);
+  const [saveIssue, setSaveIssue] = useState<SaveIssue | null>(null);
+  const updateSaveIssue = useCallback((issue: SaveIssue | null) => {
+    saveIssueRef.current = issue;
+    setSaveIssue(issue);
+  }, []);
   const reloadInFlight = useRef<{
     attempt: ConflictReloadAttempt;
     promise: Promise<void>;
@@ -171,7 +222,7 @@ export const useDraftAutosave = (
   const isReloadingConflict =
     reload.isPending && reload.variables.failure === conflictReloadFailure;
 
-  const saveNow = useCallback(async (): Promise<SaveDraftOutcome> => {
+  const saveNow = async (trigger: SaveTrigger): Promise<SaveDraftOutcome> => {
     while (saveInFlight.current) {
       if (failedReloadRef.current?.revision === store.getState().revision) {
         return { type: 'conflict_reload_failed' };
@@ -184,41 +235,107 @@ export const useDraftAutosave = (
       ) {
         return outcome;
       }
+      if (outcome?.type === 'offline') return outcome;
     }
     const state = store.getState();
     const failure = failedReloadRef.current;
     if (failure?.revision === state.revision) {
       return { type: 'conflict_reload_failed' };
     }
-    if (failure) updateFailedReload(null);
     if (state.version === state.savedVersion) return { type: 'settled' };
     const signal = getReloadSignal();
-    const isActive = () => signal !== null && getReloadSignal() === signal;
+    if (!signal || discarded.current) return { type: 'settled' };
+    if (failure) updateFailedReload(null);
+    const snapshot: DraftSnapshot = {
+      version: state.version,
+      savedVersion: state.savedVersion,
+      revision: state.revision,
+    };
+    const previousIssue = saveIssueRef.current;
+    const previousFailure =
+      previousIssue?.type === 'failed' &&
+      matchesDraftSnapshot(state, previousIssue.snapshot)
+        ? previousIssue
+        : null;
+    if (trigger === 'debounce' && previousFailure)
+      return { type: 'save_failed', version: snapshot.version };
+    const isActive = () => getReloadSignal() === signal && !discarded.current;
+    const deferOffline = (): SaveDraftOutcome => {
+      if (
+        isActive() &&
+        !previousFailure &&
+        matchesDraftSnapshot(store.getState(), snapshot)
+      ) {
+        updateSaveIssue({ type: 'offline', snapshot });
+      }
+      return { type: 'offline' };
+    };
+    if (!canReachServer()) return deferOffline();
+    const retryingFailure = trigger === 'reconnect' && previousFailure !== null;
+    if (retryingFailure)
+      updateSaveIssue({ ...previousFailure, retryOnReconnect: false });
     const attempt = (async (): Promise<SaveDraftOutcome> => {
-      const savingVersion = state.version;
+      const savingVersion = snapshot.version;
       let response: Awaited<ReturnType<typeof saveDraft>>;
       try {
         response = await saveDraft({
-          imageId,
-          editSet: state.editSet,
-          revision: state.revision,
+          input: {
+            imageId,
+            editSet: state.editSet,
+            revision: snapshot.revision,
+          },
+          signal,
         });
-      } catch {
+      } catch (error) {
         const current = store.getState();
-        if (isActive() && current.version !== current.savedVersion) {
+        if (current.version !== current.savedVersion) {
+          if (isActive() && current.revision === snapshot.revision) {
+            uncertainSaveRevision.current = snapshot.revision;
+            updateSaveIssue({
+              type: 'failed',
+              snapshot,
+              retryOnReconnect:
+                !retryingFailure &&
+                (previousFailure?.retryOnReconnect ?? true) &&
+                isTransientSaveFailure(error, canReachServer()),
+            });
+          }
           notifyDraftRecovery(() =>
             toast.error(t('rendering:editor.saveFailed'))
           );
         }
         return { type: 'save_failed', version: savingVersion };
       }
+      if (response.type === 'abandoned') return { type: 'settled' };
+      if (response.type === 'offline') return deferOffline();
       cacheCommittedDraft(response.draft);
+      if (!isActive()) return { type: 'settled' };
       if (response.type === 'saved') {
+        uncertainSaveRevision.current = null;
+        updateSaveIssue(null);
         store.getState().markSaved(response.draft.revision, savingVersion);
         return { type: 'settled' };
       }
-      if (!isActive()) return { type: 'settled' };
       const { revision } = store.getState();
+      const recovering = uncertainSaveRevision.current === revision;
+      if (recovering || preserveConflict()) {
+        if (revision !== snapshot.revision) return { type: 'settled' };
+        updateSaveIssue(null);
+        if (hashKey([response.draft.editSet]) === hashKey([state.editSet])) {
+          uncertainSaveRevision.current = null;
+          store.getState().markSaved(response.draft.revision, savingVersion);
+          return { type: 'settled' };
+        }
+        updateFailedReload({
+          type: 'reload_failed',
+          stage: 'conflict',
+          revision,
+          attempt: 1,
+          repeated: false,
+        });
+        return { type: 'conflict_reload_failed' };
+      }
+      updateSaveIssue(null);
       const outcome = applyLoadedDraft(response.draft, 'autosave');
       if (outcome.type === 'reload_failed') {
         updateFailedReload({
@@ -243,16 +360,7 @@ export const useDraftAutosave = (
     } finally {
       if (saveInFlight.current === attempt) saveInFlight.current = null;
     }
-  }, [
-    applyLoadedDraft,
-    cacheCommittedDraft,
-    getReloadSignal,
-    imageId,
-    saveDraft,
-    store,
-    t,
-    updateFailedReload,
-  ]);
+  };
 
   const retryConflictReloadAction = (): Promise<void> => {
     const signal = getReloadSignal();
@@ -297,25 +405,69 @@ export const useDraftAutosave = (
     if (current.version !== expectedVersion) {
       return { type: 'draft_changed' };
     }
-    const outcome = await saveNow();
-    if (outcome.type === 'save_failed') return { type: 'save_failed' };
-    if (outcome.type === 'conflict_reload_failed') return outcome;
-    const { version, savedVersion, revision } = store.getState();
-    return version === expectedVersion && version === savedVersion
-      ? { type: 'ready', snapshot: { version, revision } }
-      : { type: 'draft_changed' };
+    return match(await saveNow('explicit'))
+      .returnType<FlushDraftOutcome>()
+      .with({ type: 'save_failed' }, () => ({ type: 'save_failed' }))
+      .with(
+        { type: 'conflict_reload_failed' },
+        { type: 'offline' },
+        (outcome) => outcome
+      )
+      .with({ type: 'settled' }, () => {
+        const { version, savedVersion, revision } = store.getState();
+        return version === expectedVersion && version === savedVersion
+          ? { type: 'ready', snapshot: { version, revision } }
+          : { type: 'draft_changed' };
+      })
+      .exhaustive();
   };
 
+  const reportUnexpectedSave = () =>
+    notifyDraftRecovery(() => toast.error(t('rendering:editor.saveFailed')));
+  const runDebouncedSave = useEffectEvent(() => {
+    void saveNow('debounce').catch(reportUnexpectedSave);
+  });
   useEffect(() => {
     if (version === savedVersion || conflictReloadFailure) return;
-    const timer = window.setTimeout(() => {
-      saveNow().catch(() => toast.error(t('rendering:editor.saveFailed')));
-    }, AUTOSAVE_DELAY_MS);
+    const timer = window.setTimeout(
+      () => runDebouncedSave(),
+      AUTOSAVE_DELAY_MS
+    );
     return () => window.clearTimeout(timer);
-  }, [version, savedVersion, revision, conflictReloadFailure, saveNow, t]);
+  }, [version, savedVersion, revision, conflictReloadFailure]);
+
+  const retryAfterReconnect = useEffectEvent(() => {
+    const issue = saveIssueRef.current;
+    if (
+      !issue ||
+      (issue.type === 'failed' && !issue.retryOnReconnect) ||
+      !matchesDraftSnapshot(store.getState(), issue.snapshot)
+    )
+      return;
+    void saveNow('reconnect').catch(reportUnexpectedSave);
+  });
+  useEffect(
+    () =>
+      onlineManager.subscribe((online) => {
+        if (online) retryAfterReconnect();
+      }),
+    []
+  );
 
   return {
     flushAction,
+    retrySaveAction: async () => {
+      await saveNow('explicit').catch(reportUnexpectedSave);
+    },
+    hasFailedSave:
+      saveIssue?.type === 'failed' &&
+      matchesDraftSnapshot(
+        { version, savedVersion, revision },
+        saveIssue.snapshot
+      ),
+    discardUnsent: () => {
+      discarded.current = true;
+    },
     conflictReloadFailure,
     conflictReviewLoadVersion,
     isReloadingConflict,

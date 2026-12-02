@@ -33,6 +33,7 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
+import { DraftNavigationGuard } from './draft-navigation-guard';
 import { notifyDraftRecovery } from './draft-recovery-notifications';
 import { DraftReloadNotice } from './draft-reload-notice';
 import {
@@ -81,6 +82,8 @@ const DEFAULT_PLACEMENT_WIDTH = 0.2;
 
 export type RenderingEditorProps = {
   imageId: ImageId;
+  allowOfflineLoopback?: boolean;
+  guardNavigation?: boolean;
   items: readonly EditorItem[];
   regions: readonly EditorRegion[];
   /** Create a region by clicking an object (segmentation). */
@@ -304,6 +307,14 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const navigationPending = useRef(false);
+  const handleNavigationPendingChange = useCallback((pending: boolean) => {
+    navigationPending.current = pending;
+  }, []);
+  const canReachServer = useCallback(
+    () => canReachRenderingServer(props.allowOfflineLoopback),
+    [props.allowOfflineLoopback]
+  );
   const editorRoot = useRef<HTMLDivElement>(null);
   const attachEditorRoot = useCallback((root: HTMLDivElement | null) => {
     // Suspense can clear the ref while hiding a root that is still connected.
@@ -410,38 +421,48 @@ const EditorBody = (
 
     const input = { scopeKey, imageId: props.imageId };
     const canonicalKey = renderingQueries.draft(input).queryKey;
-    if (isActive()) {
-      if (!isCurrent()) return { type: 'superseded' };
-    } else if (
-      !refreshAfterRejection ||
-      !queryClient.getQueryData(canonicalKey)
-    ) {
+    const readAndCacheDraft = async () => {
+      if (!canReachServer()) return failed('fetch');
+      let reading: Promise<Draft>;
+      try {
+        reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
+      } catch (error) {
+        const outcome = failed('unexpected');
+        reportFailure(error, outcome);
+        return outcome;
+      }
+      let latest: Draft;
+      try {
+        latest = await reading;
+      } catch {
+        return failed('fetch');
+      }
+      try {
+        const cached = queryClient.getQueryData(canonicalKey);
+        if (cached && cached.revision > latest.revision) latest = cached;
+        const draft = { ...latest };
+        cacheCommittedDraft(draft);
+        return { type: 'loaded', draft } as const;
+      } catch (error) {
+        const outcome = failed('apply');
+        reportFailure(error, outcome);
+        return outcome;
+      }
+    };
+    if (!isCurrent()) {
+      if (refreshAfterRejection && queryClient.getQueryData(canonicalKey)) {
+        void readAndCacheDraft().catch((error: unknown) =>
+          reportFailure(error, { type: 'superseded' })
+        );
+      }
       return { type: 'superseded' };
     }
-    if (!canReachRenderingServer()) return failed('fetch');
-    let reading: Promise<Draft>;
-    try {
-      reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
-    } catch (error) {
-      const outcome = failed('unexpected');
-      reportFailure(error, outcome);
-      return outcome;
-    }
-    let latest: Draft;
-    try {
-      latest = await reading;
-    } catch {
-      return failed('fetch');
-    }
-    let prepared: Pick<Draft, 'editSet' | 'revision'>;
+    const result = await readAndCacheDraft();
+    if (result.type !== 'loaded') return result;
+    if (!isCurrent()) return { type: 'superseded' };
+    const { editSet, revision } = result.draft;
     let changed: boolean;
     try {
-      const cached = queryClient.getQueryData(canonicalKey);
-      if (cached && cached.revision > latest.revision) latest = cached;
-      const { editSet, revision } = latest;
-      cacheCommittedDraft(latest);
-      if (!isCurrent()) return { type: 'superseded' };
-      prepared = { editSet, revision };
       changed = hashKey([store.getState().editSet]) !== hashKey([editSet]);
     } catch (error) {
       const outcome = failed('apply');
@@ -449,7 +470,7 @@ const EditorBody = (
       return outcome;
     }
     if (!isCurrent()) return { type: 'superseded' };
-    const outcome = applyLoadedDraft(prepared, origin);
+    const outcome = applyLoadedDraft({ editSet, revision }, origin);
     if (outcome.type === 'reload_failed') return failed('apply');
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
@@ -459,7 +480,8 @@ const EditorBody = (
     applyLoadedDraft,
     cacheCommittedDraft,
     getReloadSignal,
-    (snapshot, signal) => reloadLatestDraftAction(snapshot, 'autosave', signal)
+    (snapshot, signal) => reloadLatestDraftAction(snapshot, 'autosave', signal),
+    { canReachServer, preserveConflict: () => navigationPending.current }
   );
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),
@@ -520,6 +542,16 @@ const EditorBody = (
       ref={attachEditorRoot}
       className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]"
     >
+      {props.guardNavigation && (
+        <DraftNavigationGuard
+          store={store}
+          canReachServer={canReachServer}
+          flushAction={autosave.flushAction}
+          discardUnsent={autosave.discardUnsent}
+          onNavigationPendingChange={handleNavigationPendingChange}
+          isSaving={autosave.isSaving}
+        />
+      )}
       <div className="flex min-w-0 flex-col gap-2">
         {props.header}
         <div
@@ -582,6 +614,16 @@ const EditorBody = (
           >
             {status}
           </span>
+          {autosave.hasFailedSave && !autosave.conflictReloadFailure && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={autosave.isSaving}
+              onClick={() => void autosave.retrySaveAction()}
+            >
+              {t('rendering:editor.retrySave')}
+            </Button>
+          )}
         </div>
         {!renderOpen && autosave.conflictReloadFailure && (
           <div className="flex flex-col items-start gap-2 text-sm">
@@ -876,6 +918,7 @@ const EditorBody = (
           draftRevision={draftRevision}
           draftLoadVersion={draftLoadVersion}
           items={items}
+          canReachServer={canReachServer}
           flushAction={autosave.flushAction}
           isCurrentDraftSnapshot={isCurrentDraftSnapshot}
           getReloadSignal={getReloadSignal}

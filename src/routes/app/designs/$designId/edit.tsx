@@ -3,6 +3,7 @@ import { zodValidator } from '@tanstack/zod-adapter';
 import { z } from 'zod';
 
 import { DesignEditor } from '@/app/workspace/presentation';
+import { allowRenderingOfflineLoopback } from '@/composition/rendering-client';
 import { designQueries } from '@/modules/design/client';
 import { moodboardQueries } from '@/modules/moodboard/client';
 import { renderingQueries } from '@/modules/rendering/client';
@@ -71,6 +72,7 @@ function RouteComponent() {
       key={imageId}
       designId={parseRouteDesignId(designId)}
       sourceImageId={imageId}
+      allowOfflineLoopback={allowRenderingOfflineLoopback()}
     />
   );
 }

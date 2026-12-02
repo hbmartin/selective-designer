@@ -38,14 +38,20 @@ it.each([
     vi.stubEnv('VITE_RENDERING_ALLOW_OFFLINE_LOOPBACK', optIn);
     vi.stubGlobal('window', { location: { origin } });
     const { onlineManager } = await import('@tanstack/react-query');
+    const { allowRenderingOfflineLoopback } =
+      await import('@/composition/rendering-client');
     const { canReachRenderingServer } =
       await import('@/modules/rendering/presentation/editor/rendering-connectivity');
     const online = vi.spyOn(onlineManager, 'isOnline').mockReturnValue(false);
 
     try {
-      expect(canReachRenderingServer()).toBe(allowed);
+      expect(canReachRenderingServer(allowRenderingOfflineLoopback())).toBe(
+        allowed
+      );
       online.mockReturnValue(true);
-      expect(canReachRenderingServer()).toBe(true);
+      expect(canReachRenderingServer(allowRenderingOfflineLoopback())).toBe(
+        true
+      );
     } finally {
       online.mockRestore();
     }

@@ -4,6 +4,13 @@ import {
   QueryClient,
   QueryClientProvider,
 } from '@tanstack/react-query';
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router';
 import { okValue } from '@tests/support/result';
 import { page, setupUser } from '@tests/utils';
 import {
@@ -20,7 +27,6 @@ import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render, renderHook } from 'vitest-browser-react';
 
 import { Sonner } from '@/platform/components/ui/sonner';
-import { envClient } from '@/platform/env/client';
 import i18n from '@/platform/lib/i18n';
 import { createAppQueryClient } from '@/platform/lib/tanstack-query/query-client';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
@@ -187,6 +193,8 @@ const mountEditor = async ({
   showNotifications = false,
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
   wrapEditor = (editor: ReactNode) => editor,
+  allowOfflineLoopback = false,
+  guardNavigation = false,
 } = {}) => {
   const onSubmitted = vi.fn();
   const editor = (itemIds: string[]) => (
@@ -194,6 +202,8 @@ const mountEditor = async ({
       {wrapEditor(
         <RenderingEditor
           imageId={imageId}
+          allowOfflineLoopback={allowOfflineLoopback}
+          guardNavigation={guardNavigation}
           items={itemIds.map((id) => ({
             id,
             name: id,
@@ -212,9 +222,34 @@ const mountEditor = async ({
       {showNotifications && <Sonner />}
     </QueryClientProvider>
   );
-  const view = await render(editor(['chair-a', 'chair-b']));
+  const initialEditor = editor(['chair-a', 'chair-b']);
+  const root = createRootRoute();
+  const router = guardNavigation
+    ? createRouter({
+        routeTree: root.addChildren([
+          createRoute({
+            getParentRoute: () => root,
+            path: '/edit',
+            component: () => initialEditor,
+            validateSearch: (search: Record<string, unknown>) => ({
+              sourceImageId: search.sourceImageId,
+            }),
+          }),
+          createRoute({
+            getParentRoute: () => root,
+            path: '/outside',
+            component: () => <h1>Outside the editor</h1>,
+          }),
+        ]),
+        history: createMemoryHistory({ initialEntries: ['/outside', '/edit'] }),
+      })
+    : undefined;
+  const view = await render(
+    router ? <RouterProvider router={router} /> : initialEditor
+  );
   return {
     client,
+    history: router?.history,
     onSubmitted,
     unmount: view.unmount,
     changeItems: (itemIds: string[]) => view.rerender(editor(itemIds)),
@@ -1420,7 +1455,7 @@ it.each(['onMutate', 'onSuccess'] as const)(
   }
 );
 
-it('reports an offline dialog retry while a dirty draft save is paused', async () => {
+it('reports an offline dialog retry while a dirty draft is waiting to save', async () => {
   const wasOnline = onlineManager.isOnline();
   onTestFinished(() => onlineManager.setOnline(wasOnline));
   const client = new QueryClient({
@@ -1442,12 +1477,6 @@ it('reports an offline dialog retry while a dirty draft save is paused', async (
   const notes = page.getByRole('textbox', { name: 'Notes for every model' });
   await notes.fill('Unsent note');
   const notesField = notes.element() as HTMLTextAreaElement;
-  const saveKey = renderingQueries.saveDraft().mutationKey;
-  await vi.waitFor(() =>
-    expect(
-      client.getMutationCache().find({ mutationKey: saveKey })?.state
-    ).toMatchObject({ isPaused: true, status: 'pending' })
-  );
   await openRender.click();
   await retry.click();
   await expect
@@ -1464,13 +1493,15 @@ it('reports an offline dialog retry while a dirty draft save is paused', async (
   onTestFinished(() => reconnect.mockRestore());
   onlineManager.setOnline(true);
   await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
-  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-    data: {
-      imageId,
-      revision: 1,
-      editSet: { ...initial.editSet, prompt: 'Unsent note' },
-    },
-  });
+  await vi.waitFor(() =>
+    expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+      data: {
+        imageId,
+        revision: 1,
+        editSet: { ...initial.editSet, prompt: 'Unsent note' },
+      },
+    })
+  );
   expect(rpc.draft).toHaveBeenCalledTimes(2);
 });
 
@@ -1525,7 +1556,7 @@ it('ends a manual reload when the connection drops during its save and waits for
       client.getMutationCache().find({
         mutationKey: renderingQueries.saveDraft().mutationKey,
       })?.state
-    ).toMatchObject({ isPaused: true })
+    ).toMatchObject({ status: 'success', data: { type: 'offline' } })
   );
   expect(rpc.save).not.toHaveBeenCalled();
 
@@ -1533,7 +1564,7 @@ it('ends a manual reload when the connection drops during its save and waits for
   onTestFinished(() => reconnect.mockRestore());
   onlineManager.setOnline(true);
   await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
-  expect(rpc.save).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
   expect(rpc.draft).toHaveBeenCalledTimes(2);
   expect(errorToast).toHaveBeenCalledExactlyOnceWith(
     i18n.t('rendering:editor.saveFailed')
@@ -1569,13 +1600,7 @@ it.each(['clean', 'dirty'] as const)(
       await notes.fill('Unsent note');
       await page.getByRole('button', { name: 'Undo' }).click();
       await expect.element(notes).toHaveValue('');
-      await vi.waitFor(() =>
-        expect(
-          client.getMutationCache().find({
-            mutationKey: renderingQueries.saveDraft().mutationKey,
-          })?.state
-        ).toMatchObject({ isPaused: true, status: 'pending' })
-      );
+      expect(rpc.save).not.toHaveBeenCalled();
     }
     await openRender.click();
     await expect
@@ -1647,7 +1672,9 @@ it('reports a failed save once when confirmation already ended for a disconnect'
   onTestFinished(() => errorToast.mockRestore());
   const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
   onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
-  rpc.save.mockReturnValueOnce(saving.promise);
+  rpc.save
+    .mockReturnValueOnce(saving.promise)
+    .mockRejectedValueOnce(new TypeError('Still unavailable on reconnect'));
   const { client, onSubmitted } = await mountEditor();
   const notes = page.getByRole('textbox', { name: 'Notes for every model' });
   await notes.fill('Keep this unsaved edit');
@@ -1670,32 +1697,183 @@ it('reports a failed save once when confirmation already ended for a disconnect'
 
   onlineManager.setOnline(true);
   await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(errorToast).toHaveBeenCalledTimes(2));
   await expect.element(confirm).toBeEnabled();
-  expect(rpc.save).toHaveBeenCalledOnce();
+  onlineManager.setOnline(false);
+  onlineManager.setOnline(true);
+  await vi.waitFor(() => expect(reconnect).toHaveBeenCalledTimes(2));
+  expect(rpc.save).toHaveBeenCalledTimes(2);
   expect(rpc.single).not.toHaveBeenCalled();
   expect(onSubmitted).not.toHaveBeenCalled();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect.element(notes).toHaveValue('Keep this unsaved edit');
+  await page.getByRole('button', { name: 'Retry save' }).click();
+  await expect
+    .element(page.getByTestId('draft-status'))
+    .toHaveTextContent('Saved');
+  expect(rpc.save).toHaveBeenCalledTimes(3);
 });
 
+it('reports a dispatched save that rejects after the editor unmounts', async () => {
+  const errorToast = vi.spyOn(toast, 'error');
+  onTestFinished(() => errorToast.mockRestore());
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
+  rpc.save.mockReturnValueOnce(saving.promise);
+  const { unmount } = await mountEditor();
+  await page
+    .getByRole('textbox', { name: 'Notes for every model' })
+    .fill('Unsent note');
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  await unmount();
+  saving.reject(new Error('Save failed after navigation'));
+  await vi.waitFor(() =>
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('rendering:editor.saveFailed')
+    )
+  );
+  expect(rpc.save).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { committedPrompt: 'Local edit', status: 'Saved', conflict: false },
+  {
+    committedPrompt: 'Other tab edit',
+    status: 'Unsaved changes',
+    conflict: true,
+  },
+])(
+  'reconciles a reconnect conflict with server content "$committedPrompt"',
+  async ({ committedPrompt, status, conflict }) => {
+    const wasOnline = onlineManager.isOnline();
+    onTestFinished(() => onlineManager.setOnline(wasOnline));
+    rpc.save
+      .mockRejectedValueOnce(
+        Object.assign(new Error('Temporary gateway failure'), { status: 503 })
+      )
+      .mockResolvedValueOnce({
+        type: 'conflict',
+        draft: draft(2, { ...initial.editSet, prompt: committedPrompt }),
+      });
+    await mountEditor();
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    await notes.fill('Local edit');
+    await expect
+      .element(page.getByRole('button', { name: 'Retry save' }))
+      .toBeEnabled();
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
+    await expect
+      .element(page.getByRole('button', { name: 'Retry save' }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByTestId('draft-status'))
+      .toHaveTextContent(status);
+    await expect.element(notes).toHaveValue('Local edit');
+    expect(
+      page.getByRole('button', { name: 'Reload draft' }).query() !== null
+    ).toBe(conflict);
+  }
+);
+
+it('keeps dirty edits on navigation and a source switch until the user chooses to leave', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const leave = page.getByRole('dialog', { name: 'You have unsaved changes' });
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await expect.element(notes).toHaveValue('');
+  onlineManager.setOnline(false);
+  await notes.fill('Do not save this');
+  history.push('/outside');
+  await expect
+    .element(leave.getByRole('button', { name: 'Keep editing' }))
+    .toHaveFocus();
+  await leave.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(notes).toHaveValue('Do not save this');
+  expect(history.location.pathname).toBe('/edit');
+
+  history.push('/edit?sourceImageId=another');
+  await expect.element(leave).toBeVisible();
+  expect(history.location.search).toBe('');
+  await leave.getByRole('button', { name: 'Save and leave' }).click();
+  await expect
+    .element(leave.getByRole('alert'))
+    .toHaveTextContent('Reconnect to save your changes.');
+  await leave.getByRole('button', { name: 'Leave without saving' }).click();
+  await vi.waitFor(() =>
+    expect(history.location.search).toBe('?sourceImageId=another')
+  );
+  onlineManager.setOnline(true);
+  expect(rpc.save).not.toHaveBeenCalled();
+});
+
+it.each(['saved', 'conflict', 'failed'] as const)(
+  'handles %s when saving and leaving',
+  async (outcome) => {
+    const { history } = await mountEditor({ guardNavigation: true });
+    if (!history) throw new Error('Expected a routed editor');
+    const saving = Promise.withResolvers<{
+      type: 'saved' | 'conflict';
+      draft: Draft;
+    }>();
+    const committed = draft(2, { ...initial.editSet, prompt: 'Keep my edit' });
+    onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
+    rpc.save.mockReturnValueOnce(saving.promise);
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    await notes.fill('Keep my edit');
+    history.push('/outside');
+    const leave = page.getByRole('dialog', {
+      name: 'You have unsaved changes',
+    });
+    await leave.getByRole('button', { name: 'Save and leave' }).click();
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+    expect(history.location.pathname).toBe('/edit');
+
+    if (outcome === 'saved') {
+      saving.resolve({ type: 'saved', draft: committed });
+      await expect
+        .element(page.getByRole('heading', { name: 'Outside the editor' }))
+        .toBeVisible();
+      history.back();
+      await expect.element(notes).toHaveValue('Keep my edit');
+      return;
+    }
+    if (outcome === 'conflict')
+      saving.resolve({
+        type: 'conflict',
+        draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
+      });
+    else saving.reject(new Error('Save unavailable'));
+    await expect.element(leave.getByRole('alert')).toBeVisible();
+    await leave.getByRole('button', { name: 'Keep editing' }).click();
+    await expect.element(notes).toHaveValue('Keep my edit');
+    expect(history.location.pathname).toBe('/edit');
+  }
+);
+
 it('uses reachable loopback for rendering and reloading with the development opt-in', async () => {
-  const loopbackOptIn = vi
-    .spyOn(envClient, 'VITE_RENDERING_ALLOW_OFFLINE_LOOPBACK', 'get')
-    .mockReturnValue(true);
-  onTestFinished(() => loopbackOptIn.mockRestore());
   const wasOnline = onlineManager.isOnline();
   onTestFinished(() => onlineManager.setOnline(wasOnline));
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, networkMode: 'always' },
-      mutations: { networkMode: 'always' },
+      mutations: { networkMode: 'online' },
     },
   });
-  const { onSubmitted } = await mountEditor({ client });
+  const { onSubmitted } = await mountEditor({
+    client,
+    allowOfflineLoopback: true,
+  });
   await expect.element(openRender).toBeEnabled();
   rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
   rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
   onlineManager.setOnline(false);
+  await page
+    .getByRole('textbox', { name: 'Notes for every model' })
+    .fill('Offline loopback edit');
   await openRender.click();
   await expect.element(confirm).toBeEnabled();
   await expect
@@ -1705,7 +1883,14 @@ it('uses reachable loopback for rendering and reloading with the development opt
   await confirm.click();
   const retry = dialog.getByRole('button', { name: 'Reload draft' });
   await expect.element(retry).toBeEnabled();
-  rpc.draft.mockResolvedValueOnce(draft(2, initial.editSet));
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: 'Offline loopback edit' },
+    },
+  });
+  rpc.draft.mockResolvedValueOnce(draft(3, initial.editSet));
   await retry.click();
   await expect.element(retry).not.toBeInTheDocument();
   await confirm.click();
@@ -1713,7 +1898,7 @@ it('uses reachable loopback for rendering and reloading with the development opt
     expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(['render'])
   );
   expect(rpc.single).toHaveBeenLastCalledWith({
-    data: { imageId, revision: 2 },
+    data: { imageId, revision: 3 },
   });
 });
 
@@ -1969,11 +2154,12 @@ it.each([
   }
 );
 
-it('reports a stale render rejection without fetching when the mounted draft changed', async () => {
+it('reports a stale render rejection without waiting for a cache refresh when the mounted draft changed', async () => {
   const info = watchInfoToasts();
-  const { onSubmitted } = await mountEditor();
+  const { client, onSubmitted, unmount } = await mountEditor();
   const submitting = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
   const reading = Promise.withResolvers<Draft>();
+  const latest = draft(2, { ...initial.editSet, prompt: 'New server edit' });
   onTestFinished(() => {
     submitting.resolve({ type: 'draft_out_of_date' });
     reading.resolve(initial);
@@ -1993,10 +2179,20 @@ it('reports a stale render rejection without fetching when the mounted draft cha
 
   await expect.element(confirm).toBeEnabled();
   expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
-  expect(rpc.draft).toHaveBeenCalledOnce();
+  expect(rpc.draft).toHaveBeenCalledTimes(2);
   expect(onSubmitted).not.toHaveBeenCalled();
   await dialog.getByRole('button', { name: 'Close' }).click();
   await expect.element(notes).toHaveValue('A newer local edit');
+  reading.resolve(latest);
+  const { queryKey } = renderingQueries.draft({
+    scopeKey: okValue(toScopeKey('owner')),
+    imageId,
+  });
+  await vi.waitFor(() => expect(client.getQueryData(queryKey)).toEqual(latest));
+  await expect.element(notes).toHaveValue('A newer local edit');
+  await unmount();
+  await mountEditor({ client });
+  await expect.element(notes).toHaveValue('New server edit');
 });
 
 it('logs a failure constructing a draft refresh after navigation', async () => {
