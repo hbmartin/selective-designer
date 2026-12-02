@@ -85,7 +85,7 @@ const DEFAULT_PLACEMENT_WIDTH = 0.2;
 export type RenderingEditorProps = {
   imageId: ImageId;
   allowOfflineLoopback?: boolean;
-  guardNavigation?: boolean;
+  guardNavigation?: { baseImageId: ImageId };
   items: readonly EditorItem[];
   regions: readonly EditorRegion[];
   /** Create a region by clicking an object (segmentation). */
@@ -548,6 +548,8 @@ const EditorBody = (
       {props.guardNavigation && (
         <DraftNavigationGuard
           store={store}
+          imageId={props.imageId}
+          baseImageId={props.guardNavigation.baseImageId}
           canReachServer={canReachServer}
           flushAction={autosave.flushAction}
           discardUnsent={autosave.discardUnsent}

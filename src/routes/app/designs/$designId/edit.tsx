@@ -59,19 +59,20 @@ export const Route = createFileRoute('/app/designs/$designId/edit')({
       ]);
       // A render source from another design does not belong on this page.
       if (source.designId !== designId) throw notFound();
-      return { imageId };
+      return { imageId, baseImageId: design.baseImage.id };
     }
   ),
 });
 
 function RouteComponent() {
   const { designId } = Route.useParams();
-  const { imageId } = Route.useLoaderData();
+  const { imageId, baseImageId } = Route.useLoaderData();
   return (
     <DesignEditor
       key={imageId}
       designId={parseRouteDesignId(designId)}
       sourceImageId={imageId}
+      baseImageId={baseImageId}
       allowOfflineLoopback={allowRenderingOfflineLoopback()}
     />
   );

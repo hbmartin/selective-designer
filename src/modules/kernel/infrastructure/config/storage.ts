@@ -27,31 +27,33 @@ const isPlaceholderStorageSecret = (value: string) =>
 const stripIpv6Brackets = (value: string) =>
   value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
 
-const storageHostUrl = (value: string) => {
+export const normalizeStorageHost = (value: string) => {
   if (value.includes('://')) return value;
 
   const [host = '', ...pathParts] = value.split('/');
   const path = pathParts.length ? `/${pathParts.join('/')}` : '';
-  if (host === '::1') return `http://[::1]${path}`;
   if (host.startsWith('::1:') && /^\d+$/.test(host.slice('::1:'.length))) {
-    return `http://[::1]:${host.slice('::1:'.length)}${path}`;
+    return `[::1]:${host.slice('::1:'.length)}${path}`;
   }
   if ((host.match(/:/g) ?? []).length > 1 && !host.startsWith('[')) {
-    return `http://[${host}]${path}`;
+    return `[${host}]${path}`;
   }
 
-  return `http://${value}`;
+  return value;
 };
 
 const hostnameFromStorageHost = (value: string) => {
   try {
-    return new URL(storageHostUrl(value)).hostname;
+    const url = value.includes('://')
+      ? value
+      : `http://${normalizeStorageHost(value)}`;
+    return new URL(url).hostname;
   } catch {
     return undefined;
   }
 };
 
-const isLocalStorageHost = (value: string) => {
+export const isLocalStorageHost = (value: string) => {
   const hostname = hostnameFromStorageHost(value);
   return hostname
     ? LOCAL_STORAGE_HOSTS.has(stripIpv6Brackets(hostname))

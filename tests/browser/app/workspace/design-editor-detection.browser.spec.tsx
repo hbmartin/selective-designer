@@ -124,6 +124,7 @@ const mountEditor = (client: QueryClient) =>
       <DesignEditor
         designId={okValue(toDesignId('design'))}
         sourceImageId={input.imageId}
+        baseImageId={input.imageId}
       />
     </QueryClientProvider>
   );

@@ -32,7 +32,10 @@ import {
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
 import { ObjectCopySourceError } from '@/modules/kernel/domain/errors/object-copy-source-error';
 import { isExcessiveRetryDelay } from '@/modules/kernel/domain/errors/retry-policy';
-import { getStorageConfig } from '@/modules/kernel/infrastructure/config/storage';
+import {
+  getStorageConfig,
+  normalizeStorageHost,
+} from '@/modules/kernel/infrastructure/config/storage';
 
 import {
   discardResponseBody,
@@ -74,7 +77,7 @@ const safeAttachmentFileName = (fileName: string) => {
 const createUploadClient = () => {
   const config = getStorageConfig();
   return custom({
-    host: config.host,
+    host: normalizeStorageHost(config.host),
     accessKeyId: config.accessKeyId,
     secretAccessKey: config.secretAccessKey,
     region: config.region,

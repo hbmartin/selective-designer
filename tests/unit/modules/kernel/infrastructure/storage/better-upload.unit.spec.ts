@@ -6,9 +6,13 @@ import { ObjectCopySourceError } from '@/modules/kernel/application/ports/object
 import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
 
 const config = vi.hoisted(() => vi.fn());
-vi.mock('@/modules/kernel/infrastructure/config/storage', () => ({
-  getStorageConfig: config,
-}));
+vi.mock(
+  import('@/modules/kernel/infrastructure/config/storage'),
+  async (original) => ({
+    ...(await original()),
+    getStorageConfig: config,
+  })
+);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -63,16 +67,40 @@ it.each([
   }
 );
 
-const storageConfig = () =>
+const storageConfig = ({ host = 'storage.example.test', secure = true } = {}) =>
   config.mockReturnValue({
-    host: 'storage.example.test',
+    host,
     accessKeyId: 'test',
     secretAccessKey: 'test',
     region: 'us-east-1',
     forcePathStyle: true,
-    secure: true,
+    secure,
     bucketName: 'test-bucket',
   });
+
+it.each(['::1:9000', '[::1]:9000'])(
+  'uploads to IPv6 loopback host %s',
+  async (host) => {
+    storageConfig({ host, secure: false });
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal('fetch', fetch);
+
+    const result = await new BetterUploadObjectStorage().putObject({
+      objectKey: 'e2e-fixtures/draft-navigation.png',
+      body: Uint8Array.of(1, 2),
+      contentType: 'image/png',
+    });
+
+    expect(result.isOk()).toBe(true);
+    const request = fetch.mock.calls[0]![0] as Request;
+    const url = new URL(request.url);
+    expect(request.method).toBe('PUT');
+    expect(url.origin).toBe('http://[::1]:9000');
+    expect(url.pathname).toBe('/test-bucket/e2e-fixtures/draft-navigation.png');
+  }
+);
 
 it.each([
   { status: 201, type: 'object_created' },
