@@ -29,7 +29,7 @@ export const DraftReloadNotice = ({
 }) => {
   const { t } = useTranslation(['rendering']);
   const warningId = useId();
-  const { stage, attempt, repeated } = failure;
+  const { stage, attempt, repeated, retrySuperseded } = failure;
 
   return (
     <>
@@ -39,9 +39,11 @@ export const DraftReloadNotice = ({
         role="alert"
       >
         <p>
-          {t(
-            `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
-          )}
+          {retrySuperseded
+            ? t('rendering:editor.reloadSuperseded')
+            : t(
+                `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
+              )}
         </p>
         {replacesUnsavedChanges && (
           <p id={warningId}>
