@@ -16,6 +16,7 @@ import {
   useMemo,
   useReducer,
   useState,
+  useTransition,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
@@ -30,24 +31,27 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
+import { DraftReloadNotice } from './draft-reload-notice';
 import {
   addEdit,
   createDraftStore,
+  type DraftSnapshot,
   type DraftStore,
-  type DraftStoreState,
+  matchesDraftSnapshot,
   newEditId,
   removeEdit,
   setPrompt,
   updateEdit,
 } from './draft-store';
 import {
+  type DraftReloadOutcome,
   type EditorItem,
   type EditorRegion,
   type EditorTool,
   type FractionalPoint,
   ITEM_DRAG_TYPE,
 } from './editor-types';
-import { type DraftReloadOutcome, RenderDialog } from './render-dialog';
+import { RenderDialog } from './render-dialog';
 import {
   type ApplyLoadedDraft,
   type DraftSubmissionSnapshot,
@@ -266,14 +270,6 @@ const ToolButton = (props: {
   </Button>
 );
 
-const matchesDraftSnapshot = (
-  current: DraftStoreState,
-  snapshot: DraftSubmissionSnapshot
-) =>
-  current.version === snapshot.version &&
-  current.savedVersion === snapshot.version &&
-  current.revision === snapshot.revision;
-
 const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
@@ -294,9 +290,10 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [conflictReloadPending, startConflictReload] = useTransition();
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
-    (draft, source) => {
+    (draft, origin) => {
       const before = store.getState();
       try {
         before.load(draft);
@@ -306,12 +303,8 @@ const EditorBody = (
         if (after !== before) rereadDraftStore();
 
         let outcome: ReturnType<ApplyLoadedDraft> = { type: 'superseded' };
-        if (
-          after.version === before.version &&
-          after.savedVersion === before.savedVersion &&
-          after.revision === before.revision
-        ) {
-          outcome = { type: 'reload_failed', error };
+        if (matchesDraftSnapshot(after, before)) {
+          outcome = { type: 'reload_failed' };
         } else if (
           after.loadVersion === before.loadVersion + 1 &&
           after.version === before.version + 1 &&
@@ -323,7 +316,7 @@ const EditorBody = (
         }
         frontendLogger.error('rendering.draft.reload.error', {
           error,
-          details: { outcome: outcome.type, source },
+          details: { outcome: outcome.type, source: origin },
         });
         return outcome;
       }
@@ -331,12 +324,15 @@ const EditorBody = (
     },
     [store]
   );
-  const autosave = useDraftAutosave(store, props.imageId, applyLoadedDraft);
 
   const isCurrentDraftSnapshot = (snapshot: DraftSubmissionSnapshot) =>
-    matchesDraftSnapshot(store.getState(), snapshot);
-  const reloadDraftAction = async (
-    snapshot: DraftSubmissionSnapshot
+    matchesDraftSnapshot(store.getState(), {
+      ...snapshot,
+      savedVersion: snapshot.version,
+    });
+  const reloadLatestDraftAction = async (
+    snapshot: DraftSnapshot,
+    origin: 'editor' | 'autosave'
   ): Promise<DraftReloadOutcome> => {
     let latest: Draft;
     try {
@@ -345,7 +341,7 @@ const EditorBody = (
         staleTime: 0,
       });
     } catch {
-      return isCurrentDraftSnapshot(snapshot)
+      return matchesDraftSnapshot(store.getState(), snapshot)
         ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
         : { type: 'superseded' };
     }
@@ -359,18 +355,21 @@ const EditorBody = (
       prepared = { editSet, revision };
       changed = hashKey([current.editSet]) !== hashKey([editSet]);
     } catch (error) {
-      const after = store.getState();
-      if (after !== current) rereadDraftStore();
-      const outcome: DraftReloadOutcome = matchesDraftSnapshot(after, snapshot)
+      const outcome: DraftReloadOutcome = matchesDraftSnapshot(
+        store.getState(),
+        snapshot
+      )
         ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
         : { type: 'superseded' };
       frontendLogger.error('rendering.draft.reload.error', {
         error,
-        details: { outcome: outcome.type, source: 'editor' },
+        details: { outcome: outcome.type, source: origin },
       });
       return outcome;
     }
-    const outcome = applyLoadedDraft(prepared, 'editor');
+    if (!matchesDraftSnapshot(store.getState(), snapshot))
+      return { type: 'superseded' };
+    const outcome = applyLoadedDraft(prepared, origin);
     if (outcome.type === 'reload_failed') {
       return {
         type: 'reload_failed',
@@ -380,6 +379,14 @@ const EditorBody = (
     }
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
+  const autosave = useDraftAutosave(
+    store,
+    props.imageId,
+    applyLoadedDraft,
+    (snapshot) => reloadLatestDraftAction(snapshot, 'autosave')
+  );
+  const retryConflictReload = () =>
+    startConflictReload(autosave.retryConflictReloadAction);
 
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),
@@ -499,6 +506,16 @@ const EditorBody = (
             {status}
           </span>
         </div>
+        {!renderOpen && autosave.conflictReloadFailure && (
+          <div className="flex flex-col items-start gap-2 text-sm">
+            <DraftReloadNotice
+              failure={autosave.conflictReloadFailure}
+              loading={conflictReloadPending}
+              onReload={retryConflictReload}
+              replacesUnsavedChanges
+            />
+          </div>
+        )}
         <p className="text-xs text-muted-foreground">{hint}</p>
         {tool === 'brush' && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -783,7 +800,21 @@ const EditorBody = (
           items={items}
           flushAction={autosave.flushAction}
           isCurrentDraftSnapshot={isCurrentDraftSnapshot}
-          reloadDraftAction={reloadDraftAction}
+          reloadDraftAction={(snapshot) =>
+            reloadLatestDraftAction(
+              { ...snapshot, savedVersion: snapshot.version },
+              'editor'
+            )
+          }
+          autosaveRecovery={
+            autosave.conflictReloadFailure
+              ? {
+                  failure: autosave.conflictReloadFailure,
+                  pending: conflictReloadPending,
+                  onReload: retryConflictReload,
+                }
+              : null
+          }
           onSubmitted={props.onSubmitted}
         />
       </aside>

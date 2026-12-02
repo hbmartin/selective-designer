@@ -5,7 +5,15 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { AlertTriangleIcon, CheckIcon, MinusCircleIcon } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, useTransition } from 'react';
+import {
+  type RefCallback,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useTransition,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -27,7 +35,12 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
-import type { EditorItem } from './editor-types';
+import { DraftReloadNotice } from './draft-reload-notice';
+import type {
+  DraftReloadFeedback,
+  DraftReloadOutcome,
+  EditorItem,
+} from './editor-types';
 import type {
   DraftSubmissionSnapshot,
   FlushDraftOutcome,
@@ -48,24 +61,7 @@ type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
-type DraftReloadFailure = {
-  type: 'reload_failed';
-  stage: 'fetch' | 'apply' | 'unexpected';
-  revision: number;
-};
 type ReloadTrigger = 'submission' | 'retry';
-const reloadFailureMessages = {
-  fetch: { initial: 'reloadFailed', repeated: 'retryReloadFailed' },
-  apply: { initial: 'applyReloadFailed', repeated: 'retryApplyReloadFailed' },
-  unexpected: {
-    initial: 'unexpectedReloadFailed',
-    repeated: 'retryUnexpectedReloadFailed',
-  },
-} as const;
-export type DraftReloadOutcome =
-  | { type: 'applied'; loadVersion: number; changed: boolean }
-  | { type: 'superseded' }
-  | DraftReloadFailure;
 
 export const RenderDialog = (props: {
   open: boolean;
@@ -81,6 +77,11 @@ export const RenderDialog = (props: {
   reloadDraftAction: (
     snapshot: DraftSubmissionSnapshot
   ) => Promise<DraftReloadOutcome>;
+  autosaveRecovery?: {
+    failure: DraftReloadFeedback;
+    pending: boolean;
+    onReload: () => void;
+  } | null;
   onSubmitted: (renderIds: string[]) => void;
 }) => {
   const { t } = useTranslation(['rendering']);
@@ -107,9 +108,9 @@ export const RenderDialog = (props: {
   const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
   );
-  const [failedReload, setFailedReload] = useState<
-    (DraftReloadFailure & { attempt: number; repeated: boolean }) | null
-  >(null);
+  const [failedReload, setFailedReload] = useState<DraftReloadFeedback | null>(
+    null
+  );
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
     byInputs: ReadonlyMap<string, AcceptedRender>;
@@ -124,7 +125,8 @@ export const RenderDialog = (props: {
     show: () => void;
   } | null>(null);
   const reloadFailure =
-    failedReload?.revision === props.draftRevision ? failedReload : null;
+    props.autosaveRecovery?.failure ??
+    (failedReload?.revision === props.draftRevision ? failedReload : null);
   const showDraftNotice =
     !reloadFailure &&
     (draftChanged || reviewLoadVersion === props.draftLoadVersion);
@@ -143,6 +145,28 @@ export const RenderDialog = (props: {
   const repeatNotice = useRef<HTMLParagraphElement>(null);
   const renderButton = useRef<HTMLButtonElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
+  const dialogContent = useRef<HTMLDivElement>(null);
+  const focusedReloadButtonRemoved = useRef(false);
+  const reloadButtonRef = useCallback<RefCallback<HTMLButtonElement>>(
+    (button) => {
+      if (!button) return;
+      return () => {
+        focusedReloadButtonRemoved.current =
+          button.ownerDocument.activeElement === button;
+      };
+    },
+    []
+  );
+  useLayoutEffect(() => {
+    if (!focusedReloadButtonRemoved.current) return;
+    focusedReloadButtonRemoved.current = false;
+    const title = dialogTitle.current;
+    if (!props.open || !title) return;
+    const { activeElement, body } = title.ownerDocument;
+    if (activeElement === body || activeElement === dialogContent.current) {
+      title.focus();
+    }
+  });
   useLayoutEffect(() => {
     if (confirmingRepeat) repeatNotice.current?.focus();
   }, [confirmingRepeat]);
@@ -342,6 +366,7 @@ export const RenderDialog = (props: {
           setDraftChanged(true);
           return;
         }
+        if (flushed.type === 'conflict_reload_failed') return;
         if (inputs !== currentInputs.current) return;
         setReviewLoadVersion(null);
         const { snapshot } = flushed;
@@ -388,6 +413,7 @@ export const RenderDialog = (props: {
   return (
     <Dialog open={props.open} onOpenChange={changeOpen}>
       <DialogContent
+        ref={dialogContent}
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
         data-testid="render-dialog"
       >
@@ -463,26 +489,13 @@ export const RenderDialog = (props: {
               {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
             </div>
             {reloadFailure && (
-              <>
-                <p
-                  key={reloadFailure.attempt}
-                  className="text-destructive-text"
-                  role="alert"
-                >
-                  {t(
-                    `rendering:render.${reloadFailureMessages[reloadFailure.stage][reloadFailure.repeated ? 'repeated' : 'initial']}`
-                  )}
-                </p>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  focusableWhenDisabled
-                  loading={isPending}
-                  onClick={retryReload}
-                >
-                  {t('rendering:render.reloadDraft')}
-                </Button>
-              </>
+              <DraftReloadNotice
+                failure={reloadFailure}
+                loading={isPending || !!props.autosaveRecovery?.pending}
+                onReload={props.autosaveRecovery?.onReload ?? retryReload}
+                replacesUnsavedChanges={!!props.autosaveRecovery}
+                ref={reloadButtonRef}
+              />
             )}
           </div>
           {plan.isError ? (
