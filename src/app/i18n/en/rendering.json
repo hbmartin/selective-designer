@@ -45,7 +45,7 @@
     "unsaved": "Unsaved changes",
     "draftReloaded": "This draft changed in another tab; showing the latest version.",
     "saveFailed": "Could not save the draft.",
-    "reloadSuperseded": "The draft changed during reload. Your edits were kept. Reload again to resume saving.",
+    "reloadSuperseded": "Your edits are still here. Saving is paused until you reload.",
     "reloadReplacesUnsavedChanges": "Reloading replaces your unsaved changes with the saved draft.",
     "undo": "Undo",
     "redo": "Redo",

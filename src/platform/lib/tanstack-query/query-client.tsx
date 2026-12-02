@@ -1,4 +1,9 @@
-import { MutationCache, QueryCache, QueryClient } from '@tanstack/react-query';
+import {
+  MutationCache,
+  type Query,
+  QueryCache,
+  QueryClient,
+} from '@tanstack/react-query';
 import { isMatching, P } from 'ts-pattern';
 
 import { recordQueryCacheEvent } from '@/platform/lib/tanstack-query/observability';
@@ -58,17 +63,26 @@ const logQueryCacheEvent = (
   frontendLogger.debug(event, { details });
 };
 
+const queryTelemetryKey = (
+  query: Pick<Query, 'meta' | 'queryKey'>
+): readonly unknown[] => {
+  const telemetryKey = query.meta?.telemetryQueryKey;
+  return Array.isArray(telemetryKey) ? telemetryKey : query.queryKey;
+};
+
 export const createAppQueryClient = (options: QueryClientOptions = {}) =>
   new QueryClient({
     queryCache: new QueryCache({
       onError: (error, query) => {
-        recordQueryCacheEvent(query.queryKey, 'query', 'error');
-        logQueryCacheEvent(query.queryKey, 'query', 'error', error);
+        const key = queryTelemetryKey(query);
+        recordQueryCacheEvent(key, 'query', 'error');
+        logQueryCacheEvent(key, 'query', 'error', error);
         options.onError?.(error);
       },
       onSuccess: (_data, query) => {
-        recordQueryCacheEvent(query.queryKey, 'query', 'success');
-        logQueryCacheEvent(query.queryKey, 'query', 'success');
+        const key = queryTelemetryKey(query);
+        recordQueryCacheEvent(key, 'query', 'success');
+        logQueryCacheEvent(key, 'query', 'success');
       },
     }),
     mutationCache: new MutationCache({
