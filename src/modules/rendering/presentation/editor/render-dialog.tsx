@@ -50,13 +50,17 @@ type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
 type DraftReloadFailure = {
   type: 'reload_failed';
-  stage: 'fetch' | 'apply';
+  stage: 'fetch' | 'apply' | 'unexpected';
   revision: number;
 };
 type ReloadTrigger = 'submission' | 'retry';
 const reloadFailureMessages = {
-  fetch: { submission: 'reloadFailed', retry: 'retryReloadFailed' },
-  apply: { submission: 'applyReloadFailed', retry: 'retryApplyReloadFailed' },
+  fetch: { initial: 'reloadFailed', repeated: 'retryReloadFailed' },
+  apply: { initial: 'applyReloadFailed', repeated: 'retryApplyReloadFailed' },
+  unexpected: {
+    initial: 'unexpectedReloadFailed',
+    repeated: 'retryUnexpectedReloadFailed',
+  },
 } as const;
 export type DraftReloadOutcome =
   | { type: 'applied'; loadVersion: number; changed: boolean }
@@ -104,7 +108,7 @@ export const RenderDialog = (props: {
     null
   );
   const [failedReload, setFailedReload] = useState<
-    (DraftReloadFailure & { attempt: number; trigger: ReloadTrigger }) | null
+    (DraftReloadFailure & { attempt: number; repeated: boolean }) | null
   >(null);
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
@@ -201,11 +205,15 @@ export const RenderDialog = (props: {
       outcome = await props.reloadDraftAction(snapshot);
     } catch (error) {
       outcome = props.isCurrentDraftSnapshot(snapshot)
-        ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
+        ? {
+            type: 'reload_failed',
+            stage: 'unexpected',
+            revision: snapshot.revision,
+          }
         : { type: 'superseded' };
       frontendLogger.error('rendering.draft.reload.error', {
         error,
-        details: { outcome: outcome.type },
+        details: { outcome: outcome.type, source: 'dialog' },
       });
     }
     if (outcome.type === 'applied') {
@@ -217,7 +225,10 @@ export const RenderDialog = (props: {
       setFailedReload((previous) => ({
         ...failure,
         attempt: (previous?.attempt ?? 0) + 1,
-        trigger,
+        repeated:
+          trigger === 'retry' &&
+          previous?.revision === failure.revision &&
+          previous.stage === failure.stage,
       }));
     }
     return outcome;
@@ -459,7 +470,7 @@ export const RenderDialog = (props: {
                   role="alert"
                 >
                   {t(
-                    `rendering:render.${reloadFailureMessages[reloadFailure.stage][reloadFailure.trigger]}`
+                    `rendering:render.${reloadFailureMessages[reloadFailure.stage][reloadFailure.repeated ? 'repeated' : 'initial']}`
                   )}
                 </p>
                 <Button

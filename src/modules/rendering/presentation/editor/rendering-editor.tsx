@@ -12,6 +12,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  useCallback,
   useMemo,
   useReducer,
   useState,
@@ -48,6 +49,7 @@ import {
 } from './editor-types';
 import { type DraftReloadOutcome, RenderDialog } from './render-dialog';
 import {
+  type ApplyLoadedDraft,
   type DraftSubmissionSnapshot,
   useDraftAutosave,
 } from './use-draft-autosave';
@@ -285,7 +287,6 @@ const EditorBody = (
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
   const canUndo = useStore(store, (state) => state.past.length > 0);
   const canRedo = useStore(store, (state) => state.future.length > 0);
-  const autosave = useDraftAutosave(store, props.imageId);
   const [tool, setTool] = useState<EditorTool>('select');
   const [brushWidth, setBrushWidth] = useState(0.03);
   const [strokes, setStrokes] = useState<MaskShape[]>([]);
@@ -294,6 +295,43 @@ const EditorBody = (
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
+  const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
+    (draft, source) => {
+      const before = store.getState();
+      try {
+        before.load(draft);
+      } catch (error) {
+        const after = store.getState();
+        // A throwing listener can prevent the editor's subscriptions from firing.
+        if (after !== before) rereadDraftStore();
+
+        let outcome: ReturnType<ApplyLoadedDraft> = { type: 'superseded' };
+        if (
+          after.version === before.version &&
+          after.savedVersion === before.savedVersion &&
+          after.revision === before.revision
+        ) {
+          outcome = { type: 'reload_failed', error };
+        } else if (
+          after.loadVersion === before.loadVersion + 1 &&
+          after.version === before.version + 1 &&
+          after.savedVersion === after.version &&
+          after.revision === draft.revision &&
+          after.editSet === draft.editSet
+        ) {
+          outcome = { type: 'applied', loadVersion: after.loadVersion };
+        }
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: outcome.type, source },
+        });
+        return outcome;
+      }
+      return { type: 'applied', loadVersion: store.getState().loadVersion };
+    },
+    [store]
+  );
+  const autosave = useDraftAutosave(store, props.imageId, applyLoadedDraft);
 
   const isCurrentDraftSnapshot = (snapshot: DraftSubmissionSnapshot) =>
     matchesDraftSnapshot(store.getState(), snapshot);
@@ -314,53 +352,33 @@ const EditorBody = (
     const current = store.getState();
     if (!matchesDraftSnapshot(current, snapshot)) return { type: 'superseded' };
 
-    let prepared:
-      | (Pick<Draft, 'editSet' | 'revision'> & { changed: boolean })
-      | undefined;
+    let prepared: Pick<Draft, 'editSet' | 'revision'>;
+    let changed: boolean;
     try {
       const { editSet, revision } = latest;
-      prepared = {
-        editSet,
-        revision,
-        changed: hashKey([current.editSet]) !== hashKey([editSet]),
-      };
-      current.load(prepared);
+      prepared = { editSet, revision };
+      changed = hashKey([current.editSet]) !== hashKey([editSet]);
     } catch (error) {
       const after = store.getState();
-      let outcome: DraftReloadOutcome = { type: 'superseded' };
-      if (matchesDraftSnapshot(after, snapshot)) {
-        outcome = {
-          type: 'reload_failed',
-          stage: 'apply',
-          revision: snapshot.revision,
-        };
-      } else if (
-        prepared &&
-        after.loadVersion === current.loadVersion + 1 &&
-        after.version === current.version + 1 &&
-        after.savedVersion === after.version &&
-        after.revision === prepared.revision &&
-        after.editSet === prepared.editSet
-      ) {
-        outcome = {
-          type: 'applied',
-          loadVersion: after.loadVersion,
-          changed: prepared.changed,
-        };
-      }
-      // A throwing listener can prevent the editor's subscriptions from firing.
       if (after !== current) rereadDraftStore();
+      const outcome: DraftReloadOutcome = matchesDraftSnapshot(after, snapshot)
+        ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
+        : { type: 'superseded' };
       frontendLogger.error('rendering.draft.reload.error', {
         error,
-        details: { outcome: outcome.type },
+        details: { outcome: outcome.type, source: 'editor' },
       });
       return outcome;
     }
-    return {
-      type: 'applied',
-      loadVersion: store.getState().loadVersion,
-      changed: prepared.changed,
-    };
+    const outcome = applyLoadedDraft(prepared, 'editor');
+    if (outcome.type === 'reload_failed') {
+      return {
+        type: 'reload_failed',
+        stage: 'apply',
+        revision: snapshot.revision,
+      };
+    }
+    return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
 
   const items = useMemo(
