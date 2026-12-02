@@ -43,6 +43,7 @@ import type {
   DraftReloadOutcome,
   EditorItem,
 } from './editor-types';
+import { canReachRenderingServer } from './rendering-connectivity';
 import type {
   DraftSubmissionSnapshot,
   FlushDraftOutcome,
@@ -66,15 +67,13 @@ type AcceptedRender = { renderIds: string[]; batch: boolean };
 type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
 type ReloadTrigger = 'submission' | 'retry';
 
-const readOnline = () => onlineManager.isOnline();
-
 const flushWhileOnline = async (flush: () => Promise<FlushDraftOutcome>) => {
   const offline = { type: 'offline' } as const;
-  if (!readOnline()) return offline;
+  if (!canReachRenderingServer()) return offline;
   let unsubscribe: (() => void) | undefined;
   const disconnected = new Promise<typeof offline>((resolve) => {
-    unsubscribe = onlineManager.subscribe((online) => {
-      if (!online) resolve(offline);
+    unsubscribe = onlineManager.subscribe(() => {
+      if (!canReachRenderingServer()) resolve(offline);
     });
   });
   try {
@@ -114,7 +113,7 @@ export const RenderDialog = (props: {
   const queryClient = useQueryClient();
   const isOnline = useSyncExternalStore(
     onlineManager.subscribe,
-    readOnline,
+    canReachRenderingServer,
     () => true
   );
   const plan = useQuery({
@@ -289,14 +288,14 @@ export const RenderDialog = (props: {
     try {
       outcome = await props.reloadDraftAction(snapshot, signal, trigger);
     } catch (error) {
-      if (!isActive()) return { type: 'superseded' };
-      outcome = props.isCurrentDraftSnapshot(snapshot)
-        ? {
-            type: 'reload_failed',
-            stage: 'unexpected',
-            revision: snapshot.revision,
-          }
-        : { type: 'superseded' };
+      outcome =
+        isActive() && props.isCurrentDraftSnapshot(snapshot)
+          ? {
+              type: 'reload_failed',
+              stage: 'unexpected',
+              revision: snapshot.revision,
+            }
+          : { type: 'superseded' };
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
@@ -371,7 +370,18 @@ export const RenderDialog = (props: {
     runAction(async () => {
       const signal = props.getReloadSignal();
       if (!signal || signal.aborted) return;
-      if (!onlineManager.isOnline()) {
+      let flushed: Awaited<ReturnType<typeof flushWhileOnline>>;
+      try {
+        flushed = await flushWhileOnline(() =>
+          props.flushAction(props.draftVersion)
+        );
+      } catch {
+        if (props.getReloadSignal() === signal)
+          toast.error(t('rendering:editor.saveFailed'));
+        return;
+      }
+      if (props.getReloadSignal() !== signal) return;
+      if (flushed.type === 'offline') {
         recordReloadFailure(
           {
             type: 'reload_failed',
@@ -380,14 +390,6 @@ export const RenderDialog = (props: {
           },
           'retry'
         );
-        return;
-      }
-      let flushed: FlushDraftOutcome;
-      try {
-        flushed = await props.flushAction(props.draftVersion);
-      } catch {
-        if (props.getReloadSignal() === signal)
-          toast.error(t('rendering:editor.saveFailed'));
         return;
       }
       if (flushed.type !== 'ready') return;
@@ -429,7 +431,13 @@ export const RenderDialog = (props: {
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
-    if (!canSubmit || !readOnline() || isBusy || actionInFlight.current) return;
+    if (
+      !canSubmit ||
+      !canReachRenderingServer() ||
+      isBusy ||
+      actionInFlight.current
+    )
+      return;
     if (matchingAccepted && !repeat) {
       setRepeatInputs(inputs);
       return;
@@ -448,7 +456,7 @@ export const RenderDialog = (props: {
           props.flushAction(props.draftVersion)
         );
         if (session !== dialogSession.current) return;
-        if (flushed.type === 'offline' || !readOnline()) {
+        if (flushed.type === 'offline' || !canReachRenderingServer()) {
           toast.info(t('rendering:render.connectionLost'));
           return;
         }
@@ -456,7 +464,11 @@ export const RenderDialog = (props: {
           setDraftChanged(true);
           return;
         }
-        if (flushed.type === 'conflict_reload_failed') return;
+        if (
+          flushed.type === 'conflict_reload_failed' ||
+          flushed.type === 'save_failed'
+        )
+          return;
         if (inputs !== currentInputs.current) return;
         setReviewLoadVersion(null);
         if (shouldReviewConflictReload)

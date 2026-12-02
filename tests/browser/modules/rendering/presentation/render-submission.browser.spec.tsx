@@ -20,6 +20,7 @@ import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render, renderHook } from 'vitest-browser-react';
 
 import { Sonner } from '@/platform/components/ui/sonner';
+import { envClient } from '@/platform/env/client';
 import i18n from '@/platform/lib/i18n';
 import { createAppQueryClient } from '@/platform/lib/tanstack-query/query-client';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
@@ -1473,6 +1474,80 @@ it('reports an offline dialog retry while a dirty draft save is paused', async (
   expect(rpc.draft).toHaveBeenCalledTimes(2);
 });
 
+it('ends a manual reload when the connection drops during its save and waits for a new click', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const saving = Promise.withResolvers<void>();
+  const allowSave = Promise.withResolvers<void>();
+  onTestFinished(() => allowSave.resolve());
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { networkMode: 'online' },
+    },
+    mutationCache: new MutationCache({
+      onMutate: (_variables, mutation) => {
+        if (mutation.options.mutationKey?.at(-1) !== 'saveDraft') return;
+        saving.resolve();
+        return allowSave.promise;
+      },
+    }),
+  });
+  const errorToast = vi.spyOn(toast, 'error');
+  onTestFinished(() => errorToast.mockRestore());
+  await mountEditor({ client });
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
+  await openRender.click();
+  await confirm.click();
+  const retry = dialog.getByRole('button', { name: 'Reload draft' });
+  await expect.element(retry).toBeEnabled();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Unsent note');
+  const notesField = notes.element() as HTMLTextAreaElement;
+  await saving.promise;
+  rpc.save.mockRejectedValueOnce(new Error('Save unavailable'));
+  await openRender.click();
+  await retry.click();
+  await expect.element(retry).toHaveAttribute('aria-busy', 'true');
+  onlineManager.setOnline(false);
+  allowSave.resolve();
+
+  await expect.element(retry).toBeEnabled();
+  await expect.element(retry).toHaveFocus();
+  await expect
+    .element(dialog.getByRole('alert'))
+    .toHaveTextContent(retryReloadFailed);
+  await vi.waitFor(() =>
+    expect(
+      client.getMutationCache().find({
+        mutationKey: renderingQueries.saveDraft().mutationKey,
+      })?.state
+    ).toMatchObject({ isPaused: true })
+  );
+  expect(rpc.save).not.toHaveBeenCalled();
+
+  const reconnect = vi.spyOn(client.getQueryCache(), 'onOnline');
+  onTestFinished(() => reconnect.mockRestore());
+  onlineManager.setOnline(true);
+  await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+  expect(rpc.save).toHaveBeenCalledOnce();
+  expect(rpc.draft).toHaveBeenCalledTimes(2);
+  expect(errorToast).toHaveBeenCalledExactlyOnceWith(
+    i18n.t('rendering:editor.saveFailed')
+  );
+  expect(notesField.value).toBe('Unsent note');
+
+  rpc.draft.mockResolvedValueOnce(
+    draft(2, { ...initial.editSet, prompt: 'Unsent note' })
+  );
+  await retry.click();
+  await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(3));
+  await expect.element(retry).not.toBeInTheDocument();
+});
+
 it.each(['clean', 'dirty'] as const)(
   'blocks offline confirmation with a cached plan and a %s draft',
   async (draftState) => {
@@ -1561,6 +1636,83 @@ it('ends confirmation when the connection drops during the save and requires a n
     expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(['render'])
   );
   expect(rpc.single).toHaveBeenCalledExactlyOnceWith({
+    data: { imageId, revision: 2 },
+  });
+});
+
+it('reports a failed save once when confirmation already ended for a disconnect', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const errorToast = vi.spyOn(toast, 'error');
+  onTestFinished(() => errorToast.mockRestore());
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
+  rpc.save.mockReturnValueOnce(saving.promise);
+  const { client, onSubmitted } = await mountEditor();
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Keep this unsaved edit');
+  // Start the shared save from the debounce so confirmation becomes a second waiter.
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  await openRender.click();
+  await confirm.click();
+  await expect.element(confirm).toHaveAttribute('aria-busy', 'true');
+
+  onlineManager.setOnline(false);
+  await expect.element(confirm).not.toHaveAttribute('aria-busy');
+  saving.reject(new Error('Save failed after disconnect'));
+  await vi.waitFor(() =>
+    expect(errorToast).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('rendering:editor.saveFailed')
+    )
+  );
+  const reconnect = vi.spyOn(client.getQueryCache(), 'onOnline');
+  onTestFinished(() => reconnect.mockRestore());
+
+  onlineManager.setOnline(true);
+  await vi.waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+  await expect.element(confirm).toBeEnabled();
+  expect(rpc.save).toHaveBeenCalledOnce();
+  expect(rpc.single).not.toHaveBeenCalled();
+  expect(onSubmitted).not.toHaveBeenCalled();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect.element(notes).toHaveValue('Keep this unsaved edit');
+});
+
+it('uses reachable loopback for rendering and reloading with the development opt-in', async () => {
+  const loopbackOptIn = vi
+    .spyOn(envClient, 'VITE_RENDERING_ALLOW_OFFLINE_LOOPBACK', 'get')
+    .mockReturnValue(true);
+  onTestFinished(() => loopbackOptIn.mockRestore());
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, networkMode: 'always' },
+      mutations: { networkMode: 'always' },
+    },
+  });
+  const { onSubmitted } = await mountEditor({ client });
+  await expect.element(openRender).toBeEnabled();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
+  onlineManager.setOnline(false);
+  await openRender.click();
+  await expect.element(confirm).toBeEnabled();
+  await expect
+    .element(dialog.getByText('Reconnect to render.'))
+    .not.toBeInTheDocument();
+
+  await confirm.click();
+  const retry = dialog.getByRole('button', { name: 'Reload draft' });
+  await expect.element(retry).toBeEnabled();
+  rpc.draft.mockResolvedValueOnce(draft(2, initial.editSet));
+  await retry.click();
+  await expect.element(retry).not.toBeInTheDocument();
+  await confirm.click();
+  await vi.waitFor(() =>
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(['render'])
+  );
+  expect(rpc.single).toHaveBeenLastCalledWith({
     data: { imageId, revision: 2 },
   });
 });
@@ -1817,6 +1969,67 @@ it.each([
   }
 );
 
+it('reports a stale render rejection without fetching when the mounted draft changed', async () => {
+  const info = watchInfoToasts();
+  const { onSubmitted } = await mountEditor();
+  const submitting = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  const reading = Promise.withResolvers<Draft>();
+  onTestFinished(() => {
+    submitting.resolve({ type: 'draft_out_of_date' });
+    reading.resolve(initial);
+  });
+  rpc.single.mockReturnValueOnce(submitting.promise);
+  rpc.draft.mockReturnValueOnce(reading.promise);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('A newer local edit');
+  await openRender.click();
+  await expect.element(confirm).toHaveAttribute('aria-busy', 'true');
+
+  submitting.resolve({ type: 'draft_out_of_date' });
+
+  await expect.element(confirm).toBeEnabled();
+  expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
+  expect(rpc.draft).toHaveBeenCalledOnce();
+  expect(onSubmitted).not.toHaveBeenCalled();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect.element(notes).toHaveValue('A newer local edit');
+});
+
+it('logs a failure constructing a draft refresh after navigation', async () => {
+  const info = watchInfoToasts();
+  const log = watchReloadErrors();
+  const { unmount } = await mountEditor();
+  const submitting = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  onTestFinished(() => submitting.resolve({ type: 'draft_out_of_date' }));
+  rpc.single.mockReturnValueOnce(submitting.promise);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await unmount();
+
+  const error = new Error('Could not construct the refresh query');
+  const draftReload = vi
+    .spyOn(renderingQueries, 'draftReload')
+    .mockImplementationOnce(() => {
+      throw error;
+    });
+  onTestFinished(() => draftReload.mockRestore());
+  submitting.resolve({ type: 'draft_out_of_date' });
+
+  await vi.waitFor(() =>
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      'rendering.draft.reload.error',
+      { error, details: { outcome: 'superseded', source: 'editor' } }
+    )
+  );
+  expect(rpc.draft).toHaveBeenCalledOnce();
+  expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
+});
+
 it('caches an autosave reload that settles after removal and before passive cleanup', async () => {
   watchReloadErrors();
   const info = watchInfoToasts();
@@ -1893,6 +2106,36 @@ function SuspendEditor({ until }: { until: Promise<void> | null }) {
   if (until) use(until);
   return null;
 }
+
+it('starts draft recovery after the editor is first revealed by Suspense', async () => {
+  const reveal = Promise.withResolvers<void>();
+  onTestFinished(() => reveal.resolve());
+  await mountEditor({
+    wrapEditor: (editor) => (
+      <Suspense fallback={<p>Waiting for the editor</p>}>
+        {editor}
+        <SuspendEditor until={reveal.promise} />
+      </Suspense>
+    ),
+  });
+  await expect.element(page.getByText('Waiting for the editor')).toBeVisible();
+  reveal.resolve();
+  await expect.element(openRender).toBeEnabled();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft.mockResolvedValueOnce(
+    draft(2, { ...initial.editSet, prompt: 'Server draft after reveal' })
+  );
+
+  await openRender.click();
+  await confirm.click();
+  await expect
+    .element(dialog.getByRole('status'))
+    .toHaveTextContent(draftChanged);
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect
+    .element(page.getByRole('textbox', { name: 'Notes for every model' }))
+    .toHaveValue('Server draft after reveal');
+});
 
 it('finishes a pending recovery while an ancestor Suspense fallback hides the editor', async () => {
   watchReloadErrors();

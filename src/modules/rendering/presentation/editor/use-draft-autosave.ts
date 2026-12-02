@@ -23,6 +23,7 @@ export type DraftSubmissionSnapshot = { version: number; revision: number };
 export type FlushDraftOutcome =
   | { type: 'ready'; snapshot: DraftSubmissionSnapshot }
   | { type: 'draft_changed' }
+  | { type: 'save_failed' }
   | { type: 'conflict_reload_failed' };
 export type ApplyLoadedDraft = (
   draft: Pick<Draft, 'editSet' | 'revision'>,
@@ -33,6 +34,7 @@ export type ApplyLoadedDraft = (
   | { type: 'superseded' };
 type SaveDraftOutcome =
   | { type: 'settled' }
+  | { type: 'save_failed'; version: number }
   | { type: 'conflict_reload_failed' };
 type ConflictReloadAttempt = {
   failure: DraftReloadFeedback;
@@ -138,14 +140,12 @@ export const useDraftAutosave = (
       stage: 'unexpected',
       revision: attempt.snapshot.revision,
     });
-    if (getReloadSignal() === attempt.signal) {
-      notifyDraftRecovery(() =>
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: 'autosave' },
-        })
-      );
-    }
+    notifyDraftRecovery(() =>
+      frontendLogger.error('rendering.draft.reload.error', {
+        error,
+        details: { outcome: outcome.type, source: 'autosave' },
+      })
+    );
     return outcome;
   };
   const reload = useMutation({
@@ -177,7 +177,13 @@ export const useDraftAutosave = (
         return { type: 'conflict_reload_failed' };
       }
       // oxlint-disable-next-line no-await-in-loop -- another waiter can start a save first.
-      await saveInFlight.current.catch(() => undefined);
+      const outcome = await saveInFlight.current.catch(() => undefined);
+      if (
+        outcome?.type === 'save_failed' &&
+        outcome.version === store.getState().version
+      ) {
+        return outcome;
+      }
     }
     const state = store.getState();
     const failure = failedReloadRef.current;
@@ -186,18 +192,32 @@ export const useDraftAutosave = (
     }
     if (failure) updateFailedReload(null);
     if (state.version === state.savedVersion) return { type: 'settled' };
+    const signal = getReloadSignal();
+    const isActive = () => signal !== null && getReloadSignal() === signal;
     const attempt = (async (): Promise<SaveDraftOutcome> => {
       const savingVersion = state.version;
-      const response = await saveDraft({
-        imageId,
-        editSet: state.editSet,
-        revision: state.revision,
-      });
+      let response: Awaited<ReturnType<typeof saveDraft>>;
+      try {
+        response = await saveDraft({
+          imageId,
+          editSet: state.editSet,
+          revision: state.revision,
+        });
+      } catch {
+        const current = store.getState();
+        if (isActive() && current.version !== current.savedVersion) {
+          notifyDraftRecovery(() =>
+            toast.error(t('rendering:editor.saveFailed'))
+          );
+        }
+        return { type: 'save_failed', version: savingVersion };
+      }
       cacheCommittedDraft(response.draft);
       if (response.type === 'saved') {
         store.getState().markSaved(response.draft.revision, savingVersion);
         return { type: 'settled' };
       }
+      if (!isActive()) return { type: 'settled' };
       const { revision } = store.getState();
       const outcome = applyLoadedDraft(response.draft, 'autosave');
       if (outcome.type === 'reload_failed') {
@@ -226,6 +246,7 @@ export const useDraftAutosave = (
   }, [
     applyLoadedDraft,
     cacheCommittedDraft,
+    getReloadSignal,
     imageId,
     saveDraft,
     store,
@@ -277,6 +298,7 @@ export const useDraftAutosave = (
       return { type: 'draft_changed' };
     }
     const outcome = await saveNow();
+    if (outcome.type === 'save_failed') return { type: 'save_failed' };
     if (outcome.type === 'conflict_reload_failed') return outcome;
     const { version, savedVersion, revision } = store.getState();
     return version === expectedVersion && version === savedVersion

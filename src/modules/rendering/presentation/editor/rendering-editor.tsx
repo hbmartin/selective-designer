@@ -1,9 +1,4 @@
-import {
-  hashKey,
-  onlineManager,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   BrushIcon,
   LassoIcon,
@@ -60,6 +55,7 @@ import {
   ITEM_DRAG_TYPE,
 } from './editor-types';
 import { RenderDialog } from './render-dialog';
+import { canReachRenderingServer } from './rendering-connectivity';
 import {
   type ApplyLoadedDraft,
   type DraftSubmissionSnapshot,
@@ -309,23 +305,22 @@ const EditorBody = (
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const editorRoot = useRef<HTMLDivElement>(null);
-  const editorLifetime = useRef<{ root: HTMLDivElement; signal: AbortSignal }>(
-    null
-  );
+  const attachEditorRoot = useCallback((root: HTMLDivElement | null) => {
+    // Suspense can clear the ref while hiding a root that is still connected.
+    if (root) editorRoot.current = root;
+  }, []);
+  const editorLifetime = useRef<AbortSignal>(null);
   useEffect(() => {
-    const root = editorRoot.current;
-    if (!root) return;
     const lifetime = new AbortController();
-    editorLifetime.current = { root, signal: lifetime.signal };
+    editorLifetime.current = lifetime.signal;
     return () => lifetime.abort();
   }, []);
-  const getReloadSignal = () => {
-    const lifetime = editorLifetime.current;
-    // Suspense can clear the ref while hiding a root that is still connected.
-    return lifetime?.root.isConnected && !lifetime.signal.aborted
-      ? lifetime.signal
+  const getReloadSignal = useCallback(() => {
+    const signal = editorLifetime.current;
+    return signal && !signal.aborted && editorRoot.current?.isConnected
+      ? signal
       : null;
-  };
+  }, []);
   const moveTool = useRef<HTMLButtonElement>(null);
   const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
@@ -405,7 +400,6 @@ const EditorBody = (
         ? { type: 'reload_failed', stage, revision: snapshot.revision }
         : { type: 'superseded' };
     const reportFailure = (error: unknown, outcome: DraftReloadOutcome) => {
-      if (!isActive()) return;
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
@@ -416,13 +410,15 @@ const EditorBody = (
 
     const input = { scopeKey, imageId: props.imageId };
     const canonicalKey = renderingQueries.draft(input).queryKey;
-    if (
-      !isCurrent() &&
-      (!refreshAfterRejection || !queryClient.getQueryData(canonicalKey))
+    if (isActive()) {
+      if (!isCurrent()) return { type: 'superseded' };
+    } else if (
+      !refreshAfterRejection ||
+      !queryClient.getQueryData(canonicalKey)
     ) {
       return { type: 'superseded' };
     }
-    if (!onlineManager.isOnline()) return failed('fetch');
+    if (!canReachRenderingServer()) return failed('fetch');
     let reading: Promise<Draft>;
     try {
       reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
@@ -521,7 +517,7 @@ const EditorBody = (
 
   return (
     <div
-      ref={editorRoot}
+      ref={attachEditorRoot}
       className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]"
     >
       <div className="flex min-w-0 flex-col gap-2">
