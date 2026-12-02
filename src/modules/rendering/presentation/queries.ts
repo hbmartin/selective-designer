@@ -17,6 +17,8 @@ import type { RenderingServerFunctions } from '../server';
 export type RenderingQueryFacade =
   ServerFunctionFacade<RenderingServerFunctions>;
 
+let draftReloadAttempt = 0;
+
 export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
   facade: TFacade
 ) => {
@@ -54,13 +56,14 @@ export const createRenderingQueries = <TFacade extends RenderingQueryFacade>(
       const canonical = draft(input);
       const attempt = {
         imageId: input.imageId,
-        reloadAttempt: crypto.randomUUID(),
+        reloadAttempt: ++draftReloadAttempt,
       };
       return queryOptions({
         ...canonical,
-        // A different conflict must be able to read while an older one is still pending.
+        // Recovery needs a fresh read even while an earlier request is pending.
         queryKey: [...draftBaseKey(input.scopeKey), attempt] as const,
         meta: { telemetryQueryKey: canonical.queryKey },
+        networkMode: 'always',
         staleTime: 0,
         gcTime: 0,
       });

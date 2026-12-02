@@ -1,4 +1,9 @@
-import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  onlineManager,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   BrushIcon,
   LassoIcon,
@@ -342,11 +347,11 @@ const EditorBody = (
 
   const cacheCommittedDraft = useCallback(
     (draft: Draft) => {
-      const { queryKey } = renderingQueries.draft({
-        scopeKey,
-        imageId: props.imageId,
-      });
       try {
+        const { queryKey } = renderingQueries.draft({
+          scopeKey,
+          imageId: props.imageId,
+        });
         queryClient.setQueryData(queryKey, (cached) =>
           cached && cached.revision <= draft.revision ? draft : undefined
         );
@@ -367,59 +372,70 @@ const EditorBody = (
     });
   const reloadLatestDraftAction = async (
     snapshot: DraftSnapshot,
-    origin: 'editor' | 'autosave'
+    origin: 'editor' | 'autosave',
+    signal?: AbortSignal
   ): Promise<DraftReloadOutcome> => {
-    const input = { scopeKey, imageId: props.imageId };
-    const draftQuery = renderingQueries.draft(input);
-    let latest: Draft;
-    try {
-      latest = await queryClient.fetchQuery(
-        origin === 'autosave'
-          ? renderingQueries.draftReload(input)
-          : { ...draftQuery, staleTime: 0 }
-      );
-    } catch {
-      return matchesDraftSnapshot(store.getState(), snapshot)
-        ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
+    const isCurrent = () =>
+      !signal?.aborted && matchesDraftSnapshot(store.getState(), snapshot);
+    const failed = (
+      stage: 'fetch' | 'apply' | 'unexpected'
+    ): DraftReloadOutcome =>
+      isCurrent()
+        ? { type: 'reload_failed', stage, revision: snapshot.revision }
         : { type: 'superseded' };
-    }
-    const current = store.getState();
-    if (!matchesDraftSnapshot(current, snapshot)) return { type: 'superseded' };
-
-    let prepared: Pick<Draft, 'editSet' | 'revision'>;
-    let changed: boolean;
-    try {
-      const cached = queryClient.getQueryData(draftQuery.queryKey);
-      if (cached && cached.revision > latest.revision) latest = cached;
-      const { editSet, revision } = latest;
-      prepared = { editSet, revision };
-      changed = hashKey([current.editSet]) !== hashKey([editSet]);
-    } catch (error) {
-      const outcome: DraftReloadOutcome = matchesDraftSnapshot(
-        store.getState(),
-        snapshot
-      )
-        ? { type: 'reload_failed', stage: 'apply', revision: snapshot.revision }
-        : { type: 'superseded' };
+    const reportFailure = (error: unknown, outcome: DraftReloadOutcome) => {
+      if (signal?.aborted) return;
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
           details: { outcome: outcome.type, source: origin },
         })
       );
+    };
+
+    if (!isCurrent()) return { type: 'superseded' };
+    if (!onlineManager.isOnline()) return failed('fetch');
+    const input = { scopeKey, imageId: props.imageId };
+    let reading: Promise<Draft>;
+    try {
+      reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
+    } catch (error) {
+      const outcome = failed('unexpected');
+      reportFailure(error, outcome);
       return outcome;
     }
-    if (!matchesDraftSnapshot(store.getState(), snapshot))
-      return { type: 'superseded' };
-    const outcome = applyLoadedDraft(prepared, origin);
-    if (outcome.type === 'reload_failed') {
-      return {
-        type: 'reload_failed',
-        stage: 'apply',
-        revision: snapshot.revision,
-      };
+    let latest: Draft;
+    try {
+      latest = await reading;
+    } catch {
+      return failed('fetch');
     }
-    if (outcome.type === 'applied' && origin === 'autosave') {
+    if (signal?.aborted) return { type: 'superseded' };
+
+    let prepared: Pick<Draft, 'editSet' | 'revision'>;
+    let changed: boolean;
+    try {
+      const cached = queryClient.getQueryData(
+        renderingQueries.draft(input).queryKey
+      );
+      if (cached && cached.revision > latest.revision) latest = cached;
+      const { editSet, revision } = latest;
+      prepared = { editSet, revision };
+      changed = hashKey([store.getState().editSet]) !== hashKey([editSet]);
+    } catch (error) {
+      const outcome = failed('apply');
+      reportFailure(error, outcome);
+      return outcome;
+    }
+    if (origin === 'editor') cacheCommittedDraft(latest);
+    if (!isCurrent()) return { type: 'superseded' };
+    const outcome = applyLoadedDraft(prepared, origin);
+    if (outcome.type === 'reload_failed') return failed('apply');
+    if (
+      outcome.type === 'applied' &&
+      origin === 'autosave' &&
+      !signal?.aborted
+    ) {
       cacheCommittedDraft(latest);
     }
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
@@ -429,7 +445,7 @@ const EditorBody = (
     props.imageId,
     applyLoadedDraft,
     cacheCommittedDraft,
-    (snapshot) => reloadLatestDraftAction(snapshot, 'autosave')
+    (snapshot, signal) => reloadLatestDraftAction(snapshot, 'autosave', signal)
   );
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),

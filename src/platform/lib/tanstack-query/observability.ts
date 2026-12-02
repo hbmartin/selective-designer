@@ -1,10 +1,18 @@
-import { getTelemetry } from '@/platform/telemetry';
+import { getTelemetry, type TelemetryMetricInput } from '@/platform/telemetry';
 import {
   deriveOperationMetadataFromKey,
   type OperationMetadata,
 } from '@/platform/telemetry/metadata';
 
 type OperationType = 'mutation' | 'query';
+
+const recordMetric = (input: TelemetryMetricInput) => {
+  try {
+    getTelemetry().recordMetric(input);
+  } catch {
+    // Metric delivery must leave the operation's result intact.
+  }
+};
 
 const isPromiseLike = <T>(value: T): value is T & Promise<Awaited<T>> =>
   value !== null &&
@@ -18,7 +26,7 @@ const recordOperationMetric = (
   durationMs: number,
   status: 'error' | 'success'
 ) => {
-  getTelemetry().recordMetric({
+  recordMetric({
     attributes: {
       ...metadata.attributes,
       status,
@@ -79,7 +87,7 @@ export const recordQueryCacheEvent = (
   status: 'error' | 'success'
 ) => {
   const metadata = deriveOperationMetadataFromKey(queryKey, operationType);
-  getTelemetry().recordMetric({
+  recordMetric({
     attributes: {
       ...metadata.attributes,
       status,

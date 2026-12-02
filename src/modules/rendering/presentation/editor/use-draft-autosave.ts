@@ -1,5 +1,11 @@
 import { useMutation } from '@tanstack/react-query';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { useStore } from 'zustand';
@@ -37,6 +43,7 @@ type SaveDraftOutcome =
 type ConflictReloadAttempt = {
   failure: DraftReloadFeedback;
   snapshot: DraftSnapshot;
+  signal: AbortSignal;
   outcome?: DraftReloadOutcome;
 };
 
@@ -50,7 +57,8 @@ export const useDraftAutosave = (
   applyLoadedDraft: ApplyLoadedDraft,
   cacheCommittedDraft: (draft: Draft) => void,
   reloadConflictDraftAction: (
-    snapshot: DraftSnapshot
+    snapshot: DraftSnapshot,
+    signal: AbortSignal
   ) => Promise<DraftReloadOutcome>
 ) => {
   const { t } = useTranslation(['rendering']);
@@ -61,10 +69,16 @@ export const useDraftAutosave = (
     renderingQueries.saveDraft()
   );
   const saveInFlight = useRef<Promise<SaveDraftOutcome> | null>(null);
+  const editorLifetime = useRef<AbortSignal | null>(null);
   const reloadInFlight = useRef<{
-    failure: DraftReloadFeedback;
+    attempt: ConflictReloadAttempt;
     promise: Promise<void>;
   } | null>(null);
+  useLayoutEffect(() => {
+    const lifetime = new AbortController();
+    editorLifetime.current = lifetime.signal;
+    return () => lifetime.abort();
+  }, []);
   const [failedReload, setFailedReload] = useState<DraftReloadFeedback | null>(
     null
   );
@@ -87,6 +101,10 @@ export const useDraftAutosave = (
     result: DraftReloadOutcome
   ): DraftReloadOutcome => {
     if (attempt.outcome) return attempt.outcome;
+    if (attempt.signal.aborted) {
+      attempt.outcome = { type: 'superseded' };
+      return attempt.outcome;
+    }
     const { failure, snapshot } = attempt;
     const current = store.getState();
     const ownsFailure = failedReloadRef.current === failure;
@@ -131,22 +149,30 @@ export const useDraftAutosave = (
       stage: 'unexpected',
       revision: attempt.snapshot.revision,
     });
-    notifyDraftRecovery(() =>
-      frontendLogger.error('rendering.draft.reload.error', {
-        error,
-        details: { outcome: outcome.type, source: 'autosave' },
-      })
-    );
+    if (!attempt.signal.aborted) {
+      notifyDraftRecovery(() =>
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: outcome.type, source: 'autosave' },
+        })
+      );
+    }
     return outcome;
   };
   const reload = useMutation({
     mutationKey: [...renderingQueries.all(), 'reloadConflictDraft'],
+    networkMode: 'always',
     mutationFn: async (
       attempt: ConflictReloadAttempt
     ): Promise<DraftReloadOutcome> => {
+      if (attempt.signal.aborted)
+        return finishConflictReload(attempt, { type: 'superseded' });
       let outcome: DraftReloadOutcome;
       try {
-        outcome = await reloadConflictDraftAction(attempt.snapshot);
+        outcome = await reloadConflictDraftAction(
+          attempt.snapshot,
+          attempt.signal
+        );
       } catch (error) {
         return finishUnexpectedReload(attempt, error);
       }
@@ -178,8 +204,8 @@ export const useDraftAutosave = (
         editSet: state.editSet,
         revision: state.revision,
       });
+      cacheCommittedDraft(response.draft);
       if (response.type === 'saved') {
-        cacheCommittedDraft(response.draft);
         store.getState().markSaved(response.draft.revision, savingVersion);
         return { type: 'settled' };
       }
@@ -196,7 +222,6 @@ export const useDraftAutosave = (
         return { type: 'conflict_reload_failed' };
       }
       if (outcome.type === 'applied') {
-        cacheCommittedDraft(response.draft);
         notifyDraftRecovery(() =>
           toast.info(t('rendering:editor.draftReloaded'))
         );
@@ -220,15 +245,22 @@ export const useDraftAutosave = (
   ]);
 
   const retryConflictReloadAction = (): Promise<void> => {
+    const signal = editorLifetime.current;
     const failure = failedReloadRef.current;
     const { version, savedVersion, revision } = store.getState();
-    if (failure?.revision !== revision) return Promise.resolve();
-    if (reloadInFlight.current?.failure === failure) {
-      return reloadInFlight.current.promise;
+    if (!signal || signal.aborted || failure?.revision !== revision)
+      return Promise.resolve();
+    const inFlight = reloadInFlight.current;
+    if (
+      inFlight?.attempt.failure === failure &&
+      inFlight.attempt.signal === signal
+    ) {
+      return inFlight.promise;
     }
     const attempt: ConflictReloadAttempt = {
       failure,
       snapshot: { version, savedVersion, revision },
+      signal,
     };
     const promise = (async () => {
       try {
@@ -241,7 +273,7 @@ export const useDraftAutosave = (
       if (reloadInFlight.current?.promise === promise)
         reloadInFlight.current = null;
     });
-    reloadInFlight.current = { failure, promise };
+    reloadInFlight.current = { attempt, promise };
     return promise;
   };
 
