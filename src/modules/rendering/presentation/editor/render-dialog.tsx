@@ -116,6 +116,7 @@ export const RenderDialog = (props: {
   const isBusy = isPending || props.autosaveRecovery?.isReloading === true;
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
+  const seenConflictReviewLoadVersion = useRef<number | null>(null);
   const pendingRejectionToast = useRef<{
     id: symbol;
     type: SubmissionRejection;
@@ -133,6 +134,16 @@ export const RenderDialog = (props: {
     (draftChanged ||
       reviewLoadVersion === props.draftLoadVersion ||
       shouldReviewConflictReload);
+  useLayoutEffect(() => {
+    if (props.open && showDraftNotice && shouldReviewConflictReload) {
+      seenConflictReviewLoadVersion.current = props.draftLoadVersion;
+    }
+  }, [
+    props.open,
+    props.draftLoadVersion,
+    showDraftNotice,
+    shouldReviewConflictReload,
+  ]);
   const inputs = hashKey([
     props.editSet,
     batch && {
@@ -291,11 +302,12 @@ export const RenderDialog = (props: {
   };
 
   const retryReload = () => {
+    if (props.autosaveRecovery?.failure) {
+      if (!actionInFlight.current && !isBusy)
+        void props.autosaveRecovery.reloadAction();
+      return;
+    }
     runAction(async () => {
-      if (props.autosaveRecovery?.failure) {
-        await props.autosaveRecovery.reloadAction();
-        return;
-      }
       let flushed: FlushDraftOutcome;
       try {
         flushed = await props.flushAction(props.draftVersion);
@@ -310,6 +322,11 @@ export const RenderDialog = (props: {
 
   const changeOpen = (open: boolean) => {
     if (!open) {
+      const seenConflictReview = seenConflictReviewLoadVersion.current;
+      if (seenConflictReview !== null) {
+        setReviewedConflictLoadVersion(seenConflictReview);
+        seenConflictReviewLoadVersion.current = null;
+      }
       dialogSession.current += 1;
       pendingRejectionToast.current?.show();
       setDraftChanged(false);

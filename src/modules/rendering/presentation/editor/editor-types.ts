@@ -38,6 +38,7 @@ export type DraftReloadOutcome =
 export type DraftReloadFeedback = DraftReloadFailure & {
   attempt: number;
   repeated: boolean;
+  retrySuperseded?: true;
 };
 
 export const ITEM_DRAG_TYPE = 'application/x-selective-designer-item';

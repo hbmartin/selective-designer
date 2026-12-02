@@ -17,7 +17,6 @@ import {
   useReducer,
   useRef,
   useState,
-  useTransition,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
@@ -67,6 +66,7 @@ import {
   PROMPT_MAX_LENGTH,
 } from '../../domain/edit-set';
 import type { Draft } from '../../domain/render';
+import { renderDraftGet } from '../../server';
 
 const EditorCanvas = lazy(async () => ({
   default: (await import('./editor-canvas')).EditorCanvas,
@@ -292,9 +292,8 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [conflictReloadPending, startConflictReload] = useTransition();
-  const draftStatus = useRef<HTMLSpanElement>(null);
-  const reloadButtonRef = useDraftReloadFocus(draftStatus, !renderOpen);
+  const notesField = useRef<HTMLTextAreaElement>(null);
+  const reloadButtonRef = useDraftReloadFocus(notesField, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
     (draft, origin) => {
@@ -338,16 +337,31 @@ const EditorBody = (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave'
   ): Promise<DraftReloadOutcome> => {
+    const draftQuery = renderingQueries.draft({
+      scopeKey,
+      imageId: props.imageId,
+    });
     let latest: Draft;
     try {
-      latest = await queryClient.fetchQuery({
-        ...renderingQueries.draft({ scopeKey, imageId: props.imageId }),
-        staleTime: 0,
-      });
-    } catch {
-      return matchesDraftSnapshot(store.getState(), snapshot)
+      // Different autosave conflicts need independent reads, even if an older retry is still pending.
+      latest =
+        origin === 'autosave'
+          ? await renderDraftGet({ data: { imageId: props.imageId } })
+          : await queryClient.fetchQuery({ ...draftQuery, staleTime: 0 });
+    } catch (error) {
+      const outcome: DraftReloadOutcome = matchesDraftSnapshot(
+        store.getState(),
+        snapshot
+      )
         ? { type: 'reload_failed', stage: 'fetch', revision: snapshot.revision }
         : { type: 'superseded' };
+      if (origin === 'autosave') {
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: outcome.type, source: origin },
+        });
+      }
+      return outcome;
     }
     const current = store.getState();
     if (!matchesDraftSnapshot(current, snapshot)) return { type: 'superseded' };
@@ -381,6 +395,19 @@ const EditorBody = (
         revision: snapshot.revision,
       };
     }
+    if (outcome.type === 'applied' && origin === 'autosave') {
+      try {
+        queryClient.setQueryData(draftQuery.queryKey, (cached) =>
+          cached && cached.revision > latest.revision ? cached : latest
+        );
+      } catch (error) {
+        // A cache notification failure cannot undo an applied editor draft.
+        frontendLogger.error('rendering.draft.reload.error', {
+          error,
+          details: { outcome: 'applied', source: origin },
+        });
+      }
+    }
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
   };
   const autosave = useDraftAutosave(
@@ -389,9 +416,6 @@ const EditorBody = (
     applyLoadedDraft,
     (snapshot) => reloadLatestDraftAction(snapshot, 'autosave')
   );
-  const retryConflictReload = () =>
-    startConflictReload(autosave.retryConflictReloadAction);
-
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),
     [props.items]
@@ -503,10 +527,8 @@ const EditorBody = (
             <Redo2Icon />
           </Button>
           <span
-            ref={draftStatus}
             className="ml-auto text-xs text-muted-foreground"
             aria-live="polite"
-            tabIndex={-1}
             data-testid="draft-status"
           >
             {status}
@@ -516,8 +538,8 @@ const EditorBody = (
           <div className="flex flex-col items-start gap-2 text-sm">
             <DraftReloadNotice
               failure={autosave.conflictReloadFailure}
-              loading={conflictReloadPending || autosave.isReloadingConflict}
-              onReload={retryConflictReload}
+              loading={autosave.isReloadingConflict}
+              onReload={() => void autosave.retryConflictReloadAction()}
               replacesUnsavedChanges
               ref={reloadButtonRef}
             />
@@ -773,6 +795,7 @@ const EditorBody = (
         <label className="flex flex-col gap-1 text-sm">
           <span className="font-medium">{t('rendering:prompt.label')}</span>
           <Textarea
+            ref={notesField}
             value={editSet.prompt}
             rows={3}
             placeholder={t('rendering:prompt.placeholder')}
