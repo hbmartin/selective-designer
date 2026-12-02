@@ -86,8 +86,8 @@ const placementUnavailable =
 const draftChanged = 'The draft changed. Review it and render again.';
 const reloadFailed = 'Could not load the latest draft.';
 const applyReloadFailed = 'Could not update the editor with the latest draft.';
-const retryApplyReloadFailed =
-  'Still couldn’t update the editor with the latest draft.';
+const unexpectedReloadFailed = 'Could not reload the draft.';
+const retryUnexpectedReloadFailed = 'Still couldn’t reload the draft.';
 const staleDraftRejection =
   'The render didn’t start because the draft changed.';
 const missingPlacementRejection =
@@ -99,6 +99,30 @@ const watchInfoToasts = () => {
     info.mockRestore();
   });
   return info;
+};
+
+const watchReloadErrors = () => {
+  const spy = vi.spyOn(frontendLogger, 'error').mockImplementation(() => {});
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  return spy;
+};
+
+const throwOnNextDraftLoad = async (error: Error) => {
+  const actual = await vi.importActual<
+    typeof import('@/modules/rendering/presentation/editor/draft-store')
+  >('@/modules/rendering/presentation/editor/draft-store');
+  vi.mocked(createDraftStore).mockImplementationOnce((seed) => {
+    const store = actual.createDraftStore(seed);
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.loadVersion === previous.loadVersion) return;
+      unsubscribe();
+      throw error;
+    });
+    onTestFinished(unsubscribe);
+    return store;
+  });
 };
 
 beforeEach(async () => {
@@ -365,19 +389,14 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
     const info = watchInfoToasts();
     const failure = new Error('Unexpected draft comparison failure');
     const errorToast = vi.spyOn(toast, 'error');
-    const logError = vi
-      .spyOn(frontendLogger, 'error')
-      .mockImplementation(() => {});
+    const logError = watchReloadErrors();
     const fetchQuery = vi.spyOn(client, 'fetchQuery');
     onTestFinished(() => {
       fetchQuery.mockRestore();
-      logError.mockRestore();
       errorToast.mockRestore();
     });
     const retry = dialog.getByRole('button', { name: 'Reload draft' });
     const alert = dialog.getByRole('alert');
-    const failureMessage =
-      action === 'retry' ? retryApplyReloadFailed : applyReloadFailed;
     const close = dialog.getByRole('button', { name: 'Close' });
     const loading = Promise.withResolvers<Draft>();
     rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
@@ -403,16 +422,19 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
     await vi.waitFor(() =>
       expect(logError).toHaveBeenCalledExactlyOnceWith(
         'rendering.draft.reload.error',
-        { error: failure, details: { outcome: 'reload_failed' } }
+        {
+          error: failure,
+          details: { outcome: 'reload_failed', source: 'editor' },
+        }
       )
     );
     if (action !== 'dismissed submission') {
-      await expect.element(alert).toHaveTextContent(failureMessage);
+      await expect.element(alert).toHaveTextContent(applyReloadFailed);
       await expect.element(confirm).toBeDisabled();
       await close.click();
     }
     await openRender.click();
-    await expect.element(alert).toHaveTextContent(failureMessage);
+    await expect.element(alert).toHaveTextContent(applyReloadFailed);
     await expect.element(confirm).toBeDisabled();
     await expect.element(retry).toBeEnabled();
     expect(rpc.single).toHaveBeenCalledOnce();
@@ -438,22 +460,8 @@ it.each(['submission', 'dismissed submission', 'retry'] as const)(
 it('uses the applied draft when a store listener throws before React is notified', async () => {
   const info = watchInfoToasts();
   const failure = new Error('Reload listener failed');
-  const logError = vi
-    .spyOn(frontendLogger, 'error')
-    .mockImplementation(() => {});
-  const actual = await vi.importActual<
-    typeof import('@/modules/rendering/presentation/editor/draft-store')
-  >('@/modules/rendering/presentation/editor/draft-store');
-  vi.mocked(createDraftStore).mockImplementationOnce((seed) => {
-    const store = actual.createDraftStore(seed);
-    const unsubscribe = store.subscribe((state, previous) => {
-      if (state.loadVersion === previous.loadVersion) return;
-      unsubscribe();
-      throw failure;
-    });
-    onTestFinished(unsubscribe);
-    return store;
-  });
+  const logError = watchReloadErrors();
+  await throwOnNextDraftLoad(failure);
 
   const { client, onSubmitted } = await mountEditor();
   const latest = draft(2, { ...initial.editSet, prompt: 'Other tab notes' });
@@ -463,7 +471,6 @@ it('uses the applied draft when a store listener throws before React is notified
     .mockResolvedValueOnce(latest);
   onTestFinished(() => {
     fetchQuery.mockRestore();
-    logError.mockRestore();
   });
   rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
   const notes = page.getByRole('textbox', { name: 'Notes for every model' });
@@ -478,7 +485,7 @@ it('uses the applied draft when a store listener throws before React is notified
   await expect.element(confirm).toBeEnabled();
   expect(logError).toHaveBeenCalledExactlyOnceWith(
     'rendering.draft.reload.error',
-    { error: failure, details: { outcome: 'applied' } }
+    { error: failure, details: { outcome: 'applied', source: 'editor' } }
   );
   expect(noteInput.value).toBe(latest.editSet.prompt);
   expect(info).not.toHaveBeenCalled();
@@ -492,21 +499,22 @@ it('uses the applied draft when a store listener throws before React is notified
   });
 });
 
-it.each(['current', 'superseded'] as const)(
-  'contains an unexpected reload action rejection for a %s retry',
+it.each(['current', 'superseded', 'new revision'] as const)(
+  'reports the correct failure for a %s retry',
   async (scenario) => {
     const client = new QueryClient();
     const onSubmitted = vi.fn();
     const failure = new Error('Reload callback rejected');
-    const logError = vi
-      .spyOn(frontendLogger, 'error')
-      .mockImplementation(() => {});
+    const logError = watchReloadErrors();
     const errorToast = vi.spyOn(toast, 'error');
     onTestFinished(() => {
-      logError.mockRestore();
       errorToast.mockRestore();
     });
     let current = { version: 0, revision: 1 };
+    const flushAction = vi.fn(async () => ({
+      type: 'ready' as const,
+      snapshot: current,
+    }));
     const reloading = Promise.withResolvers<DraftReloadOutcome>();
     const reloadDraftAction = vi
       .fn<(snapshot: typeof current) => Promise<DraftReloadOutcome>>()
@@ -527,7 +535,7 @@ it.each(['current', 'superseded'] as const)(
           draftVersion={current.version}
           draftLoadVersion={current.version}
           items={new Map()}
-          flushAction={async () => ({ type: 'ready', snapshot: current })}
+          flushAction={flushAction}
           isCurrentDraftSnapshot={(snapshot) =>
             snapshot.version === current.version &&
             snapshot.revision === current.revision
@@ -543,12 +551,31 @@ it.each(['current', 'superseded'] as const)(
     const alert = dialog.getByRole('alert');
     const retry = dialog.getByRole('button', { name: 'Reload draft' });
     await expect.element(alert).toHaveTextContent(reloadFailed);
+    const originalAlert = alert.element();
+    const flushing =
+      Promise.withResolvers<Awaited<ReturnType<typeof flushAction>>>();
+    if (scenario === 'new revision')
+      flushAction.mockReturnValueOnce(flushing.promise);
     await retry.click();
     await expect.element(retry).toHaveAttribute('aria-busy', 'true');
     await expect.element(retry).toHaveFocus();
 
-    if (scenario === 'superseded') {
+    if (scenario === 'new revision') {
       current = { version: 1, revision: 2 };
+      await view.rerender(editor());
+      flushing.resolve({ type: 'ready', snapshot: current });
+      reloading.resolve({ type: 'reload_failed', stage: 'fetch', revision: 2 });
+      await expect.element(originalAlert).not.toBeInTheDocument();
+      await expect.element(alert).toHaveTextContent(reloadFailed);
+      await expect.element(confirm).toBeDisabled();
+      expect(reloadDraftAction).toHaveBeenLastCalledWith(current);
+      expect(logError).not.toHaveBeenCalled();
+      expect(errorToast).not.toHaveBeenCalled();
+      return;
+    }
+
+    if (scenario === 'superseded') {
+      current = { version: 1, revision: 1 };
       await view.rerender(editor());
     }
     reloading.reject(failure);
@@ -558,12 +585,18 @@ it.each(['current', 'superseded'] as const)(
         'rendering.draft.reload.error',
         {
           error: failure,
-          details: { outcome },
+          details: { outcome, source: 'dialog' },
         }
       )
     );
 
     if (scenario === 'superseded') {
+      await expect.element(retry).toBeEnabled();
+      await expect.element(alert).toHaveTextContent(reloadFailed);
+      expect(alert.element()).toBe(originalAlert);
+      await expect.element(confirm).toBeDisabled();
+      current = { version: 2, revision: 2 };
+      await view.rerender(editor());
       await expect.element(alert).not.toBeInTheDocument();
       await expect.element(confirm).toBeEnabled();
       await confirm.click();
@@ -574,7 +607,7 @@ it.each(['current', 'superseded'] as const)(
         data: { imageId, revision: 2 },
       });
     } else {
-      await expect.element(alert).toHaveTextContent(retryApplyReloadFailed);
+      await expect.element(alert).toHaveTextContent(unexpectedReloadFailed);
       await expect.element(confirm).toBeDisabled();
       await expect.element(retry).toHaveFocus();
       const previousAlert = alert.element();
@@ -585,7 +618,9 @@ it.each(['current', 'superseded'] as const)(
       await user.keyboard('{Enter}');
       await vi.waitFor(() => expect(logError).toHaveBeenCalledTimes(2));
       await expect.element(previousAlert).not.toBeInTheDocument();
-      await expect.element(alert).toHaveTextContent(retryApplyReloadFailed);
+      await expect
+        .element(alert)
+        .toHaveTextContent(retryUnexpectedReloadFailed);
       await expect.element(retry).toHaveFocus();
       await expect.element(confirm).toBeDisabled();
       expect(rpc.single).toHaveBeenCalledOnce();
@@ -733,7 +768,15 @@ it('checks the plan again after reloading an identical edit set', async () => {
   await expect.element(confirm).toBeEnabled();
 });
 
-it('drops a failed recovery block after autosave loads the latest draft', async () => {
+it('resyncs the editor after an autosave conflict interrupts store notifications', async () => {
+  const failure = new Error('Autosave conflict listener failed');
+  const logError = watchReloadErrors();
+  const info = watchInfoToasts();
+  const errorToast = vi.spyOn(toast, 'error');
+  onTestFinished(() => {
+    errorToast.mockRestore();
+  });
+  await throwOnNextDraftLoad(failure);
   await mountEditor();
   rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
   rpc.draft.mockRejectedValueOnce(new Error('Draft unavailable'));
@@ -742,13 +785,36 @@ it('drops a failed recovery block after autosave loads the latest draft', async 
   await expect.element(dialog.getByRole('alert')).toBeVisible();
   await dialog.getByRole('button', { name: 'Close' }).click();
 
-  rpc.save.mockResolvedValueOnce({
-    type: 'conflict',
-    draft: draft(2, initial.editSet),
-  });
+  const latest = draft(2, { ...initial.editSet, prompt: 'Other tab notes' });
+  rpc.save.mockResolvedValueOnce({ type: 'conflict', draft: latest });
   const notes = page.getByRole('textbox', { name: 'Notes for every model' });
   await notes.fill('Local note');
-  await expect.element(notes).toHaveValue('');
+  await expect.element(notes).toHaveValue(latest.editSet.prompt);
+  await vi.waitFor(() =>
+    expect(info).toHaveBeenLastCalledWith(
+      i18n.t('rendering:editor.draftReloaded')
+    )
+  );
+  expect(logError).toHaveBeenCalledExactlyOnceWith(
+    'rendering.draft.reload.error',
+    {
+      error: failure,
+      details: { outcome: 'applied', source: 'autosave' },
+    }
+  );
+  expect(errorToast).not.toHaveBeenCalled();
+
+  await notes.fill('Follow-up note');
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2), {
+    timeout: 2500,
+  });
+  expect(rpc.save).toHaveBeenLastCalledWith({
+    data: {
+      imageId,
+      revision: 2,
+      editSet: { ...latest.editSet, prompt: 'Follow-up note' },
+    },
+  });
   await openRender.click();
   await expect.element(dialog.getByRole('alert')).not.toBeInTheDocument();
   await expect.element(confirm).toBeEnabled();

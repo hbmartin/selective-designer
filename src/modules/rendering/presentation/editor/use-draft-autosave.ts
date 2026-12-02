@@ -8,6 +8,7 @@ import type { ImageId } from '@/modules/kernel/domain/ids';
 
 import type { DraftStore } from './draft-store';
 import { renderingQueries } from '../wired-queries';
+import type { Draft } from '../../domain/render';
 
 const AUTOSAVE_DELAY_MS = 800;
 
@@ -15,12 +16,23 @@ export type DraftSubmissionSnapshot = { version: number; revision: number };
 export type FlushDraftOutcome =
   | { type: 'ready'; snapshot: DraftSubmissionSnapshot }
   | { type: 'draft_changed' };
+export type ApplyLoadedDraft = (
+  draft: Pick<Draft, 'editSet' | 'revision'>,
+  source: 'editor' | 'autosave'
+) =>
+  | { type: 'applied'; loadVersion: number }
+  | { type: 'reload_failed'; error: unknown }
+  | { type: 'superseded' };
 
 /**
  * Debounced autosave against the draft revision. A conflict (another tab
  * saved first) replaces the local draft with the stored one.
  */
-export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
+export const useDraftAutosave = (
+  store: DraftStore,
+  imageId: ImageId,
+  applyLoadedDraft: ApplyLoadedDraft
+) => {
   const { t } = useTranslation(['rendering']);
   const version = useStore(store, (state) => state.version);
   const savedVersion = useStore(store, (state) => state.savedVersion);
@@ -47,8 +59,11 @@ export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
         store.getState().markSaved(response.draft.revision, savingVersion);
         return;
       }
-      store.getState().load(response.draft);
-      toast.info(t('rendering:editor.draftReloaded'));
+      const outcome = applyLoadedDraft(response.draft, 'autosave');
+      if (outcome.type === 'reload_failed') throw outcome.error;
+      if (outcome.type === 'applied') {
+        toast.info(t('rendering:editor.draftReloaded'));
+      }
     })();
     inFlight.current = attempt;
     try {
@@ -56,7 +71,7 @@ export const useDraftAutosave = (store: DraftStore, imageId: ImageId) => {
     } finally {
       if (inFlight.current === attempt) inFlight.current = null;
     }
-  }, [imageId, saveDraft, store, t]);
+  }, [applyLoadedDraft, imageId, saveDraft, store, t]);
 
   const flushAction = async (
     expectedVersion: number
