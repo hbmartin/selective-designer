@@ -5,15 +5,7 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { AlertTriangleIcon, CheckIcon, MinusCircleIcon } from 'lucide-react';
-import {
-  type RefCallback,
-  useCallback,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useTransition,
-} from 'react';
+import { useId, useLayoutEffect, useRef, useState, useTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -45,6 +37,7 @@ import type {
   DraftSubmissionSnapshot,
   FlushDraftOutcome,
 } from './use-draft-autosave';
+import { useDraftReloadFocus } from './use-draft-reload-focus';
 import { renderingQueries } from '../wired-queries';
 import {
   type EditSet,
@@ -78,10 +71,11 @@ export const RenderDialog = (props: {
     snapshot: DraftSubmissionSnapshot
   ) => Promise<DraftReloadOutcome>;
   autosaveRecovery?: {
-    failure: DraftReloadFeedback;
-    pending: boolean;
-    onReload: () => void;
-  } | null;
+    failure: DraftReloadFeedback | null;
+    isReloading: boolean;
+    reloadAction: () => Promise<void>;
+    reviewLoadVersion: number | null;
+  };
   onSubmitted: (renderIds: string[]) => void;
 }) => {
   const { t } = useTranslation(['rendering']);
@@ -108,6 +102,8 @@ export const RenderDialog = (props: {
   const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
     null
   );
+  const [reviewedConflictLoadVersion, setReviewedConflictLoadVersion] =
+    useState<number | null>(null);
   const [failedReload, setFailedReload] = useState<DraftReloadFeedback | null>(
     null
   );
@@ -117,19 +113,37 @@ export const RenderDialog = (props: {
   } | null>(null);
   const [repeatInputs, setRepeatInputs] = useState<string | null>(null);
   const [isPending, startAction] = useTransition();
+  const isBusy = isPending || props.autosaveRecovery?.isReloading === true;
   const actionInFlight = useRef(false);
   const dialogSession = useRef(0);
+  const seenConflictReviewLoadVersion = useRef<number | null>(null);
   const pendingRejectionToast = useRef<{
     id: symbol;
     type: SubmissionRejection;
     show: () => void;
   } | null>(null);
+  const conflictFailure = props.autosaveRecovery?.failure;
   const reloadFailure =
-    props.autosaveRecovery?.failure ??
+    conflictFailure ??
     (failedReload?.revision === props.draftRevision ? failedReload : null);
+  const shouldReviewConflictReload =
+    props.autosaveRecovery?.reviewLoadVersion === props.draftLoadVersion &&
+    reviewedConflictLoadVersion !== props.draftLoadVersion;
   const showDraftNotice =
     !reloadFailure &&
-    (draftChanged || reviewLoadVersion === props.draftLoadVersion);
+    (draftChanged ||
+      reviewLoadVersion === props.draftLoadVersion ||
+      shouldReviewConflictReload);
+  useLayoutEffect(() => {
+    if (props.open && showDraftNotice && shouldReviewConflictReload) {
+      seenConflictReviewLoadVersion.current = props.draftLoadVersion;
+    }
+  }, [
+    props.open,
+    props.draftLoadVersion,
+    showDraftNotice,
+    shouldReviewConflictReload,
+  ]);
   const inputs = hashKey([
     props.editSet,
     batch && {
@@ -146,27 +160,11 @@ export const RenderDialog = (props: {
   const renderButton = useRef<HTMLButtonElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
   const dialogContent = useRef<HTMLDivElement>(null);
-  const focusedReloadButtonRemoved = useRef(false);
-  const reloadButtonRef = useCallback<RefCallback<HTMLButtonElement>>(
-    (button) => {
-      if (!button) return;
-      return () => {
-        focusedReloadButtonRemoved.current =
-          button.ownerDocument.activeElement === button;
-      };
-    },
-    []
+  const reloadButtonRef = useDraftReloadFocus(
+    dialogTitle,
+    props.open,
+    dialogContent
   );
-  useLayoutEffect(() => {
-    if (!focusedReloadButtonRemoved.current) return;
-    focusedReloadButtonRemoved.current = false;
-    const title = dialogTitle.current;
-    if (!props.open || !title) return;
-    const { activeElement, body } = title.ownerDocument;
-    if (activeElement === body || activeElement === dialogContent.current) {
-      title.focus();
-    }
-  });
   useLayoutEffect(() => {
     if (confirmingRepeat) repeatNotice.current?.focus();
   }, [confirmingRepeat]);
@@ -292,7 +290,7 @@ export const RenderDialog = (props: {
   };
 
   const runAction = (action: () => Promise<void>) => {
-    if (actionInFlight.current || isPending) return;
+    if (actionInFlight.current || isBusy) return;
     actionInFlight.current = true;
     startAction(async () => {
       try {
@@ -304,6 +302,11 @@ export const RenderDialog = (props: {
   };
 
   const retryReload = () => {
+    if (props.autosaveRecovery?.failure) {
+      if (!actionInFlight.current && !isBusy)
+        void props.autosaveRecovery.reloadAction();
+      return;
+    }
     runAction(async () => {
       let flushed: FlushDraftOutcome;
       try {
@@ -319,6 +322,11 @@ export const RenderDialog = (props: {
 
   const changeOpen = (open: boolean) => {
     if (!open) {
+      const seenConflictReview = seenConflictReviewLoadVersion.current;
+      if (seenConflictReview !== null) {
+        setReviewedConflictLoadVersion(seenConflictReview);
+        seenConflictReviewLoadVersion.current = null;
+      }
       dialogSession.current += 1;
       pendingRejectionToast.current?.show();
       setDraftChanged(false);
@@ -345,7 +353,7 @@ export const RenderDialog = (props: {
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
-    if (!canSubmit || isPending || actionInFlight.current) return;
+    if (!canSubmit || isBusy || actionInFlight.current) return;
     if (matchingAccepted && !repeat) {
       setRepeatInputs(inputs);
       return;
@@ -369,6 +377,8 @@ export const RenderDialog = (props: {
         if (flushed.type === 'conflict_reload_failed') return;
         if (inputs !== currentInputs.current) return;
         setReviewLoadVersion(null);
+        if (shouldReviewConflictReload)
+          setReviewedConflictLoadVersion(props.draftLoadVersion);
         const { snapshot } = flushed;
         const input = { imageId: props.imageId, revision: snapshot.revision };
         const outcome = batch
@@ -438,7 +448,7 @@ export const RenderDialog = (props: {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={isPending}
+                disabled={isBusy}
                 onClick={() => {
                   changeOpen(false);
                   props.onSubmitted(visibleAccepted.renderIds);
@@ -466,7 +476,7 @@ export const RenderDialog = (props: {
                 <Button
                   onClick={() => confirm(true)}
                   aria-describedby={repeatNoticeId}
-                  disabled={!canSubmit || isPending}
+                  disabled={!canSubmit || isBusy}
                 >
                   {t('rendering:render.confirmRepeat')}
                 </Button>
@@ -491,9 +501,9 @@ export const RenderDialog = (props: {
             {reloadFailure && (
               <DraftReloadNotice
                 failure={reloadFailure}
-                loading={isPending || !!props.autosaveRecovery?.pending}
-                onReload={props.autosaveRecovery?.onReload ?? retryReload}
-                replacesUnsavedChanges={!!props.autosaveRecovery}
+                loading={isBusy}
+                onReload={retryReload}
+                replacesUnsavedChanges={!!conflictFailure}
                 ref={reloadButtonRef}
               />
             )}
@@ -506,6 +516,7 @@ export const RenderDialog = (props: {
               <Button
                 size="sm"
                 variant="secondary"
+                disabled={isBusy}
                 loading={plan.isFetching}
                 onClick={() => void plan.refetch()}
               >
@@ -599,7 +610,7 @@ export const RenderDialog = (props: {
                   <select
                     className={nativeSelectClass}
                     value={batch?.placementEditId ?? ''}
-                    disabled={isPending}
+                    disabled={isBusy}
                     onChange={(event) => {
                       const edit = placements.find(
                         (p) => p.id === event.target.value
@@ -628,10 +639,7 @@ export const RenderDialog = (props: {
                   </select>
                 </label>
                 {batch && (
-                  <fieldset
-                    className="flex flex-col gap-1"
-                    disabled={isPending}
-                  >
+                  <fieldset className="flex flex-col gap-1">
                     <legend className="text-xs text-muted-foreground">
                       {t('rendering:render.batchOptions')}
                     </legend>
@@ -639,6 +647,7 @@ export const RenderDialog = (props: {
                       <Checkbox
                         key={item.id}
                         checked={batch.optionItemIds.includes(item.id)}
+                        disabled={isBusy}
                         onCheckedChange={(checked) => {
                           const optionItemIds = checked
                             ? [...batch.optionItemIds, item.id].slice(
@@ -664,7 +673,7 @@ export const RenderDialog = (props: {
           {batch && (
             <Button
               variant="secondary"
-              disabled={isPending}
+              disabled={isBusy}
               onClick={() => {
                 setBatch(null);
                 setBatchNotice(null);
@@ -677,7 +686,7 @@ export const RenderDialog = (props: {
             ref={renderButton}
             onClick={() => confirm(false)}
             disabled={!canSubmit || confirmingRepeat}
-            loading={isPending || submit.isPending || submitBatch.isPending}
+            loading={isBusy || submit.isPending || submitBatch.isPending}
             data-testid="render-submit"
           >
             {batch && batch.optionItemIds.length < 2
