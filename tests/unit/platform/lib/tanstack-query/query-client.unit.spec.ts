@@ -202,6 +202,65 @@ describe('createAppQueryClient', () => {
     expect(recordMetric).not.toHaveBeenCalled();
   });
 
+  it.each(['query', 'mutation'] as const)(
+    'reports a %s error even when telemetry cannot inspect its key',
+    async (operationType) => {
+      const key = [
+        {
+          toJSON: () => 'serializable-key',
+          get unreadable(): never {
+            throw new Error('Metadata unavailable');
+          },
+        },
+      ];
+      const recordMetric = vi.fn();
+      setTelemetry({ ...createNoOpTelemetry(), recordMetric });
+      const logError = vi
+        .spyOn(frontendLogger, 'error')
+        .mockImplementation(() => {});
+      onTestFinished(() => logError.mockRestore());
+      const onError = vi.fn();
+      const client = createAppQueryClient({ onError });
+      const failure = { status: 401 };
+      const fail = async () => {
+        throw failure;
+      };
+      const request =
+        operationType === 'query'
+          ? client.fetchQuery({ queryKey: key, queryFn: fail })
+          : client
+              .getMutationCache()
+              .build(client, {
+                mutationKey: key,
+                mutationFn: fail,
+              })
+              .execute(undefined);
+
+      await expect(request).rejects.toBe(failure);
+      expect(onError).toHaveBeenCalledExactlyOnceWith(failure);
+      expect(logError).toHaveBeenCalledExactlyOnceWith(
+        `query.${operationType}.error`,
+        {
+          details: {
+            operationName: `${operationType}.anonymous`,
+            operationType,
+            status: 'error',
+          },
+          error: failure,
+        }
+      );
+      expect(recordMetric).toHaveBeenCalledExactlyOnceWith({
+        attributes: {
+          ...deriveOperationMetadataFromKey([], operationType).attributes,
+          status: 'error',
+        },
+        name: 'app.query.cache.event',
+        type: 'counter',
+        value: 1,
+      });
+    }
+  );
+
   it.each([
     'before the operation',
     'after invoking it',

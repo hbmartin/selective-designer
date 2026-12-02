@@ -308,13 +308,24 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const editorLifetime = useRef<AbortSignal | null>(null);
+  const editorRoot = useRef<HTMLDivElement>(null);
+  const editorLifetime = useRef<{ root: HTMLDivElement; signal: AbortSignal }>(
+    null
+  );
   useEffect(() => {
+    const root = editorRoot.current;
+    if (!root) return;
     const lifetime = new AbortController();
-    editorLifetime.current = lifetime.signal;
+    editorLifetime.current = { root, signal: lifetime.signal };
     return () => lifetime.abort();
   }, []);
-  const getReloadSignal = () => editorLifetime.current;
+  const getReloadSignal = () => {
+    const lifetime = editorLifetime.current;
+    // Suspense can clear the ref while hiding a root that is still connected.
+    return lifetime?.root.isConnected && !lifetime.signal.aborted
+      ? lifetime.signal
+      : null;
+  };
   const moveTool = useRef<HTMLButtonElement>(null);
   const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
@@ -381,10 +392,12 @@ const EditorBody = (
   const reloadLatestDraftAction = async (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave',
-    signal: AbortSignal
+    signal: AbortSignal | null,
+    refreshAfterRejection = false
   ): Promise<DraftReloadOutcome> => {
+    const isActive = () => signal !== null && getReloadSignal() === signal;
     const isCurrent = () =>
-      !signal.aborted && matchesDraftSnapshot(store.getState(), snapshot);
+      isActive() && matchesDraftSnapshot(store.getState(), snapshot);
     const failed = (
       stage: 'fetch' | 'apply' | 'unexpected'
     ): DraftReloadOutcome =>
@@ -392,7 +405,7 @@ const EditorBody = (
         ? { type: 'reload_failed', stage, revision: snapshot.revision }
         : { type: 'superseded' };
     const reportFailure = (error: unknown, outcome: DraftReloadOutcome) => {
-      if (signal.aborted) return;
+      if (!isActive()) return;
       notifyDraftRecovery(() =>
         frontendLogger.error('rendering.draft.reload.error', {
           error,
@@ -401,9 +414,15 @@ const EditorBody = (
       );
     };
 
-    if (!isCurrent()) return { type: 'superseded' };
-    if (!onlineManager.isOnline()) return failed('fetch');
     const input = { scopeKey, imageId: props.imageId };
+    const canonicalKey = renderingQueries.draft(input).queryKey;
+    if (
+      !isCurrent() &&
+      (!refreshAfterRejection || !queryClient.getQueryData(canonicalKey))
+    ) {
+      return { type: 'superseded' };
+    }
+    if (!onlineManager.isOnline()) return failed('fetch');
     let reading: Promise<Draft>;
     try {
       reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
@@ -421,9 +440,7 @@ const EditorBody = (
     let prepared: Pick<Draft, 'editSet' | 'revision'>;
     let changed: boolean;
     try {
-      const cached = queryClient.getQueryData(
-        renderingQueries.draft(input).queryKey
-      );
+      const cached = queryClient.getQueryData(canonicalKey);
       if (cached && cached.revision > latest.revision) latest = cached;
       const { editSet, revision } = latest;
       cacheCommittedDraft(latest);
@@ -503,7 +520,10 @@ const EditorBody = (
   );
 
   return (
-    <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+    <div
+      ref={editorRoot}
+      className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]"
+    >
       <div className="flex min-w-0 flex-col gap-2">
         {props.header}
         <div
@@ -863,11 +883,12 @@ const EditorBody = (
           flushAction={autosave.flushAction}
           isCurrentDraftSnapshot={isCurrentDraftSnapshot}
           getReloadSignal={getReloadSignal}
-          reloadDraftAction={(snapshot, signal) =>
+          reloadDraftAction={(snapshot, signal, trigger) =>
             reloadLatestDraftAction(
               { ...snapshot, savedVersion: snapshot.version },
               'editor',
-              signal
+              signal,
+              trigger === 'submission'
             )
           }
           autosaveRecovery={{
