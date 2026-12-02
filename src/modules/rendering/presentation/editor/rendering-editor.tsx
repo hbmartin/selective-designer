@@ -23,6 +23,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
+import { useHydrated } from '@/platform/hooks/use-hydrated';
+
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
 import { Button } from '@/platform/components/ui/button';
 import { Input } from '@/platform/components/ui/input';
@@ -291,6 +293,7 @@ const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
   const { t } = useTranslation(['rendering']);
+  const hydrated = useHydrated();
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
   const { store, source } = props;
@@ -611,6 +614,7 @@ const EditorBody = (
             className="ml-auto text-xs text-muted-foreground"
             aria-live="polite"
             data-testid="draft-status"
+            data-hydrated={hydrated}
           >
             {status}
           </span>
