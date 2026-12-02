@@ -35,7 +35,8 @@ export type DraftReloadOutcome =
   | { type: 'superseded' }
   | DraftReloadFailure;
 
-export type DraftReloadFeedback = DraftReloadFailure & {
+export type DraftReloadFeedback = Omit<DraftReloadFailure, 'stage'> & {
+  stage: DraftReloadFailure['stage'] | 'conflict';
   attempt: number;
   repeated: boolean;
   retrySuperseded?: true;

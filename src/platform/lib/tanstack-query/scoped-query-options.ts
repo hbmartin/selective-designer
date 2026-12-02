@@ -94,12 +94,12 @@ export function scopedEntityQueryOptions<
 export function serverMutationOptions<TData, TResult>(input: {
   mutationKey: readonly unknown[];
   mutationFn: (input: { data: TData }) => Promise<TResult>;
-}): MutationOptions<TResult, Error, TData> {
+}) {
   return {
     mutationKey: input.mutationKey,
-    mutationFn: (data) =>
+    mutationFn: (data: TData) =>
       observeQueryOperation(input.mutationKey, 'mutation', () =>
         input.mutationFn({ data })
       ),
-  };
+  } satisfies MutationOptions<TResult, Error, TData>;
 }

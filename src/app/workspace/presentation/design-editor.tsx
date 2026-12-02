@@ -34,6 +34,7 @@ import { segmentationQueries } from '@/modules/segmentation/client';
 export const DesignEditor = (props: {
   designId: DesignId;
   sourceImageId: ImageId;
+  allowOfflineLoopback?: boolean;
 }) => {
   const { t } = useTranslation(['rendering', 'segmentation']);
   const scopeKey = useCurrentScopeKey();
@@ -131,6 +132,8 @@ export const DesignEditor = (props: {
       <PageLayoutContent className="pb-20">
         <RenderingEditor
           imageId={props.sourceImageId}
+          allowOfflineLoopback={props.allowOfflineLoopback}
+          guardNavigation
           items={editorItems}
           regions={editorRegions}
           header={

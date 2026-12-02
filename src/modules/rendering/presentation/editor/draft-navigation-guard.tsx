@@ -1,0 +1,166 @@
+import { useBlocker } from '@tanstack/react-router';
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
+import { useTranslation } from 'react-i18next';
+import { match } from 'ts-pattern';
+
+import { Button } from '@/platform/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/platform/components/ui/dialog';
+
+import type { DraftStore } from './draft-store';
+import { whileRenderingServerReachable } from './rendering-connectivity';
+import type { FlushDraftOutcome } from './use-draft-autosave';
+
+type LeaveDecision = { resolve: (block: boolean) => void };
+type LeaveFailure = Exclude<FlushDraftOutcome['type'], 'ready'>;
+
+const sourceId = (search: object) =>
+  'sourceImageId' in search ? search.sourceImageId : undefined;
+
+export const DraftNavigationGuard = ({
+  store,
+  canReachServer,
+  flushAction,
+  discardUnsent,
+  onNavigationPendingChange,
+  isSaving,
+}: {
+  store: DraftStore;
+  canReachServer: () => boolean;
+  flushAction: (version: number) => Promise<FlushDraftOutcome>;
+  discardUnsent: () => void;
+  onNavigationPendingChange: (pending: boolean) => void;
+  isSaving: boolean;
+}) => {
+  const { t } = useTranslation(['rendering']);
+  const decision = useRef<LeaveDecision | null>(null);
+  const stayButton = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const [failure, setFailure] = useState<LeaveFailure | null>(null);
+  const [isPending, startTransition] = useTransition();
+  const isDirty = useCallback(() => {
+    const { version, savedVersion } = store.getState();
+    return version !== savedVersion;
+  }, [store]);
+
+  useBlocker({
+    enableBeforeUnload: isDirty,
+    shouldBlockFn: ({ current, next }) => {
+      if (decision.current) return true;
+      if (
+        (current.routeId === next.routeId &&
+          current.pathname === next.pathname &&
+          sourceId(current.search) === sourceId(next.search)) ||
+        !isDirty()
+      )
+        return false;
+      return new Promise<boolean>((resolve) => {
+        decision.current = { resolve };
+        onNavigationPendingChange(true);
+        setFailure(null);
+        setOpen(true);
+      });
+    },
+  });
+
+  useEffect(
+    () => () => {
+      decision.current?.resolve(true);
+      decision.current = null;
+      onNavigationPendingChange(false);
+    },
+    [onNavigationPendingChange]
+  );
+
+  const finish = (attempt: LeaveDecision, block: boolean) => {
+    if (decision.current !== attempt) return;
+    decision.current = null;
+    onNavigationPendingChange(false);
+    setOpen(false);
+    attempt.resolve(block);
+  };
+
+  const keepEditing = () => {
+    if (decision.current) finish(decision.current, true);
+  };
+
+  const saveAndLeave = () => {
+    const attempt = decision.current;
+    if (!attempt || isPending) return;
+    if (!isDirty()) {
+      finish(attempt, false);
+      return;
+    }
+    const { version } = store.getState();
+    setFailure(null);
+    startTransition(async () => {
+      let result: FlushDraftOutcome;
+      try {
+        result = await whileRenderingServerReachable(canReachServer, () =>
+          flushAction(version)
+        );
+      } catch {
+        result = { type: 'save_failed' };
+      }
+      if (decision.current !== attempt) return;
+      if (result.type === 'ready' && !isDirty()) finish(attempt, false);
+      else setFailure(result.type === 'ready' ? 'draft_changed' : result.type);
+    });
+  };
+
+  const errorMessage = match(failure)
+    .with('offline', () => t('rendering:editor.saveOffline'))
+    .with('save_failed', () => t('rendering:editor.saveFailed'))
+    .with('draft_changed', () => t('rendering:editor.leaveDraftChanged'))
+    .with('conflict_reload_failed', () => t('rendering:editor.leaveConflict'))
+    .with(null, () => null)
+    .exhaustive();
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) keepEditing();
+      }}
+    >
+      <DialogContent initialFocus={stayButton} hideCloseButton>
+        <DialogHeader>
+          <DialogTitle>{t('rendering:editor.leaveTitle')}</DialogTitle>
+          <DialogDescription>
+            {t('rendering:editor.leaveDescription')}
+          </DialogDescription>
+        </DialogHeader>
+        {isSaving && <p>{t('rendering:editor.leaveSaving')}</p>}
+        {errorMessage && (
+          <p className="text-destructive-text" role="alert">
+            {errorMessage}
+          </p>
+        )}
+        <DialogFooter className="flex-wrap">
+          <Button ref={stayButton} variant="ghost" onClick={keepEditing}>
+            {t('rendering:editor.leaveStay')}
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() => {
+              if (!decision.current) return;
+              discardUnsent();
+              finish(decision.current, false);
+            }}
+          >
+            {t('rendering:editor.leaveDiscard')}
+          </Button>
+          <Button loading={isPending} onClick={saveAndLeave}>
+            {t('rendering:editor.leaveSave')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+};
