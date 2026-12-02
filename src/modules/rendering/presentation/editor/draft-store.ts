@@ -24,6 +24,18 @@ export type DraftStoreState = {
 };
 
 export type DraftStore = ReturnType<typeof createDraftStore>;
+export type DraftSnapshot = Pick<
+  DraftStoreState,
+  'version' | 'savedVersion' | 'revision'
+>;
+
+export const matchesDraftSnapshot = (
+  current: DraftSnapshot,
+  snapshot: DraftSnapshot
+) =>
+  current.version === snapshot.version &&
+  current.savedVersion === snapshot.savedVersion &&
+  current.revision === snapshot.revision;
 
 /** Local draft with undo/redo; one store per editor instance. */
 export const createDraftStore = (initial: {
