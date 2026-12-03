@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 import {
@@ -27,27 +28,19 @@ const isPlaceholderStorageSecret = (value: string) =>
 const stripIpv6Brackets = (value: string) =>
   value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
 
-export const normalizeStorageHost = (value: string) => {
-  if (value.includes('://')) return value;
-
-  const [host = '', ...pathParts] = value.split('/');
-  const path = pathParts.length ? `/${pathParts.join('/')}` : '';
-  if (host.startsWith('::1:') && /^\d+$/.test(host.slice('::1:'.length))) {
-    return `[::1]:${host.slice('::1:'.length)}${path}`;
-  }
-  if ((host.match(/:/g) ?? []).length > 1 && !host.startsWith('[')) {
-    return `[${host}]${path}`;
-  }
-
-  return value;
-};
-
 const hostnameFromStorageHost = (value: string) => {
+  const [authority] = value.split('/', 1);
+  // Check the authority before URL parsing can reinterpret delimiters or ports.
+  if (
+    !authority ||
+    /[\s\\?#]/u.test(value) ||
+    value.includes('://') ||
+    !/^(?:\[[^\]]+\]|[^@:[\]]+)(?::\d+)?$/u.test(authority)
+  ) {
+    return undefined;
+  }
   try {
-    const url = value.includes('://')
-      ? value
-      : `http://${normalizeStorageHost(value)}`;
-    return new URL(url).hostname;
+    return stripIpv6Brackets(new URL(`http://${value}`).hostname);
   } catch {
     return undefined;
   }
@@ -55,9 +48,7 @@ const hostnameFromStorageHost = (value: string) => {
 
 export const isLocalStorageHost = (value: string) => {
   const hostname = hostnameFromStorageHost(value);
-  return hostname
-    ? LOCAL_STORAGE_HOSTS.has(stripIpv6Brackets(hostname))
-    : false;
+  return hostname !== undefined && LOCAL_STORAGE_HOSTS.has(hostname);
 };
 
 const storageEnvSchema = baseEnvSchema
@@ -71,9 +62,25 @@ const storageEnvSchema = baseEnvSchema
     S3_FORCE_PATH_STYLE: z.stringbool().default(false),
   })
   .superRefine((env, ctx) => {
+    const hostname = hostnameFromStorageHost(env.S3_HOST);
+    if (!hostname) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['S3_HOST'],
+        message:
+          'Use a host with an optional port and path, bracket IPv6 addresses, and set the protocol with S3_SECURE',
+      });
+    } else if (isIP(hostname) && !env.S3_FORCE_PATH_STYLE) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['S3_FORCE_PATH_STYLE'],
+        message: 'Set S3_FORCE_PATH_STYLE=true for IP addresses',
+      });
+    }
+
     if (!isProdRuntimeEnvironment(env)) return;
 
-    if (!env.S3_SECURE && !isLocalStorageHost(env.S3_HOST)) {
+    if (hostname && !env.S3_SECURE && !LOCAL_STORAGE_HOSTS.has(hostname)) {
       ctx.addIssue({
         code: 'custom',
         path: ['S3_SECURE'],

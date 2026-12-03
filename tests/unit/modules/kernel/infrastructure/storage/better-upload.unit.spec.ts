@@ -78,9 +78,16 @@ const storageConfig = ({ host = 'storage.example.test', secure = true } = {}) =>
     bucketName: 'test-bucket',
   });
 
-it.each(['::1:9000', '[::1]:9000'])(
-  'uploads to IPv6 loopback host %s',
-  async (host) => {
+it.each([
+  { host: '[::1]:9000', origin: 'http://[::1]:9000', prefix: '' },
+  {
+    host: '[fd00::5]:9000/storage',
+    origin: 'http://[fd00::5]:9000',
+    prefix: '/storage',
+  },
+])(
+  'uploads to the configured IPv6 endpoint $host',
+  async ({ host, origin, prefix }) => {
     storageConfig({ host, secure: false });
     const fetch = vi
       .fn()
@@ -97,8 +104,11 @@ it.each(['::1:9000', '[::1]:9000'])(
     const request = fetch.mock.calls[0]![0] as Request;
     const url = new URL(request.url);
     expect(request.method).toBe('PUT');
-    expect(url.origin).toBe('http://[::1]:9000');
-    expect(url.pathname).toBe('/test-bucket/e2e-fixtures/draft-navigation.png');
+    expect(url.origin).toBe(origin);
+    expect(url.pathname).toBe(
+      `${prefix}/test-bucket/e2e-fixtures/draft-navigation.png`
+    );
+    expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[a-f0-9]{64}$/);
   }
 );
 
