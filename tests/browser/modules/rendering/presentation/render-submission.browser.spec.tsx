@@ -1986,6 +1986,207 @@ it('suppresses a late save error after explicitly discarding the draft', async (
   expect(errorToast).not.toHaveBeenCalled();
 });
 
+const interruptDiscard = async (
+  history: ReturnType<typeof createMemoryHistory>
+) => {
+  const blockDeparture = vi.fn(() => true);
+  const unblock = history.block({
+    blockerFn: blockDeparture,
+    enableBeforeUnload: false,
+  });
+  onTestFinished(unblock);
+  history.push('/outside');
+  await page.getByRole('button', { name: 'Leave without saving' }).click();
+  await vi.waitFor(() => expect(blockDeparture).toHaveBeenCalledOnce());
+  unblock();
+  expect(history.location.pathname).toBe('/edit');
+};
+
+const retainedNote = 'Keep this note if the editor stays open';
+
+const discardOffline = async (elapsedOffline: number) => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  const status = page.getByTestId('draft-status');
+  await expect.element(notes).toBeVisible();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    onlineManager.setOnline(false);
+    await notes.fill(retainedNote);
+    await expect.element(status).toHaveTextContent('Unsaved changes');
+    await vi.advanceTimersByTimeAsync(elapsedOffline);
+    await interruptDiscard(history);
+    onlineManager.setOnline(true);
+    await vi.advanceTimersByTimeAsync(800);
+    expect(rpc.save).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.element(notes).toHaveValue(retainedNote);
+  await expect.element(status).toHaveTextContent('Unsaved changes');
+  return { history, notes, status };
+};
+
+it('resumes a paused debounce by editing after an interrupted discard', async () => {
+  const { notes, status } = await discardOffline(0);
+  await notes.fill('Keep the newer note');
+  await expect
+    .element(status.and(page.getByText('Saved', { exact: true })))
+    .toBeVisible();
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: 'Keep the newer note' },
+    },
+  });
+});
+
+it('saves and leaves after an interrupted discard of an offline draft', async () => {
+  const { history } = await discardOffline(800);
+  history.push('/outside');
+  await page.getByRole('button', { name: 'Save and leave' }).click();
+  await expect
+    .element(page.getByRole('heading', { name: 'Outside the editor' }))
+    .toBeVisible();
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: retainedNote },
+    },
+  });
+});
+
+it('only dispatches the new edit when a save was queued before an interrupted discard', async () => {
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  onTestFinished(() => release.resolve());
+  const onMutate = vi.fn().mockImplementationOnce(() => {
+    queued.resolve();
+    return release.promise;
+  });
+  const client = new QueryClient({
+    mutationCache: new MutationCache({ onMutate }),
+  });
+  const { history } = await mountEditor({ client, guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Queued edit');
+  await queued.promise;
+  await interruptDiscard(history);
+  await notes.fill('New edit');
+  release.resolve();
+  await expect
+    .element(
+      page
+        .getByTestId('draft-status')
+        .and(page.getByText('Saved', { exact: true }))
+    )
+    .toBeVisible();
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: 'New edit' },
+    },
+  });
+});
+
+it.each(['received', 'lost'] as const)(
+  'preserves newer edits after an interrupted discard with a %s save response',
+  async (response) => {
+    const errorToast = vi.spyOn(toast, 'error');
+    onTestFinished(() => errorToast.mockRestore());
+    const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+    const committed = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
+    onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
+    rpc.save
+      .mockReturnValueOnce(saving.promise)
+      .mockImplementation(async ({ data }) =>
+        data.revision === committed.revision
+          ? { type: 'saved', draft: draft(3, data.editSet) }
+          : { type: 'conflict', draft: committed }
+      );
+    const { history } = await mountEditor({ guardNavigation: true });
+    if (!history) throw new Error('Expected a routed editor');
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    await notes.fill('Earlier edit');
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
+      timeout: 2000,
+    });
+    await interruptDiscard(history);
+    await notes.fill('Newer edit after the interrupted departure');
+    if (response === 'lost') saving.reject(new TypeError('Response lost'));
+    else saving.resolve({ type: 'saved', draft: committed });
+
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(3), {
+      timeout: 4000,
+    });
+    await expect
+      .element(
+        page
+          .getByTestId('draft-status')
+          .and(page.getByText('Saved', { exact: true }))
+      )
+      .toBeVisible();
+    const calls = rpc.save.mock.calls.map(([{ data }]) => [
+      data.revision,
+      data.editSet.prompt,
+    ]);
+    expect(calls).toEqual([
+      [1, 'Earlier edit'],
+      [1, 'Newer edit after the interrupted departure'],
+      [2, 'Newer edit after the interrupted departure'],
+    ]);
+    await expect
+      .element(notes)
+      .toHaveValue('Newer edit after the interrupted departure');
+    expect(errorToast).not.toHaveBeenCalled();
+  }
+);
+
+it('caches a conflict reload after an interrupted discard without replacing the retained edit', async () => {
+  await throwBeforeDraftLoads(
+    new Error('First attempt could not apply the newer draft')
+  );
+  const serverDraft = draft(2, {
+    ...initial.editSet,
+    prompt: 'Other tab edit',
+  });
+  rpc.save.mockResolvedValueOnce({ type: 'conflict', draft: serverDraft });
+  const { client, history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Retained edit');
+  const reload = page.getByRole('button', { name: 'Reload draft' });
+  await expect.element(reload).toBeEnabled();
+
+  const reloading = Promise.withResolvers<Draft>();
+  onTestFinished(() => reloading.resolve(serverDraft));
+  const latestDraft = draft(3, {
+    ...initial.editSet,
+    prompt: 'Even newer other tab edit',
+  });
+  rpc.draft.mockReturnValueOnce(reloading.promise);
+  await reload.click();
+  await vi.waitFor(() => expect(rpc.draft).toHaveBeenCalledTimes(2));
+  await interruptDiscard(history);
+  reloading.resolve(latestDraft);
+  const draftKey = renderingQueries.draft({
+    scopeKey: okValue(toScopeKey('owner')),
+    imageId,
+  }).queryKey;
+  await vi.waitFor(() =>
+    expect(client.getQueryData(draftKey)).toEqual(latestDraft)
+  );
+  await expect.element(reload).toBeEnabled();
+  await expect.element(notes).toHaveValue('Retained edit');
+});
+
 it('explains a local apply failure when saving and leaving', async () => {
   await throwBeforeDraftLoads(new Error('Failed to apply the saved draft'));
   rpc.save.mockResolvedValueOnce({

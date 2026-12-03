@@ -626,20 +626,15 @@ describe('server config accessors', () => {
     expect(() => getStorageConfig()).toThrow('S3_SECURE');
   });
 
-  it.each([
-    '[::1]:9000',
-    '::1:9000',
-    '::1',
-    '::1/uploads',
-    'http://[::1]:9000',
-  ])(
-    'accepts cleartext production S3 transport for IPv6 loopback host %s',
+  it.each(['[::1]:9000', '[::1]', '[::1]:9000/uploads', '127.0.0.1:9000'])(
+    'accepts cleartext production S3 transport for loopback IP %s',
     async (host) => {
       vi.stubEnv('NODE_ENV', 'production');
       vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
       vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
       vi.stubEnv('S3_HOST', host);
       vi.stubEnv('S3_SECURE', 'false');
+      vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
       const { getStorageConfig } =
         await import('@/modules/kernel/infrastructure/config/storage');
 
@@ -654,8 +649,9 @@ describe('server config accessors', () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
     vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
-    vi.stubEnv('S3_HOST', '2001:db8::1');
+    vi.stubEnv('S3_HOST', '[2001:db8::1]');
     vi.stubEnv('S3_SECURE', 'false');
+    vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
     const { getStorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
     const { ConfigurationError } =
@@ -665,19 +661,65 @@ describe('server config accessors', () => {
     expect(() => getStorageConfig()).toThrow('S3_SECURE');
   });
 
-  it('rejects cleartext production S3 transport when the storage host is malformed', async () => {
-    vi.stubEnv('NODE_ENV', 'production');
+  it.each([
+    '::1',
+    '::1:9000',
+    'fd00::5:9000',
+    'http://localhost:9000',
+    'https://storage.example.com/uploads',
+    'user:password@localhost:9000',
+    'localhost:9000/uploads?query=1',
+    'localhost:9000/uploads#fragment',
+    'localhost:',
+    'localhost:65536',
+    '[::1',
+    '//localhost:9000',
+  ])('rejects an invalid S3_HOST %s in development', async (host) => {
+    vi.stubEnv('NODE_ENV', 'development');
     vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
     vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
-    vi.stubEnv('S3_HOST', 'http://[');
-    vi.stubEnv('S3_SECURE', 'false');
+    vi.stubEnv('S3_HOST', host);
+    vi.stubEnv('S3_SECURE', 'true');
+    vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
+    const { getStorageConfig, isLocalStorageHost } =
+      await import('@/modules/kernel/infrastructure/config/storage');
+
+    expect(() => getStorageConfig()).toThrow('S3_HOST');
+    expect(isLocalStorageHost(host)).toBe(false);
+  });
+
+  it.each([
+    ['[fd00::5]:9000', undefined],
+    ['127.0.0.1:9000', 'false'],
+  ])(
+    'requires path style for the S3 endpoint %s',
+    async (host, forcePathStyle) => {
+      vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
+      vi.stubEnv('S3_HOST', host);
+      vi.stubEnv('S3_SECURE', 'true');
+      vi.stubEnv('S3_FORCE_PATH_STYLE', forcePathStyle);
+      const { getStorageConfig } =
+        await import('@/modules/kernel/infrastructure/config/storage');
+
+      expect(() => getStorageConfig()).toThrow('S3_FORCE_PATH_STYLE');
+    }
+  );
+
+  it('retains the endpoint path and virtual-hosted default for DNS names', async () => {
+    vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
+    vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
+    vi.stubEnv('S3_HOST', 'storage.example.com:443/uploads');
+    vi.stubEnv('S3_SECURE', 'true');
+    vi.stubEnv('S3_FORCE_PATH_STYLE', undefined);
     const { getStorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
-    const { ConfigurationError } =
-      await import('@/modules/kernel/domain/errors/configuration-error');
 
-    expect(() => getStorageConfig()).toThrow(ConfigurationError);
-    expect(() => getStorageConfig()).toThrow('S3_SECURE');
+    expect(getStorageConfig()).toMatchObject({
+      host: 'storage.example.com:443/uploads',
+      secure: true,
+      forcePathStyle: false,
+    });
   });
 
   it('rejects placeholder production S3 credentials', async () => {

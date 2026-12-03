@@ -402,11 +402,19 @@ const EditorBody = (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave',
     signal: AbortSignal | null,
-    refreshAfterRejection = false
+    {
+      refreshAfterRejection = false,
+      canApply = () => true,
+    }: {
+      refreshAfterRejection?: boolean;
+      canApply?: () => boolean;
+    } = {}
   ): Promise<DraftReloadOutcome> => {
     const isActive = () => signal !== null && getReloadSignal() === signal;
     const isCurrent = () =>
-      isActive() && matchesDraftSnapshot(store.getState(), snapshot);
+      isActive() &&
+      canApply() &&
+      matchesDraftSnapshot(store.getState(), snapshot);
     const failed = (
       stage: 'fetch' | 'apply' | 'unexpected'
     ): DraftReloadOutcome =>
@@ -483,7 +491,8 @@ const EditorBody = (
     applyLoadedDraft,
     cacheCommittedDraft,
     getReloadSignal,
-    (snapshot, signal) => reloadLatestDraftAction(snapshot, 'autosave', signal),
+    (snapshot, signal, canApply) =>
+      reloadLatestDraftAction(snapshot, 'autosave', signal, { canApply }),
     { canReachServer, preserveConflict: () => navigationPending.current }
   );
   const items = useMemo(
@@ -933,7 +942,7 @@ const EditorBody = (
               { ...snapshot, savedVersion: snapshot.version },
               'editor',
               signal,
-              trigger === 'submission'
+              { refreshAfterRejection: trigger === 'submission' }
             )
           }
           autosaveRecovery={{
