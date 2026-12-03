@@ -196,6 +196,12 @@ When rolling forward from an older deployment, unset any legacy
 `PROVIDER_CALLBACK_MODE` value other than `poll` before deploying. Server
 configuration accepts polling only.
 
+Set `S3_HOST` to a hostname with an optional port and path prefix, such as
+`storage.example.com/uploads`. Use brackets for IPv6, for example
+`[::1]:9000`, and set the protocol with `S3_SECURE`. Set
+`S3_FORCE_PATH_STYLE=true` for IP addresses and single-label hosts such as
+`localhost:9000` or `minio:9000` before building or starting the app.
+
 ## Manual model smoke
 
 Run `pnpm smoke:model <model-id>` to write a synthetic source, reference, provider mask when applicable, and request preview under `test-results/smoke-model-*`. Model IDs are `krea-3`, `flux-3-image`, `ideogram-4-5`, and `gpt-image-2`.

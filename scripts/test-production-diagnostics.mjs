@@ -336,6 +336,7 @@ for (const scenario of scenarios) {
         S3_SECRET_ACCESS_KEY: randomBytes(24).toString('hex'),
         S3_HOST: 'localhost:9000',
         S3_SECURE: 'false',
+        S3_FORCE_PATH_STYLE: 'true',
         EMAIL_DELIVERY_DISABLED: 'true',
         FAL_KEY: randomBytes(16).toString('hex'),
         BFL_API_KEY: randomBytes(16).toString('hex'),
