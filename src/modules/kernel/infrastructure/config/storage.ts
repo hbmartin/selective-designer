@@ -75,7 +75,14 @@ const storageEnvSchema = baseEnvSchema
         code: 'custom',
         path: ['S3_HOST'],
         message:
-          'Use an endpoint such as localhost:9000, [::1]:9000, or storage.example.com/uploads. Set the protocol with S3_SECURE.',
+          'Use an endpoint such as storage.example.com/uploads. Use localhost:9000 or [::1]:9000 with S3_FORCE_PATH_STYLE=true. Set the protocol with S3_SECURE.',
+      });
+    } else if (env.S3_HOST.includes('//')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['S3_HOST'],
+        message:
+          'Use a single slash between endpoint path segments, such as storage.example.com/uploads/images.',
       });
     } else if (requiresPathStyle(hostname) && !env.S3_FORCE_PATH_STYLE) {
       ctx.addIssue({
