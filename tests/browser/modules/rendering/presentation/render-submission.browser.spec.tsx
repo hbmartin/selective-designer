@@ -2096,6 +2096,82 @@ it('only dispatches the new edit when a save was queued before an interrupted di
   });
 });
 
+it('marks a late successful retry as saved after an interrupted discard', async () => {
+  const prompt = 'Saved despite the interrupted departure';
+  const committed = draft(2, { ...initial.editSet, prompt });
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
+  rpc.save
+    .mockRejectedValueOnce(new Error('The first save failed'))
+    .mockReturnValueOnce(saving.promise);
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  const status = page.getByTestId('draft-status');
+  const retry = page.getByRole('button', { name: 'Retry save' });
+  await notes.fill(prompt);
+  await retry.click();
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
+  await interruptDiscard(history);
+  saving.resolve({ type: 'saved', draft: committed });
+  await expect
+    .element(status.and(page.getByText('Saved', { exact: true })))
+    .toBeVisible();
+  await expect.element(retry).not.toBeInTheDocument();
+  await expect.element(notes).toHaveValue(prompt);
+
+  history.push('/outside');
+  await expect
+    .element(page.getByRole('heading', { name: 'Outside the editor' }))
+    .toBeVisible();
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the newer discarded edit paused after acknowledging an earlier save', async () => {
+  const earlier = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
+  const laterPrompt = 'Newer edit that was discarded';
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: earlier }));
+  rpc.save.mockReturnValueOnce(saving.promise);
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill(earlier.editSet.prompt);
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
+    timeout: 2000,
+  });
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await notes.fill(laterPrompt);
+    await interruptDiscard(history);
+    saving.resolve({ type: 'saved', draft: earlier });
+    await vi.advanceTimersByTimeAsync(800);
+    await expect
+      .element(page.getByTestId('draft-status'))
+      .toHaveTextContent('Unsaved changes');
+    await vi.advanceTimersByTimeAsync(800);
+    expect(rpc.save).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.element(notes).toHaveValue(laterPrompt);
+
+  history.push('/outside');
+  await page.getByRole('button', { name: 'Save and leave' }).click();
+  await expect
+    .element(page.getByRole('heading', { name: 'Outside the editor' }))
+    .toBeVisible();
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+  expect(rpc.save).toHaveBeenLastCalledWith({
+    data: {
+      imageId,
+      revision: earlier.revision,
+      editSet: { ...initial.editSet, prompt: laterPrompt },
+    },
+  });
+});
+
 it.each(['received', 'lost'] as const)(
   'preserves newer edits after an interrupted discard with a %s save response',
   async (response) => {
@@ -2123,9 +2199,11 @@ it.each(['received', 'lost'] as const)(
     if (response === 'lost') saving.reject(new TypeError('Response lost'));
     else saving.resolve({ type: 'saved', draft: committed });
 
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(3), {
-      timeout: 4000,
-    });
+    const expectedRevisions = response === 'lost' ? [1, 1, 2] : [1, 2];
+    await vi.waitFor(
+      () => expect(rpc.save).toHaveBeenCalledTimes(expectedRevisions.length),
+      { timeout: 4000 }
+    );
     await expect
       .element(
         page
@@ -2137,11 +2215,14 @@ it.each(['received', 'lost'] as const)(
       data.revision,
       data.editSet.prompt,
     ]);
-    expect(calls).toEqual([
-      [1, 'Earlier edit'],
-      [1, 'Newer edit after the interrupted departure'],
-      [2, 'Newer edit after the interrupted departure'],
-    ]);
+    expect(calls).toEqual(
+      expectedRevisions.map((revision, index) => [
+        revision,
+        index === 0
+          ? 'Earlier edit'
+          : 'Newer edit after the interrupted departure',
+      ])
+    );
     await expect
       .element(notes)
       .toHaveValue('Newer edit after the interrupted departure');

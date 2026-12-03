@@ -51,13 +51,20 @@ export const isLocalStorageHost = (value: string) => {
   return hostname !== undefined && LOCAL_STORAGE_HOSTS.has(hostname);
 };
 
+const requiresPathStyle = (hostname: string) =>
+  isIP(hostname) !== 0 || !hostname.replace(/\.$/u, '').includes('.');
+
 const storageEnvSchema = baseEnvSchema
   .extend({
     S3_ACCESS_KEY_ID: zNonEmptyEnvString(),
     S3_SECRET_ACCESS_KEY: zNonEmptyEnvString(),
     S3_BUCKET_NAME: zNonEmptyEnvString().default('default'),
     S3_REGION: zNonEmptyEnvString().default('auto'),
-    S3_HOST: zNonEmptyEnvString(),
+    S3_HOST: zNonEmptyEnvString().transform((host) => {
+      let end = host.length;
+      while (host[end - 1] === '/') end -= 1;
+      return host.slice(0, end);
+    }),
     S3_SECURE: z.stringbool().default(true),
     S3_FORCE_PATH_STYLE: z.stringbool().default(false),
   })
@@ -68,13 +75,21 @@ const storageEnvSchema = baseEnvSchema
         code: 'custom',
         path: ['S3_HOST'],
         message:
-          'Use a host with an optional port and path, bracket IPv6 addresses, and set the protocol with S3_SECURE',
+          'Use an endpoint such as storage.example.com/uploads. Use localhost:9000 or [::1]:9000 with S3_FORCE_PATH_STYLE=true. Set the protocol with S3_SECURE.',
       });
-    } else if (isIP(hostname) && !env.S3_FORCE_PATH_STYLE) {
+    } else if (env.S3_HOST.includes('//')) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['S3_HOST'],
+        message:
+          'Use a single slash between endpoint path segments, such as storage.example.com/uploads/images.',
+      });
+    } else if (requiresPathStyle(hostname) && !env.S3_FORCE_PATH_STYLE) {
       ctx.addIssue({
         code: 'custom',
         path: ['S3_FORCE_PATH_STYLE'],
-        message: 'Set S3_FORCE_PATH_STYLE=true for IP addresses',
+        message:
+          'Set S3_FORCE_PATH_STYLE=true for IP addresses and single-label hosts such as localhost or minio',
       });
     }
 

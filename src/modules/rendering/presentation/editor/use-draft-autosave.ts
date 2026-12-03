@@ -402,11 +402,6 @@ export const useDraftAutosave = (
       const current = store.getState();
       if (!hasSameBase(current) || getReloadSignal() !== signal)
         return { type: 'settled' };
-      if (!isCurrentGeneration()) {
-        // A dispatched save may commit even though its departure was interrupted.
-        if (response.type === 'saved') rememberUnconfirmedSave();
-        return { type: 'settled' };
-      }
       const { revision } = current;
       const acknowledgeSave = (savedVersion: number) => {
         // Edits made during this request can still need protection on the next revision.
@@ -419,9 +414,11 @@ export const useDraftAutosave = (
         current.markSaved(response.draft.revision, savedVersion);
       };
       if (response.type === 'saved') {
+        // A confirmed write advances the draft even after an interrupted departure.
         acknowledgeSave(savingVersion);
         return { type: 'settled' };
       }
+      if (!isCurrentGeneration()) return { type: 'settled' };
       if (
         conflictRecoveryRevision.current === revision ||
         conflictProtection.keepLocal ||

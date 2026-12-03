@@ -196,6 +196,19 @@ When rolling forward from an older deployment, unset any legacy
 `PROVIDER_CALLBACK_MODE` value other than `poll` before deploying. Server
 configuration accepts polling only.
 
+Set `S3_HOST` to a hostname with an optional port and path prefix, such as
+`storage.example.com/uploads`. Separate path segments with single slashes.
+Use brackets for IPv6 addresses, as in `[::1]:9000`, and set the protocol with
+`S3_SECURE`. Set `S3_FORCE_PATH_STYLE=true` for IP addresses and single-label
+hosts such as `localhost:9000` or `minio:9000` before building or starting the app.
+
+Use path style for any endpoint without bucket-subdomain routing, including
+private DNS names such as `minio.storage.svc.cluster.local` and
+`host.docker.internal`. Virtual-hosted access (`S3_FORCE_PATH_STYLE=false`,
+the default for qualified DNS names) requires `<bucket>.<host>` to resolve and
+route to the storage service. When TLS is enabled, the certificate must cover
+the bucket hostname.
+
 ## Manual model smoke
 
 Run `pnpm smoke:model <model-id>` to write a synthetic source, reference, provider mask when applicable, and request preview under `test-results/smoke-model-*`. Model IDs are `krea-3`, `flux-3-image`, `ideogram-4-5`, and `gpt-image-2`.

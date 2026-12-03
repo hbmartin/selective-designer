@@ -685,12 +685,58 @@ describe('server config accessors', () => {
       await import('@/modules/kernel/infrastructure/config/storage');
 
     expect(() => getStorageConfig()).toThrow('S3_HOST');
+    await expect(
+      Promise.resolve().then(getStorageConfig)
+    ).rejects.toMatchObject({
+      details: {
+        issues: [
+          {
+            field: 'S3_HOST',
+            message: expect.stringContaining(
+              'localhost:9000 or [::1]:9000 with S3_FORCE_PATH_STYLE=true'
+            ),
+          },
+        ],
+      },
+    });
     expect(isLocalStorageHost(host)).toBe(false);
   });
+
+  it.each(['localhost:9000//storage', 'localhost:9000/storage//nested/'])(
+    'rejects empty segments in the S3 endpoint path %s',
+    async (host) => {
+      vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
+      vi.stubEnv('S3_HOST', host);
+      vi.stubEnv('S3_SECURE', 'true');
+      vi.stubEnv('S3_FORCE_PATH_STYLE', undefined);
+      const { getStorageConfig } =
+        await import('@/modules/kernel/infrastructure/config/storage');
+
+      await expect(
+        Promise.resolve().then(getStorageConfig)
+      ).rejects.toMatchObject({
+        details: {
+          issues: [
+            {
+              field: 'S3_HOST',
+              message: expect.stringContaining(
+                'single slash between endpoint path segments'
+              ),
+            },
+          ],
+        },
+      });
+    }
+  );
 
   it.each([
     ['[fd00::5]:9000', undefined],
     ['127.0.0.1:9000', 'false'],
+    ['localhost:9000', undefined],
+    ['localhost:9000', 'false'],
+    ['minio:9000', undefined],
+    ['minio.:9000', 'false'],
   ])(
     'requires path style for the S3 endpoint %s',
     async (host, forcePathStyle) => {
@@ -709,7 +755,7 @@ describe('server config accessors', () => {
   it('retains the endpoint path and virtual-hosted default for DNS names', async () => {
     vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
     vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
-    vi.stubEnv('S3_HOST', 'storage.example.com:443/uploads');
+    vi.stubEnv('S3_HOST', 'storage.example.com:443/uploads/');
     vi.stubEnv('S3_SECURE', 'true');
     vi.stubEnv('S3_FORCE_PATH_STYLE', undefined);
     const { getStorageConfig } =
@@ -721,6 +767,59 @@ describe('server config accessors', () => {
       forcePathStyle: false,
     });
   });
+
+  it.each([
+    {
+      host: 'localhost:9000/',
+      secure: 'false',
+      signedObjectLocation: 'http://localhost:9000/default/example.png',
+    },
+    {
+      host: 'localhost:9000/storage///',
+      secure: 'false',
+      signedObjectLocation: 'http://localhost:9000/storage/default/example.png',
+    },
+    {
+      host: 'minio.storage.svc.cluster.local:9000/storage/region/',
+      secure: 'true',
+      signedObjectLocation:
+        'https://minio.storage.svc.cluster.local:9000/storage/region/default/example.png',
+    },
+  ])(
+    'signs path-style uploads for $host',
+    async ({ host, secure, signedObjectLocation }) => {
+      vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('s3-access-key'));
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
+      vi.stubEnv('S3_BUCKET_NAME', 'default');
+      vi.stubEnv('S3_HOST', host);
+      vi.stubEnv('S3_SECURE', secure);
+      vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
+      const { BetterUploadObjectStorage } =
+        await import('@/modules/kernel/backend');
+      const fetch = vi
+        .fn()
+        .mockResolvedValue(new Response(null, { status: 200 }));
+      vi.stubGlobal('fetch', fetch);
+
+      try {
+        const result = await new BetterUploadObjectStorage().putObject({
+          objectKey: 'example.png',
+          body: Uint8Array.of(1, 2),
+          contentType: 'image/png',
+        });
+        expect(result.isOk()).toBe(true);
+        expect(fetch).toHaveBeenCalledOnce();
+        const request = fetch.mock.calls[0]![0] as Request;
+        const url = new URL(request.url);
+        expect(`${url.origin}${url.pathname}`).toBe(signedObjectLocation);
+        expect(url.searchParams.get('X-Amz-Signature')).toMatch(
+          /^[a-f0-9]{64}$/u
+        );
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it('rejects placeholder production S3 credentials', async () => {
     vi.stubEnv('NODE_ENV', 'production');
