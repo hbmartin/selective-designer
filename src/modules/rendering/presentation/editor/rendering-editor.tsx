@@ -23,6 +23,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
+import { useHydrated } from '@/platform/hooks/use-hydrated';
+
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
 import { Button } from '@/platform/components/ui/button';
 import { Input } from '@/platform/components/ui/input';
@@ -83,7 +85,7 @@ const DEFAULT_PLACEMENT_WIDTH = 0.2;
 export type RenderingEditorProps = {
   imageId: ImageId;
   allowOfflineLoopback?: boolean;
-  guardNavigation?: boolean;
+  guardNavigation?: { baseImageId: ImageId };
   items: readonly EditorItem[];
   regions: readonly EditorRegion[];
   /** Create a region by clicking an object (segmentation). */
@@ -291,6 +293,7 @@ const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
   const { t } = useTranslation(['rendering']);
+  const hydrated = useHydrated();
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
   const { store, source } = props;
@@ -545,6 +548,8 @@ const EditorBody = (
       {props.guardNavigation && (
         <DraftNavigationGuard
           store={store}
+          imageId={props.imageId}
+          baseImageId={props.guardNavigation.baseImageId}
           canReachServer={canReachServer}
           flushAction={autosave.flushAction}
           discardUnsent={autosave.discardUnsent}
@@ -611,6 +616,7 @@ const EditorBody = (
             className="ml-auto text-xs text-muted-foreground"
             aria-live="polite"
             data-testid="draft-status"
+            data-hydrated={hydrated}
           >
             {status}
           </span>

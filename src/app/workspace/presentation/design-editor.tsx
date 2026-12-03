@@ -34,6 +34,7 @@ import { segmentationQueries } from '@/modules/segmentation/client';
 export const DesignEditor = (props: {
   designId: DesignId;
   sourceImageId: ImageId;
+  baseImageId: ImageId;
   allowOfflineLoopback?: boolean;
 }) => {
   const { t } = useTranslation(['rendering', 'segmentation']);
@@ -99,7 +100,7 @@ export const DesignEditor = (props: {
       isSuggestion: region.isSuggestion,
     })
   );
-  const isBaseImage = design.data?.baseImage.id === props.sourceImageId;
+  const isBaseImage = props.baseImageId === props.sourceImageId;
   const detection = regionData?.detection;
 
   return (
@@ -133,7 +134,7 @@ export const DesignEditor = (props: {
         <RenderingEditor
           imageId={props.sourceImageId}
           allowOfflineLoopback={props.allowOfflineLoopback}
-          guardNavigation
+          guardNavigation={{ baseImageId: props.baseImageId }}
           items={editorItems}
           regions={editorRegions}
           header={

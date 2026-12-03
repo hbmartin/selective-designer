@@ -3,14 +3,16 @@ import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 
 import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
-import { getStorageConfig } from '@/modules/kernel/infrastructure/config/storage';
-import { isLocalhostUrl } from '@/platform/env/url-security';
+import {
+  getStorageConfig,
+  isLocalStorageHost,
+} from '@/modules/kernel/infrastructure/config/storage';
 
 import { resolveE2EDatabase } from './e2e-database-config';
 
 export const seedDraftNavigationDesign = async (ownerEmail: string) => {
   const { host } = getStorageConfig();
-  if (!isLocalhostUrl(host.includes('://') ? host : `http://${host}`)) {
+  if (!isLocalStorageHost(host)) {
     throw new Error(
       'The draft navigation fixture requires loopback object storage'
     );

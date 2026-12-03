@@ -55,6 +55,7 @@
     "leaveStay": "Keep editing",
     "leaveDraftChanged": "The draft changed while saving. Review your changes and try again.",
     "leaveConflict": "The draft changed in another tab. Keep editing to review and reload it.",
+    "leaveReloadFailed": "Could not recover the latest draft. Keep editing to review and reload it.",
     "reloadSuperseded": "Your edits are still here. Saving is paused until you reload.",
     "reloadReplacesUnsavedChanges": "Reloading replaces your unsaved changes with the saved draft.",
     "undo": "Undo",

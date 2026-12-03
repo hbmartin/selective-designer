@@ -24,17 +24,21 @@ import {
 } from '@/modules/kernel/domain/ids';
 import { unwrapParseResult } from '@/modules/kernel/testing';
 
-vi.mock('@/modules/kernel/infrastructure/config/storage', () => ({
-  getStorageConfig: () => ({
-    host: 'storage.example.test',
-    accessKeyId: 'test',
-    secretAccessKey: makeStrongTestSecret('s3'),
-    region: 'us-east-1',
-    forcePathStyle: true,
-    secure: true,
-    bucketName: 'test-bucket',
-  }),
-}));
+vi.mock(
+  import('@/modules/kernel/infrastructure/config/storage'),
+  async (original) => ({
+    ...(await original()),
+    getStorageConfig: () => ({
+      host: 'storage.example.test',
+      accessKeyId: 'test',
+      secretAccessKey: makeStrongTestSecret('s3'),
+      region: 'us-east-1',
+      forcePathStyle: true,
+      secure: true,
+      bucketName: 'test-bucket',
+    }),
+  })
+);
 
 const ownerId = unwrapParseResult(toUserId('owner-1'));
 const otherId = unwrapParseResult(toUserId('owner-2'));

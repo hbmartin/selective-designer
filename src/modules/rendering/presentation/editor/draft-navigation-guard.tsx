@@ -1,4 +1,4 @@
-import { useBlocker } from '@tanstack/react-router';
+import { type ShouldBlockFn, useBlocker } from '@tanstack/react-router';
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 import { match } from 'ts-pattern';
@@ -13,18 +13,19 @@ import {
   DialogTitle,
 } from '@/platform/components/ui/dialog';
 
+import type { ImageId } from '@/modules/kernel';
+
 import type { DraftStore } from './draft-store';
 import { whileRenderingServerReachable } from './rendering-connectivity';
 import type { FlushDraftOutcome } from './use-draft-autosave';
 
 type LeaveDecision = { resolve: (block: boolean) => void };
-type LeaveFailure = Exclude<FlushDraftOutcome['type'], 'ready'>;
-
-const sourceId = (search: object) =>
-  'sourceImageId' in search ? search.sourceImageId : undefined;
+type LeaveFailure = Exclude<FlushDraftOutcome, { type: 'ready' }>;
 
 export const DraftNavigationGuard = ({
   store,
+  imageId,
+  baseImageId,
   canReachServer,
   flushAction,
   discardUnsent,
@@ -32,6 +33,8 @@ export const DraftNavigationGuard = ({
   isSaving,
 }: {
   store: DraftStore;
+  imageId: ImageId;
+  baseImageId: ImageId;
   canReachServer: () => boolean;
   flushAction: (version: number) => Promise<FlushDraftOutcome>;
   discardUnsent: () => void;
@@ -49,14 +52,19 @@ export const DraftNavigationGuard = ({
     return version !== savedVersion;
   }, [store]);
 
-  useBlocker({
-    enableBeforeUnload: isDirty,
-    shouldBlockFn: ({ current, next }) => {
+  const shouldBlockFn = useCallback<ShouldBlockFn>(
+    ({ current, next }) => {
       if (decision.current) return true;
+      const source =
+        'sourceImageId' in next.search ? next.search.sourceImageId : undefined;
+      const nextImageId = typeof source === 'string' ? source.trim() : source;
+      const keepsImage =
+        nextImageId === imageId ||
+        (nextImageId === undefined && imageId === baseImageId);
       if (
         (current.routeId === next.routeId &&
           current.pathname === next.pathname &&
-          sourceId(current.search) === sourceId(next.search)) ||
+          keepsImage) ||
         !isDirty()
       )
         return false;
@@ -67,7 +75,9 @@ export const DraftNavigationGuard = ({
         setOpen(true);
       });
     },
-  });
+    [baseImageId, imageId, isDirty, onNavigationPendingChange]
+  );
+  useBlocker({ enableBeforeUnload: isDirty, shouldBlockFn });
 
   useEffect(
     () => () => {
@@ -110,15 +120,25 @@ export const DraftNavigationGuard = ({
       }
       if (decision.current !== attempt) return;
       if (result.type === 'ready' && !isDirty()) finish(attempt, false);
-      else setFailure(result.type === 'ready' ? 'draft_changed' : result.type);
+      else
+        setFailure(
+          result.type === 'ready' ? { type: 'draft_changed' } : result
+        );
     });
   };
 
   const errorMessage = match(failure)
-    .with('offline', () => t('rendering:editor.saveOffline'))
-    .with('save_failed', () => t('rendering:editor.saveFailed'))
-    .with('draft_changed', () => t('rendering:editor.leaveDraftChanged'))
-    .with('conflict_reload_failed', () => t('rendering:editor.leaveConflict'))
+    .with({ type: 'offline' }, () => t('rendering:editor.saveOffline'))
+    .with({ type: 'save_failed' }, () => t('rendering:editor.saveFailed'))
+    .with({ type: 'draft_changed' }, () =>
+      t('rendering:editor.leaveDraftChanged')
+    )
+    .with({ type: 'conflict_reload_failed', stage: 'conflict' }, () =>
+      t('rendering:editor.leaveConflict')
+    )
+    .with({ type: 'conflict_reload_failed' }, () =>
+      t('rendering:editor.leaveReloadFailed')
+    )
     .with(null, () => null)
     .exhaustive();
 

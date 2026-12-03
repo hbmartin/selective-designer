@@ -23,17 +23,27 @@ import {
 import type { DraftReloadFeedback, DraftReloadOutcome } from './editor-types';
 import { canReachRenderingServer } from './rendering-connectivity';
 import { renderingQueries } from '../wired-queries';
+import { type EditSet, zEditSet } from '../../domain/edit-set';
 import type { Draft } from '../../domain/render';
 
 const AUTOSAVE_DELAY_MS = 800;
+const editSetSchema = zEditSet();
+const editSetFingerprint = (editSet: EditSet) => {
+  const parsed = editSetSchema.safeParse(editSet);
+  return parsed.success ? hashKey([parsed.data]) : undefined;
+};
 
 export type DraftSubmissionSnapshot = { version: number; revision: number };
+type BlockedSave = {
+  type: 'conflict_reload_failed';
+  stage: DraftReloadFeedback['stage'];
+};
 export type FlushDraftOutcome =
   | { type: 'ready'; snapshot: DraftSubmissionSnapshot }
   | { type: 'offline' }
   | { type: 'draft_changed' }
   | { type: 'save_failed' }
-  | { type: 'conflict_reload_failed' };
+  | BlockedSave;
 export type ApplyLoadedDraft = (
   draft: Pick<Draft, 'editSet' | 'revision'>,
   origin: 'editor' | 'autosave'
@@ -43,13 +53,24 @@ export type ApplyLoadedDraft = (
   | { type: 'superseded' };
 type SaveDraftOutcome =
   | { type: 'settled' }
+  | { type: 'rebased' }
   | { type: 'offline' }
+  | { type: 'draft_changed' }
   | { type: 'save_failed'; version: number }
-  | { type: 'conflict_reload_failed' };
+  | BlockedSave;
+type UnconfirmedSaves = {
+  revision: number;
+  loadVersion: number;
+  versionsByFingerprint: Map<string, number>;
+};
 type SaveIssue = { snapshot: DraftSnapshot } & (
   | { type: 'offline' }
   | { type: 'failed'; retryOnReconnect: boolean }
 );
+type InFlightSave = {
+  promise: Promise<SaveDraftOutcome>;
+  conflictProtection: { keepLocal: boolean };
+};
 type SaveTrigger = 'debounce' | 'explicit' | 'reconnect';
 const isTransientSaveFailure = (error: unknown, online: boolean) => {
   if (!isMatching({ status: P.number }, error))
@@ -98,19 +119,23 @@ export const useDraftAutosave = (
     mutationFn: async ({
       input,
       signal,
+      onDispatch,
     }: {
       input: Parameters<typeof saveOptions.mutationFn>[0];
       signal: AbortSignal;
+      onDispatch: () => void;
     }) => {
       // Mutation lifecycle callbacks can run before the request is dispatched.
       if (discarded.current || getReloadSignal() !== signal)
         return { type: 'abandoned' } as const;
       if (!canReachServer()) return { type: 'offline' } as const;
+      onDispatch();
       return saveOptions.mutationFn(input);
     },
   });
-  const saveInFlight = useRef<Promise<SaveDraftOutcome> | null>(null);
-  const uncertainSaveRevision = useRef<number | null>(null);
+  const saveInFlight = useRef<InFlightSave | null>(null);
+  const conflictRecoveryRevision = useRef<number | null>(null);
+  const unconfirmedSaves = useRef<UnconfirmedSaves | null>(null);
   const saveIssueRef = useRef<SaveIssue | null>(null);
   const [saveIssue, setSaveIssue] = useState<SaveIssue | null>(null);
   const updateSaveIssue = useCallback((issue: SaveIssue | null) => {
@@ -222,13 +247,28 @@ export const useDraftAutosave = (
   const isReloadingConflict =
     reload.isPending && reload.variables.failure === conflictReloadFailure;
 
-  const saveNow = async (trigger: SaveTrigger): Promise<SaveDraftOutcome> => {
+  const reportUnexpectedSave = () => {
+    if (discarded.current) return;
+    notifyDraftRecovery(() => toast.error(t('rendering:editor.saveFailed')));
+  };
+
+  const saveNow = async (
+    trigger: SaveTrigger,
+    expectedVersion?: number
+  ): Promise<SaveDraftOutcome> => {
+    const keepLocal = preserveConflict();
     while (saveInFlight.current) {
-      if (failedReloadRef.current?.revision === store.getState().revision) {
-        return { type: 'conflict_reload_failed' };
-      }
+      const active = saveInFlight.current;
+      const current = store.getState();
+      const failure = failedReloadRef.current;
+      if (failure?.revision === current.revision)
+        return { type: 'conflict_reload_failed', stage: failure.stage };
+      if (expectedVersion !== undefined && current.version !== expectedVersion)
+        return { type: 'draft_changed' };
+      // Save and leave can join an autosave that started before the dialog opened.
+      if (keepLocal) active.conflictProtection.keepLocal = true;
       // oxlint-disable-next-line no-await-in-loop -- another waiter can start a save first.
-      const outcome = await saveInFlight.current.catch(() => undefined);
+      const outcome = await active.promise.catch(() => undefined);
       if (
         outcome?.type === 'save_failed' &&
         outcome.version === store.getState().version
@@ -240,8 +280,10 @@ export const useDraftAutosave = (
     const state = store.getState();
     const failure = failedReloadRef.current;
     if (failure?.revision === state.revision) {
-      return { type: 'conflict_reload_failed' };
+      return { type: 'conflict_reload_failed', stage: failure.stage };
     }
+    if (expectedVersion !== undefined && state.version !== expectedVersion)
+      return { type: 'draft_changed' };
     if (state.version === state.savedVersion) return { type: 'settled' };
     const signal = getReloadSignal();
     if (!signal || discarded.current) return { type: 'settled' };
@@ -261,12 +303,9 @@ export const useDraftAutosave = (
       return { type: 'save_failed', version: snapshot.version };
     const isActive = () => getReloadSignal() === signal && !discarded.current;
     const deferOffline = (): SaveDraftOutcome => {
-      if (
-        isActive() &&
-        !previousFailure &&
-        matchesDraftSnapshot(store.getState(), snapshot)
-      ) {
-        updateSaveIssue({ type: 'offline', snapshot });
+      if (isActive() && matchesDraftSnapshot(store.getState(), snapshot)) {
+        conflictRecoveryRevision.current = snapshot.revision;
+        if (!previousFailure) updateSaveIssue({ type: 'offline', snapshot });
       }
       return { type: 'offline' };
     };
@@ -274,8 +313,16 @@ export const useDraftAutosave = (
     const retryingFailure = trigger === 'reconnect' && previousFailure !== null;
     if (retryingFailure)
       updateSaveIssue({ ...previousFailure, retryOnReconnect: false });
+    const conflictProtection = { keepLocal: keepLocal || preserveConflict() };
+    const unconfirmed = unconfirmedSaves.current;
+    const versionsByFingerprint =
+      unconfirmed?.revision === snapshot.revision &&
+      unconfirmed.loadVersion === state.loadVersion
+        ? unconfirmed.versionsByFingerprint
+        : undefined;
     const attempt = (async (): Promise<SaveDraftOutcome> => {
       const savingVersion = snapshot.version;
+      let dispatched = false;
       let response: Awaited<ReturnType<typeof saveDraft>>;
       try {
         response = await saveDraft({
@@ -285,12 +332,32 @@ export const useDraftAutosave = (
             revision: snapshot.revision,
           },
           signal,
+          onDispatch: () => {
+            dispatched = true;
+          },
         });
       } catch (error) {
         const current = store.getState();
         if (current.version !== current.savedVersion) {
-          if (isActive() && current.revision === snapshot.revision) {
-            uncertainSaveRevision.current = snapshot.revision;
+          if (
+            isActive() &&
+            current.revision === snapshot.revision &&
+            current.loadVersion === state.loadVersion
+          ) {
+            conflictRecoveryRevision.current = snapshot.revision;
+            const fingerprint = dispatched
+              ? editSetFingerprint(state.editSet)
+              : undefined;
+            if (fingerprint !== undefined) {
+              const versions =
+                versionsByFingerprint ?? new Map<string, number>();
+              versions.set(fingerprint, savingVersion);
+              unconfirmedSaves.current = {
+                revision: snapshot.revision,
+                loadVersion: state.loadVersion,
+                versionsByFingerprint: versions,
+              };
+            }
             updateSaveIssue({
               type: 'failed',
               snapshot,
@@ -300,9 +367,7 @@ export const useDraftAutosave = (
                 isTransientSaveFailure(error, canReachServer()),
             });
           }
-          notifyDraftRecovery(() =>
-            toast.error(t('rendering:editor.saveFailed'))
-          );
+          reportUnexpectedSave();
         }
         return { type: 'save_failed', version: savingVersion };
       }
@@ -310,22 +375,48 @@ export const useDraftAutosave = (
       if (response.type === 'offline') return deferOffline();
       cacheCommittedDraft(response.draft);
       if (!isActive()) return { type: 'settled' };
-      if (response.type === 'saved') {
-        uncertainSaveRevision.current = null;
+      const current = store.getState();
+      const { revision } = current;
+      if (
+        revision !== snapshot.revision ||
+        current.loadVersion !== state.loadVersion
+      )
+        return { type: 'settled' };
+      const acknowledgeSave = (savedVersion: number) => {
+        // Edits made during this request can still need protection on the next revision.
+        conflictRecoveryRevision.current =
+          conflictRecoveryRevision.current === revision &&
+          current.version > savedVersion
+            ? response.draft.revision
+            : null;
         updateSaveIssue(null);
-        store.getState().markSaved(response.draft.revision, savingVersion);
+        current.markSaved(response.draft.revision, savedVersion);
+      };
+      if (response.type === 'saved') {
+        acknowledgeSave(savingVersion);
         return { type: 'settled' };
       }
-      const { revision } = store.getState();
-      const recovering = uncertainSaveRevision.current === revision;
-      if (recovering || preserveConflict()) {
-        if (revision !== snapshot.revision) return { type: 'settled' };
-        updateSaveIssue(null);
-        if (hashKey([response.draft.editSet]) === hashKey([state.editSet])) {
-          uncertainSaveRevision.current = null;
-          store.getState().markSaved(response.draft.revision, savingVersion);
-          return { type: 'settled' };
+      if (
+        conflictRecoveryRevision.current === revision ||
+        conflictProtection.keepLocal ||
+        preserveConflict()
+      ) {
+        const fingerprint = editSetFingerprint(response.draft.editSet);
+        if (fingerprint !== undefined) {
+          if (fingerprint === editSetFingerprint(state.editSet)) {
+            acknowledgeSave(savingVersion);
+            return { type: 'settled' };
+          }
+          // A save can commit only the next revision of its base draft.
+          if (response.draft.revision === revision + 1) {
+            const savedVersion = versionsByFingerprint?.get(fingerprint);
+            if (savedVersion !== undefined) {
+              acknowledgeSave(savedVersion);
+              return { type: 'rebased' };
+            }
+          }
         }
+        updateSaveIssue(null);
         updateFailedReload({
           type: 'reload_failed',
           stage: 'conflict',
@@ -333,7 +424,7 @@ export const useDraftAutosave = (
           attempt: 1,
           repeated: false,
         });
-        return { type: 'conflict_reload_failed' };
+        return { type: 'conflict_reload_failed', stage: 'conflict' };
       }
       updateSaveIssue(null);
       const outcome = applyLoadedDraft(response.draft, 'autosave');
@@ -345,7 +436,7 @@ export const useDraftAutosave = (
           attempt: 1,
           repeated: false,
         });
-        return { type: 'conflict_reload_failed' };
+        return { type: 'conflict_reload_failed', stage: 'apply' };
       }
       if (outcome.type === 'applied') {
         notifyDraftRecovery(() =>
@@ -354,11 +445,12 @@ export const useDraftAutosave = (
       }
       return { type: 'settled' };
     })();
-    saveInFlight.current = attempt;
+    saveInFlight.current = { promise: attempt, conflictProtection };
     try {
       return await attempt;
     } finally {
-      if (saveInFlight.current === attempt) saveInFlight.current = null;
+      if (saveInFlight.current?.promise === attempt)
+        saveInFlight.current = null;
     }
   };
 
@@ -398,19 +490,18 @@ export const useDraftAutosave = (
   const flushAction = async (
     expectedVersion: number
   ): Promise<FlushDraftOutcome> => {
-    const current = store.getState();
-    if (failedReloadRef.current?.revision === current.revision) {
-      return { type: 'conflict_reload_failed' };
-    }
-    if (current.version !== expectedVersion) {
-      return { type: 'draft_changed' };
-    }
-    return match(await saveNow('explicit'))
+    let outcome: SaveDraftOutcome;
+    do {
+      // oxlint-disable-next-line no-await-in-loop -- the conflict supplies the next save's revision.
+      outcome = await saveNow('explicit', expectedVersion);
+    } while (outcome.type === 'rebased');
+    return match(outcome)
       .returnType<FlushDraftOutcome>()
       .with({ type: 'save_failed' }, () => ({ type: 'save_failed' }))
       .with(
         { type: 'conflict_reload_failed' },
         { type: 'offline' },
+        { type: 'draft_changed' },
         (outcome) => outcome
       )
       .with({ type: 'settled' }, () => {
@@ -422,8 +513,6 @@ export const useDraftAutosave = (
       .exhaustive();
   };
 
-  const reportUnexpectedSave = () =>
-    notifyDraftRecovery(() => toast.error(t('rendering:editor.saveFailed')));
   const runDebouncedSave = useEffectEvent(() => {
     void saveNow('debounce').catch(reportUnexpectedSave);
   });
@@ -446,18 +535,46 @@ export const useDraftAutosave = (
       return;
     void saveNow('reconnect').catch(reportUnexpectedSave);
   });
-  useEffect(
-    () =>
-      onlineManager.subscribe((online) => {
-        if (online) retryAfterReconnect();
-      }),
-    []
-  );
+  const protectOfflineEdits = useEffectEvent((state: DraftSnapshot) => {
+    if (state.version !== state.savedVersion && !canReachServer()) {
+      conflictRecoveryRevision.current = state.revision;
+    }
+  });
+  useEffect(() => {
+    // A draft can be edited offline and reconnect before its debounce fires.
+    const unsubscribeStore = store.subscribe((state) => {
+      const unconfirmed = unconfirmedSaves.current;
+      if (
+        unconfirmed &&
+        (unconfirmed.revision !== state.revision ||
+          unconfirmed.loadVersion !== state.loadVersion)
+      ) {
+        unconfirmedSaves.current = null;
+      }
+      protectOfflineEdits(state);
+    });
+    const unsubscribeOnline = onlineManager.subscribe((online) => {
+      if (online) retryAfterReconnect();
+      else protectOfflineEdits(store.getState());
+    });
+    protectOfflineEdits(store.getState());
+    return () => {
+      unsubscribeStore();
+      unsubscribeOnline();
+      unconfirmedSaves.current = null;
+    };
+  }, [store]);
 
   return {
     flushAction,
     retrySaveAction: async () => {
-      await saveNow('explicit').catch(reportUnexpectedSave);
+      const outcome = await flushAction(store.getState().version).catch(
+        reportUnexpectedSave
+      );
+      if (outcome?.type === 'offline' && !discarded.current)
+        notifyDraftRecovery(() =>
+          toast.info(t('rendering:editor.saveOffline'))
+        );
     },
     hasFailedSave:
       saveIssue?.type === 'failed' &&
@@ -467,6 +584,7 @@ export const useDraftAutosave = (
       ),
     discardUnsent: () => {
       discarded.current = true;
+      unconfirmedSaves.current = null;
     },
     conflictReloadFailure,
     conflictReviewLoadVersion,

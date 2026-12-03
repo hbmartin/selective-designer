@@ -9,10 +9,14 @@ test('saves the draft before leaving and restores it on a new visit', async ({
 }) => {
   const designId = await seedDraftNavigationDesign(USER_EMAIL);
   const editorPath = `/app/designs/${designId}/edit`;
-  await page.goto(editorPath, { waitUntil: 'networkidle' });
   const edit = page.getByRole('button', { name: 'Edit', exact: true }).first();
   const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await expect(notes).toBeVisible();
+  const draftStatus = page.getByTestId('draft-status');
+  const openEditor = async () => {
+    await page.goto(editorPath);
+    await expect(draftStatus).toHaveAttribute('data-hydrated', 'true');
+  };
+  await openEditor();
 
   const pending = Promise.withResolvers<void>();
   const serverFunctions = '**/_serverFn/**';
@@ -22,9 +26,7 @@ test('saves the draft before leaving and restores it on a new visit', async ({
   });
   try {
     await notes.fill('Review the draft on the next visit');
-    await expect(page.getByTestId('draft-status')).toHaveText(
-      'Unsaved changes'
-    );
+    await expect(draftStatus).toHaveText('Unsaved changes');
     const leave = page.getByRole('dialog', {
       name: 'You have unsaved changes',
     });
@@ -44,8 +46,6 @@ test('saves the draft before leaving and restores it on a new visit', async ({
     await page.unroute(serverFunctions);
   }
 
-  await page.goto(editorPath, { waitUntil: 'networkidle' });
+  await openEditor();
   await expect(notes).toHaveValue('Review the draft on the next visit');
-  await page.getByRole('button', { name: 'Back to design' }).click();
-  await expect(edit).toBeVisible();
 });

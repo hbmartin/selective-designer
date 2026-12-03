@@ -33,6 +33,7 @@ import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
 import { type Draft, modelIds } from '@/modules/rendering';
+import { zEditSet } from '@/modules/rendering/domain/edit-set';
 import { RenderingEditor } from '@/modules/rendering/presentation';
 import { createDraftStore } from '@/modules/rendering/presentation/editor/draft-store';
 import type { DraftReloadOutcome } from '@/modules/rendering/presentation/editor/editor-types';
@@ -203,7 +204,9 @@ const mountEditor = async ({
         <RenderingEditor
           imageId={imageId}
           allowOfflineLoopback={allowOfflineLoopback}
-          guardNavigation={guardNavigation}
+          guardNavigation={
+            guardNavigation ? { baseImageId: imageId } : undefined
+          }
           items={itemIds.map((id) => ({
             id,
             name: id,
@@ -1736,15 +1739,21 @@ it('reports a dispatched save that rejects after the editor unmounts', async () 
 });
 
 it.each([
-  { committedPrompt: 'Local edit', status: 'Saved', conflict: false },
   {
+    localPrompt: 'Local edit ',
+    committedPrompt: 'Local edit',
+    status: 'Saved',
+    conflict: false,
+  },
+  {
+    localPrompt: 'Local edit',
     committedPrompt: 'Other tab edit',
     status: 'Unsaved changes',
     conflict: true,
   },
 ])(
   'reconciles a reconnect conflict with server content "$committedPrompt"',
-  async ({ committedPrompt, status, conflict }) => {
+  async ({ localPrompt, committedPrompt, status, conflict }) => {
     const wasOnline = onlineManager.isOnline();
     onTestFinished(() => onlineManager.setOnline(wasOnline));
     rpc.save
@@ -1757,7 +1766,7 @@ it.each([
       });
     await mountEditor();
     const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await notes.fill('Local edit');
+    await notes.fill(localPrompt);
     await expect
       .element(page.getByRole('button', { name: 'Retry save' }))
       .toBeEnabled();
@@ -1770,12 +1779,148 @@ it.each([
     await expect
       .element(page.getByTestId('draft-status'))
       .toHaveTextContent(status);
-    await expect.element(notes).toHaveValue('Local edit');
+    await expect.element(notes).toHaveValue(localPrompt);
     expect(
       page.getByRole('button', { name: 'Reload draft' }).query() !== null
     ).toBe(conflict);
   }
 );
+
+it.each(['autosave', 'Retry save', 'Render', 'Save and leave'] as const)(
+  'saves newer edits over a recovered revision through %s',
+  async (action) => {
+    let committed = initial;
+    let lostConflict = action === 'Retry save';
+    const finishing = Promise.withResolvers<void>();
+    onTestFinished(() => finishing.resolve());
+    rpc.save.mockImplementation(
+      async ({
+        data,
+      }: {
+        data: { revision: number; editSet: Draft['editSet'] };
+      }) => {
+        if (data.revision !== committed.revision) {
+          if (lostConflict) {
+            lostConflict = false;
+            throw new TypeError('Lost conflict response');
+          }
+          return { type: 'conflict', draft: committed };
+        }
+        if (committed === initial) {
+          committed = draft(2, zEditSet().parse(data.editSet));
+          throw new TypeError('Lost save response');
+        }
+        await finishing.promise;
+        committed = draft(data.revision + 1, zEditSet().parse(data.editSet));
+        return { type: 'saved', draft: committed };
+      }
+    );
+    const { history } = await mountEditor({
+      guardNavigation: action === 'Save and leave',
+    });
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    const retry = page.getByRole('button', { name: 'Retry save' });
+    const status = page.getByTestId('draft-status');
+    await notes.fill('Earlier edit ');
+    await expect.element(retry).toBeEnabled();
+    expect(committed.editSet.prompt).toBe('Earlier edit');
+    await notes.fill('Newer edit');
+
+    if (action === 'Retry save') {
+      await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
+      await retry.click();
+    } else if (action === 'Render') {
+      await openRender.click();
+      await confirm.click();
+    } else if (action === 'Save and leave') {
+      if (!history) throw new Error('Expected a routed editor');
+      history.push('/outside');
+      await page.getByRole('button', { name: action }).click();
+    }
+
+    const attempts = action === 'Retry save' ? 4 : 3;
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(attempts), {
+      timeout: 4000,
+    });
+    expect(rpc.save).toHaveBeenLastCalledWith({
+      data: {
+        imageId,
+        revision: 2,
+        editSet: { ...initial.editSet, prompt: 'Newer edit' },
+      },
+    });
+    expect(rpc.single).not.toHaveBeenCalled();
+    if (history) expect(history.location.pathname).toBe('/edit');
+    else if (action !== 'Render')
+      await expect.element(notes).toHaveValue('Newer edit');
+
+    finishing.resolve();
+    if (action === 'Save and leave') {
+      await expect
+        .element(page.getByRole('heading', { name: 'Outside the editor' }))
+        .toBeVisible();
+    } else if (action === 'Render') {
+      await vi.waitFor(() =>
+        expect(rpc.single).toHaveBeenCalledExactlyOnceWith({
+          data: { imageId, revision: 3 },
+        })
+      );
+    } else {
+      await expect.element(status).toHaveTextContent('Saved');
+    }
+    expect(committed.revision).toBe(3);
+    expect(committed.editSet.prompt).toBe('Newer edit');
+    expect(rpc.save).toHaveBeenCalledTimes(attempts);
+  }
+);
+
+it('explains an offline retry without dispatching a save', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const info = watchInfoToasts();
+  rpc.save.mockRejectedValueOnce(new TypeError('Lost connection'));
+  await mountEditor();
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  const retry = page.getByRole('button', { name: 'Retry save' });
+  await notes.fill('Unsaved note');
+  await expect.element(retry).toBeEnabled();
+  onlineManager.setOnline(false);
+  await retry.click();
+  await vi.waitFor(() =>
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      i18n.t('rendering:editor.saveOffline')
+    )
+  );
+  expect(rpc.save).toHaveBeenCalledOnce();
+  await expect.element(notes).toHaveValue('Unsaved note');
+});
+
+it('keeps autosave active when adding and removing the base image search parameter', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  onlineManager.setOnline(false);
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Keep editing the same image');
+  const baseSearch = `?sourceImageId=${imageId}`;
+  history.push(`/edit${baseSearch}`);
+  await vi.waitFor(() => expect(history.location.search).toBe(baseSearch));
+  history.back();
+  await vi.waitFor(() => expect(history.location.search).toBe(''));
+  await expect.element(notes).toHaveValue('Keep editing the same image');
+  onlineManager.setOnline(true);
+  await expect
+    .element(page.getByTestId('draft-status'))
+    .toHaveTextContent('Saved');
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: 'Keep editing the same image' },
+    },
+  });
+});
 
 it('keeps dirty edits on navigation and a source switch until the user chooses to leave', async () => {
   const wasOnline = onlineManager.isOnline();
@@ -1795,6 +1940,12 @@ it('keeps dirty edits on navigation and a source switch until the user chooses t
   await expect.element(notes).toHaveValue('Do not save this');
   expect(history.location.pathname).toBe('/edit');
 
+  history.push('/edit?sourceImageId=null');
+  await expect.element(leave).toBeVisible();
+  expect(history.location.search).toBe('');
+  await leave.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(leave).not.toBeInTheDocument();
+
   history.push('/edit?sourceImageId=another');
   await expect.element(leave).toBeVisible();
   expect(history.location.search).toBe('');
@@ -1808,6 +1959,134 @@ it('keeps dirty edits on navigation and a source switch until the user chooses t
   );
   onlineManager.setOnline(true);
   expect(rpc.save).not.toHaveBeenCalled();
+});
+
+it('suppresses a late save error after explicitly discarding the draft', async () => {
+  const errorToast = vi.spyOn(toast, 'error');
+  onTestFinished(() => errorToast.mockRestore());
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
+  rpc.save.mockReturnValueOnce(saving.promise);
+  const { history, client } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  await page
+    .getByRole('textbox', { name: 'Notes for every model' })
+    .fill('Discard this edit');
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  history.push('/outside');
+  await page.getByRole('button', { name: 'Leave without saving' }).click();
+  await expect
+    .element(page.getByRole('heading', { name: 'Outside the editor' }))
+    .toBeVisible();
+  const error = new Error('Dispatched save failed');
+  saving.reject(error);
+  await vi.waitFor(() =>
+    expect(client.getMutationCache().getAll()[0]?.state.error).toBe(error)
+  );
+  expect(errorToast).not.toHaveBeenCalled();
+});
+
+it('explains a local apply failure when saving and leaving', async () => {
+  await throwBeforeDraftLoads(new Error('Failed to apply the saved draft'));
+  rpc.save.mockResolvedValueOnce({
+    type: 'conflict',
+    draft: draft(2, initial.editSet),
+  });
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Keep this local edit');
+  await expect
+    .element(page.getByText(applyReloadFailed, { exact: true }))
+    .toBeVisible();
+  history.push('/outside');
+  const leave = page.getByRole('dialog', { name: 'You have unsaved changes' });
+  await leave.getByRole('button', { name: 'Save and leave' }).click();
+  await expect
+    .element(leave.getByRole('alert'))
+    .toHaveTextContent(i18n.t('rendering:editor.leaveReloadFailed'));
+  expect(history.location.pathname).toBe('/edit');
+  expect(rpc.save).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { when: 'before the debounce', elapsedOffline: 0 },
+  { when: 'after the save was deferred', elapsedOffline: 800 },
+])(
+  'preserves offline edits on a conflict after reconnecting $when',
+  async ({ elapsedOffline }) => {
+    const wasOnline = onlineManager.isOnline();
+    onTestFinished(() => onlineManager.setOnline(wasOnline));
+    await mountEditor();
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    await expect.element(notes).toBeVisible();
+    rpc.save.mockResolvedValueOnce({
+      type: 'conflict',
+      draft: draft(2, {
+        ...initial.editSet,
+        prompt: 'The other tab saved first',
+      }),
+    });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      onlineManager.setOnline(false);
+      await notes.fill('Edited offline');
+      await expect
+        .element(page.getByTestId('draft-status'))
+        .toHaveTextContent('Unsaved changes');
+      await vi.advanceTimersByTimeAsync(elapsedOffline);
+      expect(rpc.save).not.toHaveBeenCalled();
+      onlineManager.setOnline(true);
+      await vi.advanceTimersByTimeAsync(800 - elapsedOffline);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    await expect
+      .element(page.getByRole('button', { name: 'Reload draft' }))
+      .toBeEnabled();
+    await expect.element(notes).toHaveValue('Edited offline');
+    expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+      data: {
+        imageId,
+        revision: 1,
+        editSet: { ...initial.editSet, prompt: 'Edited offline' },
+      },
+    });
+  }
+);
+
+it('protects newer offline edits when an earlier save advances the revision', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  const earlierSave = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
+  onTestFinished(() => saving.resolve({ type: 'saved', draft: earlierSave }));
+  rpc.save.mockReturnValueOnce(saving.promise).mockResolvedValueOnce({
+    type: 'conflict',
+    draft: draft(3, { ...initial.editSet, prompt: 'Edited in another tab' }),
+  });
+  await mountEditor();
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill('Earlier edit');
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  onlineManager.setOnline(false);
+  await notes.fill('Newer offline edit');
+  onlineManager.setOnline(true);
+  saving.resolve({ type: 'saved', draft: earlierSave });
+
+  await expect
+    .element(page.getByRole('button', { name: 'Reload draft' }))
+    .toBeEnabled();
+  await expect.element(notes).toHaveValue('Newer offline edit');
+  expect(rpc.save).toHaveBeenLastCalledWith({
+    data: {
+      imageId,
+      revision: 2,
+      editSet: { ...initial.editSet, prompt: 'Newer offline edit' },
+    },
+  });
 });
 
 it.each(['saved', 'conflict', 'failed'] as const)(
@@ -1851,6 +2130,46 @@ it.each(['saved', 'conflict', 'failed'] as const)(
     await leave.getByRole('button', { name: 'Keep editing' }).click();
     await expect.element(notes).toHaveValue('Keep my edit');
     expect(history.location.pathname).toBe('/edit');
+  }
+);
+
+it.each([
+  { attempt: 'starts its own request', savingBeforeNavigation: false },
+  { attempt: 'joins an autosave', savingBeforeNavigation: true },
+])(
+  'protects edits after canceling Save and leave that $attempt',
+  async ({ savingBeforeNavigation }) => {
+    const { history } = await mountEditor({ guardNavigation: true });
+    if (!history) throw new Error('Expected a routed editor');
+    const saving = Promise.withResolvers<{ type: 'conflict'; draft: Draft }>();
+    const conflict = {
+      type: 'conflict' as const,
+      draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
+    };
+    onTestFinished(() => saving.resolve(conflict));
+    rpc.save.mockReturnValueOnce(saving.promise);
+    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+    await notes.fill('Keep my edit');
+    if (savingBeforeNavigation)
+      await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+
+    history.push('/outside');
+    const leave = page.getByRole('dialog', {
+      name: 'You have unsaved changes',
+    });
+    const saveAndLeave = leave.getByRole('button', { name: 'Save and leave' });
+    await saveAndLeave.click();
+    await expect.element(saveAndLeave).toHaveAttribute('aria-busy', 'true');
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+    await leave.getByRole('button', { name: 'Keep editing' }).click();
+    saving.resolve(conflict);
+
+    await expect
+      .element(page.getByRole('button', { name: 'Reload draft' }))
+      .toBeEnabled();
+    await expect.element(notes).toHaveValue('Keep my edit');
+    expect(history.location.pathname).toBe('/edit');
+    expect(rpc.save).toHaveBeenCalledOnce();
   }
 );
 
@@ -2521,7 +2840,10 @@ it('keeps the autosave debounce blocked after a superseded retry and records tag
     }
   );
   const flush = () => result.current.flushAction(store.getState().version);
-  await expect(flush()).resolves.toEqual({ type: 'conflict_reload_failed' });
+  await expect(flush()).resolves.toEqual({
+    type: 'conflict_reload_failed',
+    stage: 'apply',
+  });
   await rerender();
 
   // Return a fetch failure for the old snapshot while local edits use the same revision.
@@ -2538,7 +2860,10 @@ it('keeps the autosave debounce blocked after a superseded retry and records tag
   await vi.advanceTimersByTimeAsync(800);
   expect(rpc.save).toHaveBeenCalledOnce();
   expect(store.getState().editSet.prompt).toBe('Edited during reload');
-  await expect(flush()).resolves.toEqual({ type: 'conflict_reload_failed' });
+  await expect(flush()).resolves.toEqual({
+    type: 'conflict_reload_failed',
+    stage: 'apply',
+  });
 
   await result.current.retryConflictReloadAction();
   await rerender();
@@ -2600,6 +2925,7 @@ it('flushes an autosave conflict immediately and saves a newer revision while a 
   const readVersion = () => store.getState().version;
   await expect(result.current.flushAction(readVersion())).resolves.toEqual({
     type: 'conflict_reload_failed',
+    stage: 'apply',
   });
   const retry = result.current.retryConflictReloadAction();
   await vi.waitFor(() => expect(reloadAction).toHaveBeenCalledOnce());
@@ -2610,6 +2936,7 @@ it('flushes an autosave conflict immediately and saves a newer revision while a 
   await vi.waitFor(() =>
     expect(flushedWhileStale).toHaveBeenCalledExactlyOnceWith({
       type: 'conflict_reload_failed',
+      stage: 'apply',
     })
   );
   expect(rpc.save).toHaveBeenCalledOnce();
