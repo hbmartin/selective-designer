@@ -14,7 +14,10 @@ import {
 import { classifyDatabaseFailure } from '@/modules/kernel/infrastructure/db/db-error-details';
 import { observeRepository } from '@/modules/kernel/infrastructure/db/observability';
 import { createProviderReceiptStore } from '@/modules/kernel/infrastructure/db/provider-accounting-drizzle';
-import { runRepositoryTransaction } from '@/modules/kernel/infrastructure/db/repository-transaction';
+import {
+  runDbTransaction,
+  runRepositoryTransaction,
+} from '@/modules/kernel/infrastructure/db/repository-transaction';
 import { retiredOutputCheckpoint } from '@/modules/kernel/infrastructure/db/retired-output-checkpoint';
 import { design as designTable } from '@/modules/kernel/infrastructure/db/schema';
 import type { DbLike } from '@/modules/kernel/infrastructure/db/types';
@@ -295,7 +298,7 @@ export const createRenderRepository = ({
 
     async createRender(input) {
       try {
-        await db.transaction(async (tx) => {
+        await runDbTransaction(db, async (tx) => {
           await tx.insert(renderTable).values({
             id: input.id,
             designId: input.designId,

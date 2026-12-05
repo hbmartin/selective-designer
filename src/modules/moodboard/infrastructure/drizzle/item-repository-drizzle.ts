@@ -10,7 +10,10 @@ import {
 } from '@/modules/kernel/domain/ids';
 import { observeRepository } from '@/modules/kernel/infrastructure/db/observability';
 import { createProviderReceiptStore } from '@/modules/kernel/infrastructure/db/provider-accounting-drizzle';
-import { runRepositoryTransaction } from '@/modules/kernel/infrastructure/db/repository-transaction';
+import {
+  runDbTransaction,
+  runRepositoryTransaction,
+} from '@/modules/kernel/infrastructure/db/repository-transaction';
 import { retiredOutputCheckpoint } from '@/modules/kernel/infrastructure/db/retired-output-checkpoint';
 import { design } from '@/modules/kernel/infrastructure/db/schema';
 import type { DbLike } from '@/modules/kernel/infrastructure/db/types';
@@ -220,7 +223,7 @@ export const createItemRepository = ({
 
     async create(input) {
       try {
-        await db.transaction(async (tx) => {
+        await runDbTransaction(db, async (tx) => {
           await tx.insert(itemTable).values({
             id: input.id,
             designId: input.designId,
@@ -275,20 +278,24 @@ export const createItemRepository = ({
 
     async addVersion(input) {
       try {
-        const done = await db.transaction(async (tx) => {
+        const done = await runDbTransaction(db, async (tx) => {
+          // Lock the item first. Two saves racing for the same item would
+          // otherwise both read the same highest number and write the same
+          // next one; the lock makes the second wait and see the first.
+          const [exists] = await tx
+            .select({ id: itemTable.id })
+            .from(itemTable)
+            .where(
+              and(eq(itemTable.id, input.itemId), isNull(itemTable.removedAt))
+            )
+            .for('update');
+          if (!exists) return false;
           const [current] = await tx
             .select({
               max: sql<number>`coalesce(max(${versionTable.number}), 0)`,
             })
             .from(versionTable)
             .where(eq(versionTable.itemId, input.itemId));
-          const [exists] = await tx
-            .select({ id: itemTable.id })
-            .from(itemTable)
-            .where(
-              and(eq(itemTable.id, input.itemId), isNull(itemTable.removedAt))
-            );
-          if (!exists) return false;
           await tx
             .insert(versionTable)
             .values(

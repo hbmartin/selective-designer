@@ -42,6 +42,8 @@ export const renderDraft = pgTable(
   },
   (table) => [
     uniqueIndex('render_draft_source_key').on(table.renderSourceImageId),
+    // Deleting a design cascades here by designId.
+    index('render_draft_design_idx').on(table.designId),
   ]
 );
 
@@ -62,7 +64,11 @@ export const render = pgTable(
     recipe: jsonb('recipe').$type<RenderRecipe>().notNull(),
     preferredResultId: text('preferredResultId'),
   },
-  (table) => [index('render_design_idx').on(table.designId, table.createdAt)]
+  (table) => [
+    index('render_design_idx').on(table.designId, table.createdAt),
+    // Deleting an image cascades here by renderSourceImageId.
+    index('render_source_image_idx').on(table.renderSourceImageId),
+  ]
 );
 
 export const renderResult = pgTable(
@@ -103,6 +109,8 @@ export const renderResult = pgTable(
   },
   (table) => [
     index('render_result_render_idx').on(table.renderId),
+    // Finding the result that produced an image (lineage, ownership).
+    index('render_result_output_image_idx').on(table.outputImageId),
     index('render_result_output_key_idx').on(
       sql`(${table.outputCheckpoint}->>'objectKey')`
     ),

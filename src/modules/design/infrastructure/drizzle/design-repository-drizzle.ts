@@ -34,6 +34,7 @@ import {
   escapedIlikeFilter,
   takeCursorPage,
 } from '@/modules/kernel/infrastructure/db/query-helpers';
+import { runDbTransaction } from '@/modules/kernel/infrastructure/db/repository-transaction';
 import type { DbLike } from '@/modules/kernel/infrastructure/db/types';
 
 import {
@@ -270,7 +271,7 @@ export const createDesignRepository = ({
 
     async create(input) {
       try {
-        const created = await db.transaction(async (tx) => {
+        const created = await runDbTransaction(db, async (tx) => {
           const [designRow] = await tx
             .insert(designTable)
             .values({

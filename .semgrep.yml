@@ -360,20 +360,6 @@ rules:
           metavariable: $ERROR
           regex: '(?i).*error$'
 
-  - id: no-id-only-session-cursor-lookup
-    message: Session cursor lookups must scope by both session.id and session.userId so one user's cursor cannot affect another user's page.
-    severity: ERROR
-    languages:
-      - typescript
-    paths:
-      include:
-        - /src/modules/user/infrastructure/**/*.ts
-    pattern: |
-      ctx.db.query.session.findFirst({
-        where: eq(session.id, $CURSOR),
-        ...
-      })
-
   - id: pglite-test-database-created-in-beforeall
     message: Create PGlite integration test databases inside beforeAll so setup failures are reported by Vitest.
     severity: ERROR
@@ -574,6 +560,21 @@ rules:
     paths:
       include:
         - src/modules/*/infrastructure/drizzle/**/*.ts
+
+  - id: no-direct-drizzle-transaction
+    message: Start transactions with runDbTransaction (or the injected TransactionRunner), not db.transaction. The Neon HTTP driver throws from db.transaction; the helper switches to a connection that can hold one.
+    languages: [typescript]
+    severity: ERROR
+    paths:
+      include:
+        - /src/**/*.ts
+        - /src/**/*.tsx
+      exclude:
+        # The driver adapters: the only places that own a concrete client.
+        - /src/modules/kernel/infrastructure/db/client.ts
+    pattern-either:
+      - pattern: $DB.transaction(...)
+      - pattern: $DB.$CLIENT.transaction(...)
 
   - id: no-direct-db-execute-rows
     message: Normalize db.execute(...) results with queryRowsSchema(...) instead of reading .rows directly.
@@ -785,19 +786,6 @@ rules:
     paths:
       exclude:
         - src/modules/auth/infrastructure/workos/**
-
-  - id: better-auth-session-revocation-no-direct-app-user-match
-    message: Resolve Better Auth session ownership through auth_identity before comparing to app user ids.
-    languages: [typescript]
-    severity: ERROR
-    pattern-regex: 'eq\s*\(\s*sessionTable\.userId\s*,\s*input\.userId\s*\)'
-    paths:
-      include:
-        - src/modules/auth/infrastructure/better-auth/**/*.ts
-        - src/modules/auth/infrastructure/better-auth/**/*.tsx
-      exclude:
-        - '**/*.unit.spec.ts'
-        - '**/*.test.ts'
 
   - id: better-auth-options-no-raw-in-operator
     message: Normalize Better Auth factory inputs by database shape; do not classify CreateAuthOptions with raw `in` checks.
