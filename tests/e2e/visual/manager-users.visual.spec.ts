@@ -13,6 +13,7 @@ import {
   openManagerUserDetail,
   openManagerUsersSearch,
   screenshot,
+  withoutUserSessionsStylePath,
 } from './helpers';
 
 const ADMIN_USER = { email: ADMIN_EMAIL, name: 'Admin' } as const;
@@ -92,6 +93,7 @@ test.describe('Manager users visual regression', () => {
 
       await screenshot(page, 'manager-user-delete-confirmation.png', {
         mask: dynamicUserMetadataMasks(page),
+        extraStylePaths: [withoutUserSessionsStylePath],
       });
     });
   });

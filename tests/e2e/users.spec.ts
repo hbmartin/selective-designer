@@ -1,5 +1,10 @@
 import { expect, test } from '@tests/e2e/utils';
-import { ADMIN_EMAIL, ADMIN_FILE, USER_FILE } from '@tests/e2e/utils/constants';
+import {
+  ADMIN_EMAIL,
+  ADMIN_FILE,
+  USER_EMAIL,
+  USER_FILE,
+} from '@tests/e2e/utils/constants';
 import { randomString } from 'remeda';
 
 import { DEFAULT_LANGUAGE_KEY } from '@/platform/lib/i18n/constants';
@@ -33,6 +38,36 @@ test.describe('User management as manager', () => {
       .click();
     await expect(page.getByText(t.user.manager.new.instructions)).toBeVisible();
     await expect(page.locator('main form')).toHaveCount(0);
+  });
+
+  test('Lists a signed-in user’s sessions when their page is opened directly', async ({
+    page,
+  }) => {
+    await page.goto(
+      `/manager/users?searchTerm=${encodeURIComponent(USER_EMAIL)}`,
+      { waitUntil: 'commit' }
+    );
+    await page.getByText(USER_EMAIL, { exact: true }).click({ force: true });
+    await expect(page).toHaveURL(/\/manager\/users\/[^/?]+$/);
+
+    // A full page load: the server renders the session list.
+    await page.reload();
+
+    // The account signed in during test setup, so it has a session. Sessions
+    // live in the session store, not in Postgres.
+    await expect(page.getByText(/^Session \S+/).first()).toBeVisible();
+    await expect(page.getByText(/^Updated .+/).first()).toBeVisible();
+    await expect(page.getByText(/^Expires in \d+ days$/).first()).toBeVisible();
+    await expect(
+      page.getByRole('button', {
+        name: t.user.manager.detail.revokeAllSessions,
+      })
+    ).toBeVisible();
+    await expect(page.getByText(t.user.manager.detail.noSessions)).toHaveCount(
+      0
+    );
+    // "Updated 3 seconds ago" must not differ between server and browser.
+    await page.assertNoUnexpectedConsoleErrors();
   });
 
   test('Edit a user', async ({ page }) => {

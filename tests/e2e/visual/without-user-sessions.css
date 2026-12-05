@@ -1,0 +1,4 @@
+/* The session list's length varies from run to run. */
+[data-testid='user-sessions'] {
+  display: none !important;
+}

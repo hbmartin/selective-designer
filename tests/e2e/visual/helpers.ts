@@ -10,16 +10,26 @@ export const mobileViewport = { width: 390, height: 844 } as const;
 
 const screenshotStylePath = path.join(import.meta.dirname, 'screenshot.css');
 
+/**
+ * Removes a user's session list from a screenshot. Its length depends on how
+ * often that account signed in during the run, so it cannot be in a baseline.
+ */
+export const withoutUserSessionsStylePath = path.join(
+  import.meta.dirname,
+  'without-user-sessions.css'
+);
+
 export const screenshot = async (
   page: Page,
   name: string,
-  options: { mask?: Locator[] } = {}
+  options: { mask?: Locator[]; extraStylePaths?: string[] } = {}
 ) => {
+  const { extraStylePaths = [], ...rest } = options;
   await expect(page).toHaveScreenshot(name, {
     animations: 'disabled',
     fullPage: true,
-    stylePath: screenshotStylePath,
-    ...options,
+    stylePath: [screenshotStylePath, ...extraStylePaths],
+    ...rest,
   });
 };
 

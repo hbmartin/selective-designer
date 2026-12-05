@@ -219,7 +219,10 @@ export const PageUser = (props: { userId: UserId }) => {
                 </CardContent>
               </Card>
 
-              <div className="flex min-w-0 flex-2 flex-col">
+              <div
+                className="flex min-w-0 flex-2 flex-col"
+                data-testid="user-sessions"
+              >
                 <WithPermissions permissions={[{ session: ['list'] }]}>
                   <UserSessionsRegion scopeKey={scopeKey} userId={userId} />
                 </WithPermissions>

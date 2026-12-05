@@ -50,6 +50,7 @@ export default defineConfig({
             'better-auth/plugins/access',
             'better-auth/plugins/admin/access',
             'better-auth/react',
+            'react-dom/server',
             'react-error-boundary',
           ],
         },

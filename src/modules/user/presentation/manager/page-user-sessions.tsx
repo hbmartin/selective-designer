@@ -11,6 +11,7 @@ import { toast } from 'sonner';
 
 import { formatRelativeDate } from '@/platform/lib/temporal/date-time';
 
+import { timeDependentText } from '@/platform/components/time-dependent-text';
 import { Button } from '@/platform/components/ui/button';
 import {
   DataList,
@@ -128,7 +129,10 @@ const UserSessions = (props: { scopeKey: ScopeKey; userId: UserId }) => {
                 </DataListText>
               </DataListCell>
               <DataListCell>
-                <DataListText className="text-muted-foreground">
+                <DataListText
+                  className="text-muted-foreground"
+                  {...timeDependentText}
+                >
                   {t('user:manager.detail.sessionUpdated', {
                     time: formatRelativeDate(item.updatedAt, {
                       locale: i18n.language,
@@ -137,7 +141,10 @@ const UserSessions = (props: { scopeKey: ScopeKey; userId: UserId }) => {
                 </DataListText>
               </DataListCell>
               <DataListCell>
-                <DataListText className="text-muted-foreground">
+                <DataListText
+                  className="text-muted-foreground"
+                  {...timeDependentText}
+                >
                   {t('user:manager.detail.sessionExpires', {
                     time: formatRelativeDate(item.expiresAt, {
                       locale: i18n.language,
