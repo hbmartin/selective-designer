@@ -30,6 +30,7 @@ import {
   LOCAL_DATABASE_PORT,
   usesLocalDatabase,
 } from './lib/local-database-target.mjs';
+import { oneConnectionAtATime } from './lib/pglite-one-connection-at-a-time.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = path.join(root, LOCAL_DATABASE_DIRECTORY);
@@ -124,10 +125,13 @@ const startServer = async () => {
 
   const listen = async (port) => {
     const server = new PGLiteSocketServer({
-      db: database,
+      // Every connection shares the one session: keep each query whole.
+      db: oneConnectionAtATime(database),
       host: LOCAL_DATABASE_HOST,
       port,
-      maxConnections: 32,
+      // The app, the workflow runtime and each CLI script keep their own
+      // pool; a connection over the limit is refused, not queued.
+      maxConnections: 64,
     });
     await server.start();
     return server;

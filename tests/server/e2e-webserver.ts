@@ -17,6 +17,7 @@ import {
   ViteRetirementTimeout,
 } from './vite-resource-observer';
 import { beforeDeadline } from '../support/promise-deadline';
+import { oneConnectionAtATime } from '../../scripts/lib/pglite-one-connection-at-a-time.mjs';
 
 const setupScripts = [
   'src/platform/env/client.ts',
@@ -833,10 +834,13 @@ async function startOwnedWebserver(
     database = new PGlite('memory://');
     await acquire(database.waitReady, () => {});
     socket = new PGLiteSocketServer({
-      db: database,
+      // Every connection shares the one session: keep each query whole.
+      db: oneConnectionAtATime(database),
       host: '127.0.0.1',
       port: options.databasePort ?? config.port,
-      maxConnections: 16,
+      // The app and the workflow runtime each keep a pool of up to ten; a
+      // connection over the limit is refused, not queued.
+      maxConnections: 64,
     });
     await acquire(socket.start(), () => {});
     const databaseUrl = new URL(config.databaseUrl);

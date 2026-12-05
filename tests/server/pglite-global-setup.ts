@@ -7,6 +7,7 @@ import type { TestProject } from 'vitest/node';
 
 import { pgliteTestDatabaseUrlContextKey } from './pglite-context';
 import { makeTestDatabaseUrl } from './test-database-url';
+import { oneConnectionAtATime } from '../../scripts/lib/pglite-one-connection-at-a-time.mjs';
 
 const migrationsDirectory = path.resolve(process.cwd(), 'drizzle/migrations');
 
@@ -33,7 +34,8 @@ export async function setup(project: TestProject) {
   await pglite.exec(await readMigrationSql());
 
   const server = new PGLiteSocketServer({
-    db: pglite,
+    // Every connection shares the one session: keep each query whole.
+    db: oneConnectionAtATime(pglite),
     host: '127.0.0.1',
     port: 0,
     maxConnections: 16,
