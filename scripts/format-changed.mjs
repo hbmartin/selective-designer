@@ -12,9 +12,11 @@ const FORMAT_EXTENSIONS = new Set([
   '.cjs',
   '.mjs',
   '.json',
-  '.md',
   '.css',
 ]);
+// Markdown is left out: .oxfmtrc.json ignores it, and the formatter exits with
+// an error when every file it is given is ignored, which failed any commit
+// that touched only documents.
 
 const hasFormatterExtension = (file) =>
   FORMAT_EXTENSIONS.has(path.extname(file));
