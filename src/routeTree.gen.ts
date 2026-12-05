@@ -15,6 +15,7 @@ import { Route as LoginRouteRouteImport } from './routes/login/route'
 import { Route as LogoutRouteImport } from './routes/logout'
 import { Route as ManagerRouteRouteImport } from './routes/manager/route'
 import { Route as OnboardingRouteRouteImport } from './routes/onboarding/route'
+import { Route as ApiLocalStorageRouteImport } from './routes/api/local-storage'
 import { Route as ApiUploadRouteImport } from './routes/api/upload'
 import { Route as AppIndexRouteImport } from './routes/app/index'
 import { Route as LoginIndexRouteImport } from './routes/login/index'
@@ -72,6 +73,11 @@ const ManagerRouteRoute = ManagerRouteRouteImport.update({
 const OnboardingRouteRoute = OnboardingRouteRouteImport.update({
   id: '/onboarding',
   path: '/onboarding',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiLocalStorageRoute = ApiLocalStorageRouteImport.update({
+  id: '/api/local-storage',
+  path: '/api/local-storage',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiUploadRoute = ApiUploadRouteImport.update({
@@ -231,6 +237,7 @@ export interface FileRoutesByFullPath {
   '/manager': typeof ManagerRouteRouteWithChildren
   '/onboarding': typeof OnboardingRouteRouteWithChildren
   '/logout': typeof LogoutRoute
+  '/api/local-storage': typeof ApiLocalStorageRoute
   '/api/upload': typeof ApiUploadRoute
   '/app/': typeof AppIndexRoute
   '/login/': typeof LoginIndexRoute
@@ -263,6 +270,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/logout': typeof LogoutRoute
+  '/api/local-storage': typeof ApiLocalStorageRoute
   '/api/upload': typeof ApiUploadRoute
   '/app': typeof AppIndexRoute
   '/login': typeof LoginIndexRoute
@@ -300,6 +308,7 @@ export interface FileRoutesById {
   '/manager': typeof ManagerRouteRouteWithChildren
   '/onboarding': typeof OnboardingRouteRouteWithChildren
   '/logout': typeof LogoutRoute
+  '/api/local-storage': typeof ApiLocalStorageRoute
   '/api/upload': typeof ApiUploadRoute
   '/app/': typeof AppIndexRoute
   '/login/': typeof LoginIndexRoute
@@ -338,6 +347,7 @@ export interface FileRouteTypes {
     | '/manager'
     | '/onboarding'
     | '/logout'
+    | '/api/local-storage'
     | '/api/upload'
     | '/app/'
     | '/login/'
@@ -370,6 +380,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/logout'
+    | '/api/local-storage'
     | '/api/upload'
     | '/app'
     | '/login'
@@ -406,6 +417,7 @@ export interface FileRouteTypes {
     | '/manager'
     | '/onboarding'
     | '/logout'
+    | '/api/local-storage'
     | '/api/upload'
     | '/app/'
     | '/login/'
@@ -443,6 +455,7 @@ export interface RootRouteChildren {
   ManagerRouteRoute: typeof ManagerRouteRouteWithChildren
   OnboardingRouteRoute: typeof OnboardingRouteRouteWithChildren
   LogoutRoute: typeof LogoutRoute
+  ApiLocalStorageRoute: typeof ApiLocalStorageRoute
   ApiUploadRoute: typeof ApiUploadRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiTelemetryLogsRoute: typeof ApiTelemetryLogsRoute
@@ -497,6 +510,13 @@ declare module '@tanstack/react-router' {
       path: '/onboarding'
       fullPath: '/onboarding'
       preLoaderRoute: typeof OnboardingRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/local-storage': {
+      id: '/api/local-storage'
+      path: '/api/local-storage'
+      fullPath: '/api/local-storage'
+      preLoaderRoute: typeof ApiLocalStorageRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/upload': {
@@ -782,6 +802,7 @@ const rootRouteChildren: RootRouteChildren = {
   ManagerRouteRoute: ManagerRouteRouteWithChildren,
   OnboardingRouteRoute: OnboardingRouteRouteWithChildren,
   LogoutRoute: LogoutRoute,
+  ApiLocalStorageRoute: ApiLocalStorageRoute,
   ApiUploadRoute: ApiUploadRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiTelemetryLogsRoute: ApiTelemetryLogsRoute,

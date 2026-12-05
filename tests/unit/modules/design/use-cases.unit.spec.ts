@@ -28,7 +28,7 @@ vi.mock(
   import('@/modules/kernel/infrastructure/config/storage'),
   async (original) => ({
     ...(await original()),
-    getStorageConfig: () => ({
+    getS3StorageConfig: () => ({
       host: 'storage.example.test',
       accessKeyId: 'test',
       secretAccessKey: makeStrongTestSecret('s3'),

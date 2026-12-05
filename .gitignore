@@ -27,6 +27,7 @@
 .eslintcache
 .db
 .telemetry/
+.local-storage/
 tsconfig.tsbuildinfo
 
 # debug

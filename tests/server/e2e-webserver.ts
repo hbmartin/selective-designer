@@ -1,21 +1,22 @@
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { InlineConfig, Logger, ViteDevServer } from 'vite';
 
-import { beforeDeadline } from '../support/promise-deadline';
 import { configureE2EDatabase } from './e2e-database-config';
-import { createE2ETerminal, flushE2EOutput } from './e2e-terminal';
 import { createE2ERestartCancellation } from './e2e-restart-cancellation';
+import { configureE2EStorage, resetE2EStorage } from './e2e-storage-config';
+import { createE2ETerminal, flushE2EOutput } from './e2e-terminal';
 import { inViteLifecycleHook } from './vite-close-hook';
 import { createOwnedViteConfig } from './vite-owned-config';
 import {
   createViteResourceObserver,
   ViteRetirementTimeout,
 } from './vite-resource-observer';
+import { beforeDeadline } from '../support/promise-deadline';
 
 const setupScripts = [
   'src/platform/env/client.ts',
@@ -117,6 +118,7 @@ async function startOwnedWebserver(
   commandTerminal?: ReturnType<typeof createE2ETerminal>
 ) {
   const config = configureE2EDatabase();
+  const storage = configureE2EStorage();
   const terminal = commandTerminal ?? createE2ETerminal();
   let database: PGlite | undefined;
   let socket: PGLiteSocketServer | undefined;
@@ -827,6 +829,7 @@ async function startOwnedWebserver(
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
   try {
+    resetE2EStorage(storage.directory);
     database = new PGlite('memory://');
     await acquire(database.waitReady, () => {});
     socket = new PGLiteSocketServer({

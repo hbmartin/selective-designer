@@ -10,7 +10,7 @@ vi.mock(
   import('@/modules/kernel/infrastructure/config/storage'),
   async (original) => ({
     ...(await original()),
-    getStorageConfig: config,
+    getS3StorageConfig: config,
   })
 );
 

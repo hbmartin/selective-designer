@@ -4,7 +4,7 @@ import type { Logger } from '@/modules/kernel/application/ports/logger';
 import type { ObjectStoragePort } from '@/modules/kernel/application/ports/object-storage';
 import type { ProviderAccounting } from '@/modules/kernel/application/ports/provider-accounting';
 import {
-  BetterUploadObjectStorage,
+  createObjectStorage,
   createTelemetryLogger,
   getDefaultDbClient,
 } from '@/modules/kernel/backend';
@@ -38,7 +38,7 @@ const factory = createCachedFactory((): PipelineKernel => {
     logger: createTelemetryLogger({ telemetry: telemetryProxy }),
     clock: systemClock,
     idGenerator: cuidIdGenerator,
-    objectStorage: new BetterUploadObjectStorage(),
+    objectStorage: createObjectStorage(),
     providerAccounting: createAccountingGateway({ db, clock: systemClock }),
   };
 });

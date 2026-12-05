@@ -73,11 +73,17 @@ const clientSchema = () =>
       .string()
       .optional()
       .transform((value) => value ?? (isDev() ? 'gold' : 'plum')),
-    VITE_S3_BUCKET_URL: z
-      .url()
-      .refine((value) => isSecureUrlForProduction(value, isProd()), {
-        message: httpsInProductionMessage('VITE_S3_BUCKET_URL'),
-      }),
+    // Unset with filesystem storage: the app serves stored objects itself.
+    VITE_S3_BUCKET_URL: z.preprocess(
+      (value) =>
+        typeof value === 'string' && value.trim() === '' ? undefined : value,
+      z
+        .url()
+        .refine((value) => isSecureUrlForProduction(value, isProd()), {
+          message: httpsInProductionMessage('VITE_S3_BUCKET_URL'),
+        })
+        .optional()
+    ),
     VITE_SENTRY_DSN: z.preprocess(
       (value) =>
         typeof value === 'string' && value.trim() === '' ? undefined : value,

@@ -10,8 +10,9 @@ import { shouldSkipEnvValidation } from './env-schema';
 import { getHttpConfig } from './http';
 import { getLoggerConfig } from './logger';
 import { getRedisConfig } from './redis';
-import { getStorageConfig } from './storage';
+import { getStorageMode, validateStorageConfig } from './storage';
 import { getTelemetryConfig } from './telemetry';
+import { ConfigurationError } from '../../domain/errors/configuration-error';
 
 function validateInfrastructureConfig() {
   getAccountingConfig();
@@ -22,14 +23,41 @@ function validateInfrastructureConfig() {
   getHttpConfig();
   getLoggerConfig();
   getRedisConfig();
-  getStorageConfig();
+  validateStorageConfig();
   getTelemetryConfig();
+}
+
+/**
+ * Live providers download request inputs from signed URLs, and the filesystem
+ * store only issues URLs on this machine.
+ */
+export function validateProviderStoragePairing(
+  source?: Record<string, unknown>
+) {
+  if (
+    getAiProvidersConfig(source).mode === 'live' &&
+    getStorageMode(source) !== 's3'
+  ) {
+    throw new ConfigurationError(
+      'Invalid environment configuration: STORAGE_MODE',
+      {
+        details: {
+          issues: [
+            {
+              field: 'STORAGE_MODE',
+              message: 'PROVIDER_MODE=live requires STORAGE_MODE=s3',
+            },
+          ],
+        },
+      }
+    );
+  }
 }
 
 export function validateServerConfig() {
   if (shouldSkipEnvValidation()) return;
   validateInfrastructureConfig();
-  getAiProvidersConfig();
+  validateProviderStoragePairing();
 }
 
 export function validateServerBuildConfig() {

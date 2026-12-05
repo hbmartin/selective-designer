@@ -1,24 +1,18 @@
 import { readFile } from 'node:fs/promises';
-
 import { Client } from 'pg';
 
-import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
-import {
-  getStorageConfig,
-  isLocalStorageHost,
-} from '@/modules/kernel/infrastructure/config/storage';
+import { createObjectStorage, getStorageMode } from '@/modules/kernel/backend';
 
 import { resolveE2EDatabase } from './e2e-database-config';
 
 export const seedDraftNavigationDesign = async (ownerEmail: string) => {
-  const { host } = getStorageConfig();
-  if (!isLocalStorageHost(host)) {
+  if (getStorageMode() !== 'filesystem') {
     throw new Error(
-      'The draft navigation fixture requires loopback object storage'
+      'The draft navigation fixture requires the local filesystem object store'
     );
   }
   const key = 'e2e-fixtures/draft-navigation.png';
-  const storage = new BetterUploadObjectStorage();
+  const storage = createObjectStorage();
   const uploaded = await storage.putObject({
     objectKey: key,
     body: await readFile('public/web-app-manifest-512x512.png'),

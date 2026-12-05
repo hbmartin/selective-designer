@@ -11,8 +11,9 @@ export async function discardResponseBody(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => {});
 }
 
+/** Read a request or response body, giving up once it passes `maxBytes`. */
 export const readLimitedBody = async (
-  response: Response,
+  response: Pick<Body, 'body' | 'arrayBuffer'>,
   maxBytes: number
 ): Promise<Uint8Array | undefined> => {
   const reader = response.body?.getReader();

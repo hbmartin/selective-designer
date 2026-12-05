@@ -78,6 +78,7 @@
     "test:integration:workflow": "vitest run --project=integration workflow.integration.test",
     "test:integration:adapters": "vitest run --project=integration infrastructure/__tests__",
     "test:integration:postgres": "vitest run --config vitest.postgres.config.ts",
+    "test:storage:s3": "dotenv -- cross-env STORAGE_CONTRACT_S3=true vitest run --project=unit tests/unit/modules/kernel/infrastructure/storage/object-storage-contract.unit.spec.ts",
     "test:affected": "pnpm test",
     "test:affected:list": "vitest list --filesOnly",
     "test:jittest": "jittest catch",

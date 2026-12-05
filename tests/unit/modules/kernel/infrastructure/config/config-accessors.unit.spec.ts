@@ -617,13 +617,13 @@ describe('server config accessors', () => {
     vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
     vi.stubEnv('S3_HOST', 'storage.example.com');
     vi.stubEnv('S3_SECURE', 'false');
-    const { getStorageConfig } =
+    const { getS3StorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
     const { ConfigurationError } =
       await import('@/modules/kernel/domain/errors/configuration-error');
 
-    expect(() => getStorageConfig()).toThrow(ConfigurationError);
-    expect(() => getStorageConfig()).toThrow('S3_SECURE');
+    expect(() => getS3StorageConfig()).toThrow(ConfigurationError);
+    expect(() => getS3StorageConfig()).toThrow('S3_SECURE');
   });
 
   it.each(['[::1]:9000', '[::1]', '[::1]:9000/uploads', '127.0.0.1:9000'])(
@@ -635,10 +635,10 @@ describe('server config accessors', () => {
       vi.stubEnv('S3_HOST', host);
       vi.stubEnv('S3_SECURE', 'false');
       vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
-      const { getStorageConfig } =
+      const { getS3StorageConfig } =
         await import('@/modules/kernel/infrastructure/config/storage');
 
-      expect(getStorageConfig()).toMatchObject({
+      expect(getS3StorageConfig()).toMatchObject({
         host,
         secure: false,
       });
@@ -652,13 +652,13 @@ describe('server config accessors', () => {
     vi.stubEnv('S3_HOST', '[2001:db8::1]');
     vi.stubEnv('S3_SECURE', 'false');
     vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
-    const { getStorageConfig } =
+    const { getS3StorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
     const { ConfigurationError } =
       await import('@/modules/kernel/domain/errors/configuration-error');
 
-    expect(() => getStorageConfig()).toThrow(ConfigurationError);
-    expect(() => getStorageConfig()).toThrow('S3_SECURE');
+    expect(() => getS3StorageConfig()).toThrow(ConfigurationError);
+    expect(() => getS3StorageConfig()).toThrow('S3_SECURE');
   });
 
   it.each([
@@ -681,12 +681,12 @@ describe('server config accessors', () => {
     vi.stubEnv('S3_HOST', host);
     vi.stubEnv('S3_SECURE', 'true');
     vi.stubEnv('S3_FORCE_PATH_STYLE', 'true');
-    const { getStorageConfig, isLocalStorageHost } =
+    const { getS3StorageConfig, isLocalStorageHost } =
       await import('@/modules/kernel/infrastructure/config/storage');
 
-    expect(() => getStorageConfig()).toThrow('S3_HOST');
+    expect(() => getS3StorageConfig()).toThrow('S3_HOST');
     await expect(
-      Promise.resolve().then(getStorageConfig)
+      Promise.resolve().then(getS3StorageConfig)
     ).rejects.toMatchObject({
       details: {
         issues: [
@@ -710,11 +710,11 @@ describe('server config accessors', () => {
       vi.stubEnv('S3_HOST', host);
       vi.stubEnv('S3_SECURE', 'true');
       vi.stubEnv('S3_FORCE_PATH_STYLE', undefined);
-      const { getStorageConfig } =
+      const { getS3StorageConfig } =
         await import('@/modules/kernel/infrastructure/config/storage');
 
       await expect(
-        Promise.resolve().then(getStorageConfig)
+        Promise.resolve().then(getS3StorageConfig)
       ).rejects.toMatchObject({
         details: {
           issues: [
@@ -745,10 +745,10 @@ describe('server config accessors', () => {
       vi.stubEnv('S3_HOST', host);
       vi.stubEnv('S3_SECURE', 'true');
       vi.stubEnv('S3_FORCE_PATH_STYLE', forcePathStyle);
-      const { getStorageConfig } =
+      const { getS3StorageConfig } =
         await import('@/modules/kernel/infrastructure/config/storage');
 
-      expect(() => getStorageConfig()).toThrow('S3_FORCE_PATH_STYLE');
+      expect(() => getS3StorageConfig()).toThrow('S3_FORCE_PATH_STYLE');
     }
   );
 
@@ -758,10 +758,10 @@ describe('server config accessors', () => {
     vi.stubEnv('S3_HOST', 'storage.example.com:443/uploads/');
     vi.stubEnv('S3_SECURE', 'true');
     vi.stubEnv('S3_FORCE_PATH_STYLE', undefined);
-    const { getStorageConfig } =
+    const { getS3StorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
 
-    expect(getStorageConfig()).toMatchObject({
+    expect(getS3StorageConfig()).toMatchObject({
       host: 'storage.example.com:443/uploads',
       secure: true,
       forcePathStyle: false,
@@ -827,13 +827,13 @@ describe('server config accessors', () => {
     vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('s3-secret-key'));
     vi.stubEnv('S3_HOST', 'storage.example.com');
     vi.stubEnv('S3_SECURE', 'true');
-    const { getStorageConfig } =
+    const { getS3StorageConfig } =
       await import('@/modules/kernel/infrastructure/config/storage');
     const { ConfigurationError } =
       await import('@/modules/kernel/domain/errors/configuration-error');
 
-    expect(() => getStorageConfig()).toThrow(ConfigurationError);
-    expect(() => getStorageConfig()).toThrow('S3_ACCESS_KEY_ID');
+    expect(() => getS3StorageConfig()).toThrow(ConfigurationError);
+    expect(() => getS3StorageConfig()).toThrow('S3_ACCESS_KEY_ID');
   });
 
   it('defaults the Resend webhook body limit to one megabyte', async () => {
