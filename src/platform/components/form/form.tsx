@@ -8,6 +8,8 @@ import type {
 import { cn } from '@/platform/lib/tailwind/utils';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
+
 type FormLike = {
   AppForm: ComponentType<PropsWithChildren>;
   handleSubmit: () => unknown;
@@ -60,7 +62,13 @@ export const Form = ({
         onSubmit={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          form.handleSubmit();
+          // `handleSubmit` rejects when the form's `onSubmit` throws (a failed
+          // mutation, for example). That handler has already told the user;
+          // without a catch here the same failure also becomes an unhandled
+          // promise rejection.
+          void Promise.resolve(form.handleSubmit()).catch((error: unknown) => {
+            frontendLogger.warn('form.submit_rejected', { error });
+          });
         }}
       >
         {children}

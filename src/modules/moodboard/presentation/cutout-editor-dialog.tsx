@@ -35,8 +35,21 @@ type Mode = 'erase' | 'restore';
 type Editor = {
   photo: HTMLImageElement;
   mask: HTMLCanvasElement;
+  /** Reused for every redraw; a stroke redraws on each pointer move. */
+  scratch: HTMLCanvasElement;
   width: number;
   height: number;
+};
+
+type Point = { x: number; y: number };
+
+/** The images an editing session started from. */
+type Session = { photoUrl: string; cutoutUrl: string | null };
+
+/** Free a canvas's pixel buffer now rather than at the next collection. */
+const releaseCanvas = (canvas: HTMLCanvasElement) => {
+  canvas.width = 0;
+  canvas.height = 0;
 };
 
 /**
@@ -50,13 +63,17 @@ export const CutoutEditorDialog = (props: {
 }) => {
   const { t } = useTranslation(['moodboard']);
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
+  // Set when the dialog opens. The item's signed URLs change whenever the
+  // moodboard refetches; loading from the live props would then reload the
+  // images mid-edit and discard the strokes.
+  const [session, setSession] = useState<Session | null>(null);
   const [mode, setMode] = useState<Mode>('erase');
   const [brush, setBrush] = useState(40);
   const [saving, setSaving] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const drawingRef = useRef(false);
+  const lastPointRef = useRef<Point | null>(null);
 
   const correct = useMutation({
     ...moodboardQueries.correctCutout(),
@@ -74,22 +91,21 @@ export const CutoutEditorDialog = (props: {
     context.globalAlpha = 0.25;
     context.drawImage(editor.photo, 0, 0, editor.width, editor.height);
     context.globalAlpha = 1;
-    const layer = document.createElement('canvas');
-    layer.width = editor.width;
-    layer.height = editor.height;
-    const layerContext = layer.getContext('2d');
+    const layerContext = editor.scratch.getContext('2d');
     if (!layerContext) return;
+    layerContext.globalCompositeOperation = 'source-over';
+    layerContext.clearRect(0, 0, editor.width, editor.height);
     layerContext.drawImage(editor.photo, 0, 0, editor.width, editor.height);
     layerContext.globalCompositeOperation = 'destination-in';
     layerContext.drawImage(editor.mask, 0, 0);
-    context.drawImage(layer, 0, 0);
+    context.drawImage(editor.scratch, 0, 0);
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!session) return;
     let cancelled = false;
     (async () => {
-      const photo = await loadImage(props.item.photoUrl);
+      const photo = await loadImage(session.photoUrl);
       const scale = Math.min(
         1,
         MAX_EDGE / Math.max(photo.naturalWidth, photo.naturalHeight)
@@ -101,23 +117,43 @@ export const CutoutEditorDialog = (props: {
       mask.height = height;
       const maskContext = mask.getContext('2d');
       if (!maskContext) return;
-      if (props.item.cutoutUrl) {
-        const cutout = await loadImage(props.item.cutoutUrl);
+      if (session.cutoutUrl) {
+        const cutout = await loadImage(session.cutoutUrl);
         maskContext.drawImage(cutout, 0, 0, width, height);
       } else {
         maskContext.fillStyle = 'white';
         maskContext.fillRect(0, 0, width, height);
       }
-      if (cancelled || !canvasRef.current) return;
+      if (cancelled || !canvasRef.current) {
+        releaseCanvas(mask);
+        return;
+      }
+      const scratch = document.createElement('canvas');
+      scratch.width = width;
+      scratch.height = height;
       canvasRef.current.width = width;
       canvasRef.current.height = height;
-      editorRef.current = { photo, mask, width, height };
+      editorRef.current = { photo, mask, scratch, width, height };
       redraw();
     })().catch(() => toast.error(t('moodboard:cutout.error')));
     return () => {
       cancelled = true;
+      drawingRef.current = false;
+      lastPointRef.current = null;
+      // Up to two 2048 px canvases: do not keep them after the dialog closes.
+      const editor = editorRef.current;
+      editorRef.current = null;
+      if (editor) {
+        releaseCanvas(editor.mask);
+        releaseCanvas(editor.scratch);
+      }
     };
-  }, [open, props.item.photoUrl, props.item.cutoutUrl, redraw, t]);
+  }, [session, redraw, t]);
+
+  const endStroke = () => {
+    drawingRef.current = false;
+    lastPointRef.current = null;
+  };
 
   const paint = (event: PointerEvent<HTMLCanvasElement>) => {
     const editor = editorRef.current;
@@ -132,9 +168,23 @@ export const CutoutEditorDialog = (props: {
     context.globalCompositeOperation =
       mode === 'erase' ? 'destination-out' : 'source-over';
     context.fillStyle = 'white';
+    context.strokeStyle = 'white';
+    // Pointer events arrive far apart during a fast stroke. Join each to the
+    // previous one so the stroke is a line, not a row of separate dots.
+    const from = lastPointRef.current;
+    if (from) {
+      context.lineWidth = radius * 2;
+      context.lineCap = 'round';
+      context.lineJoin = 'round';
+      context.beginPath();
+      context.moveTo(from.x, from.y);
+      context.lineTo(x, y);
+      context.stroke();
+    }
     context.beginPath();
     context.arc(x, y, radius, 0, Math.PI * 2);
     context.fill();
+    lastPointRef.current = { x, y };
     redraw();
   };
 
@@ -169,7 +219,7 @@ export const CutoutEditorDialog = (props: {
         maskKey: parsedMask.get(),
       });
       toast.success(t('moodboard:cutout.saved'));
-      setOpen(false);
+      setSession(null);
     } catch {
       toast.error(t('moodboard:cutout.error'));
     } finally {
@@ -178,7 +228,16 @@ export const CutoutEditorDialog = (props: {
   };
 
   return (
-    <Dialog open={open} onOpenChange={(isOpen: boolean) => setOpen(isOpen)}>
+    <Dialog
+      open={session !== null}
+      onOpenChange={(isOpen: boolean) =>
+        setSession(
+          isOpen
+            ? { photoUrl: props.item.photoUrl, cutoutUrl: props.item.cutoutUrl }
+            : null
+        )
+      }
+    >
       <DialogTrigger render={props.children} />
       <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
@@ -223,14 +282,18 @@ export const CutoutEditorDialog = (props: {
               data-testid="cutout-editor-canvas"
               className="block h-auto w-full cursor-crosshair touch-none"
               onPointerDown={(event) => {
+                if (event.pointerType === 'mouse' && event.button !== 0) return;
                 drawingRef.current = true;
+                lastPointRef.current = null;
                 event.currentTarget.setPointerCapture(event.pointerId);
                 paint(event);
               }}
               onPointerMove={paint}
-              onPointerUp={() => {
-                drawingRef.current = false;
-              }}
+              onPointerUp={endStroke}
+              // A call, a system gesture or a lost capture ends the stroke
+              // without a pointer-up; without these the brush stays down.
+              onPointerCancel={endStroke}
+              onLostPointerCapture={endStroke}
             />
           </div>
         </DialogBody>

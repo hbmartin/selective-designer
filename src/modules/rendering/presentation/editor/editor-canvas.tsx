@@ -1,15 +1,26 @@
 import type Konva from 'konva';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import {
+  type DragEvent,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from 'react';
 import {
   Group,
   Image as KonvaImage,
+  Label,
   Layer,
   Line,
   Rect,
   Stage,
+  Tag,
   Text,
   Transformer,
 } from 'react-konva';
+
+import { cn } from '@/platform/lib/tailwind/utils';
 
 import {
   type MaskShape,
@@ -64,7 +75,12 @@ const PlacementNode = (props: {
   register: (id: string, node: Konva.Image | null) => void;
 }) => {
   const image = useHtmlImage(props.item?.imageUrl ?? null);
-  const { edit, size } = props;
+  const { edit, size, register } = props;
+  // Stable, so React calls it when the node appears or goes, not every render.
+  const attach = useCallback(
+    (node: Konva.Image | null) => register(edit.id, node),
+    [register, edit.id]
+  );
   const width = edit.box.width * size.width;
   const height = edit.box.height * size.height;
   const commit = (node: Konva.Node) => {
@@ -87,7 +103,7 @@ const PlacementNode = (props: {
   if (image.status !== 'loaded') return null;
   return (
     <KonvaImage
-      ref={(node) => props.register(edit.id, node)}
+      ref={attach}
       image={image.image}
       x={(edit.box.x + edit.box.width / 2) * size.width}
       y={(edit.box.y + edit.box.height / 2) * size.height}
@@ -113,6 +129,33 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
   const sourceImage = useHtmlImage(props.source.url);
   const transformerRef = useRef<Konva.Transformer>(null);
   const nodes = useRef(new Map<string, Konva.Image>());
+  /** The placement the transformer should hold, when it has a node. */
+  const transformTargetRef = useRef<string | null>(null);
+  const syncTransformer = useCallback(() => {
+    const transformer = transformerRef.current;
+    if (!transformer) return;
+    const node = transformTargetRef.current
+      ? nodes.current.get(transformTargetRef.current)
+      : undefined;
+    transformer.nodes(node ? [node] : []);
+    transformer.getLayer()?.batchDraw();
+  }, []);
+  // A placement has no node until its image has loaded, which can be after it
+  // was selected: attach the transformer when the node appears. This is done
+  // directly, not through state. A state update from a ref callback runs
+  // while React commits, including when the editor unmounts, and makes React
+  // run pending effects early.
+  const register = useCallback(
+    (id: string, node: Konva.Image | null) => {
+      if (node) nodes.current.set(id, node);
+      else nodes.current.delete(id);
+      if (id === transformTargetRef.current) syncTransformer();
+    },
+    [syncTransformer]
+  );
+  // The stroke being drawn. The ref is what the handlers read: a release can
+  // arrive before the state from the last move has rendered.
+  const drawingRef = useRef<number[] | null>(null);
   const [drawing, setDrawing] = useState<number[] | null>(null);
 
   const size = { width: props.source.width, height: props.source.height };
@@ -120,15 +163,51 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
   const placementsMovable = props.tool === 'select';
 
   useEffect(() => {
-    const transformer = transformerRef.current;
-    if (!transformer) return;
-    const node =
-      props.selectedEditId && placementsMovable
-        ? nodes.current.get(props.selectedEditId)
-        : undefined;
-    transformer.nodes(node ? [node] : []);
-    transformer.getLayer()?.batchDraw();
-  }, [props.selectedEditId, placementsMovable, props.editSet]);
+    transformTargetRef.current =
+      props.selectedEditId && placementsMovable ? props.selectedEditId : null;
+    syncTransformer();
+  }, [props.selectedEditId, placementsMovable, props.editSet, syncTransformer]);
+
+  const setStroke = (points: number[] | null) => {
+    drawingRef.current = points;
+    setDrawing(points);
+  };
+
+  const finishStroke = () => {
+    const points = drawingRef.current;
+    if (!points) return;
+    setStroke(null);
+    if (props.tool === 'lasso' && points.length >= 6) props.onLasso(points);
+    if (props.tool === 'brush') {
+      props.onBrushStroke({
+        kind: 'stroke',
+        // A click without a move is one point, and one point draws nothing:
+        // repeat it so the round line cap paints a dot.
+        points: points.length === 2 ? [...points, ...points] : points,
+        widthFraction: props.brushWidth,
+      });
+    }
+  };
+
+  // The stage only hears a release that happens over it. Listen on the window
+  // while a stroke is in progress, or releasing outside the canvas would
+  // leave the stroke following the pointer with no button held.
+  const releaseAnywhere = useEffectEvent(finishStroke);
+  const isDrawing = drawing !== null;
+  useEffect(() => {
+    if (!isDrawing) return;
+    const release = () => releaseAnywhere();
+    window.addEventListener('mouseup', release);
+    window.addEventListener('touchend', release);
+    window.addEventListener('touchcancel', release);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('mouseup', release);
+      window.removeEventListener('touchend', release);
+      window.removeEventListener('touchcancel', release);
+      window.removeEventListener('blur', release);
+    };
+  }, [isDrawing]);
 
   const pointer = (stage: Konva.Stage | null): FractionalPoint | null => {
     const position = stage?.getPointerPosition();
@@ -154,26 +233,21 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
       props.onClickPoint(point);
       return;
     }
-    setDrawing([point.x, point.y]);
+    setStroke([point.x, point.y]);
   };
   const onStageMove = (
     event: Konva.KonvaEventObject<MouseEvent | TouchEvent>
   ) => {
-    if (!drawing) return;
-    const point = pointer(event.target.getStage());
-    if (point) setDrawing([...drawing, point.x, point.y]);
-  };
-  const onStageUp = () => {
-    if (!drawing) return;
-    if (props.tool === 'lasso' && drawing.length >= 6) props.onLasso(drawing);
-    if (props.tool === 'brush' && drawing.length >= 2) {
-      props.onBrushStroke({
-        kind: 'stroke',
-        points: drawing,
-        widthFraction: props.brushWidth,
-      });
+    const points = drawingRef.current;
+    if (!points) return;
+    // A mouse that comes back with no button held was released elsewhere
+    // (for example outside the browser window, where no event reaches us).
+    if (event.evt instanceof MouseEvent && event.evt.buttons === 0) {
+      finishStroke();
+      return;
     }
-    setDrawing(null);
+    const point = pointer(event.target.getStage());
+    if (point) setStroke([...points, point.x, point.y]);
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -204,7 +278,11 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
   return (
     <div
       ref={containerRef}
-      className="relative w-full overflow-hidden rounded-md border bg-muted"
+      className={cn(
+        'relative w-full overflow-hidden rounded-md border bg-muted',
+        // Drawing with a finger must draw, not scroll the page.
+        props.tool !== 'select' && 'touch-none'
+      )}
       style={{ aspectRatio: `${size.width} / ${size.height}` }}
       role="application"
       aria-label={props.labels.canvas}
@@ -233,8 +311,8 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
           onTouchStart={onStageDown}
           onMouseMove={onStageMove}
           onTouchMove={onStageMove}
-          onMouseUp={onStageUp}
-          onTouchEnd={onStageUp}
+          onMouseUp={finishStroke}
+          onTouchEnd={finishStroke}
           className={props.tool === 'select' ? undefined : 'cursor-crosshair'}
         >
           <Layer>
@@ -260,15 +338,23 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
                     strokeWidth={2 / scale}
                     dash={[8 / scale, 4 / scale]}
                   />
-                  <Text
+                  {/* A solid tag: text alone is unreadable on some images. */}
+                  <Label
                     x={region.box.x * size.width + 4 / scale}
                     y={region.box.y * size.height + 4 / scale}
-                    text={region.label}
-                    fontSize={13 / scale}
-                    fill={colors.label}
-                    shadowColor="black"
-                    shadowBlur={4 / scale}
-                  />
+                    opacity={0.9}
+                  >
+                    <Tag
+                      fill={colors.labelBackground}
+                      cornerRadius={3 / scale}
+                    />
+                    <Text
+                      text={region.label}
+                      fontSize={13 / scale}
+                      padding={3 / scale}
+                      fill={colors.label}
+                    />
+                  </Label>
                 </Group>
               ) : null
             )}
@@ -298,19 +384,35 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
                 lineJoin="round"
               />
             ))}
-            {drawing && (
+            {drawing && props.tool === 'lasso' && (
+              <>
+                {/* A light tint inside, so the area being circled stays visible. */}
+                <Line
+                  points={toPixels(drawing)}
+                  closed
+                  fill={colors.accent}
+                  opacity={0.25}
+                  strokeEnabled={false}
+                />
+                <Line
+                  points={toPixels(drawing)}
+                  closed
+                  fillEnabled={false}
+                  stroke={colors.accent}
+                  strokeWidth={2 / scale}
+                  lineCap="round"
+                  lineJoin="round"
+                />
+              </>
+            )}
+            {drawing && props.tool === 'brush' && (
               <Line
-                points={toPixels(drawing)}
+                points={toPixels(
+                  drawing.length === 2 ? [...drawing, ...drawing] : drawing
+                )}
                 stroke={colors.accent}
-                opacity={props.tool === 'brush' ? 0.5 : 1}
-                strokeWidth={
-                  props.tool === 'brush'
-                    ? props.brushWidth * size.width
-                    : 2 / scale
-                }
-                closed={props.tool === 'lasso'}
-                fill={props.tool === 'lasso' ? colors.accent : undefined}
-                fillEnabled={props.tool === 'lasso'}
+                opacity={0.5}
+                strokeWidth={props.brushWidth * size.width}
                 lineCap="round"
                 lineJoin="round"
               />
@@ -329,10 +431,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
                   onChange={(box, rotationDeg) =>
                     props.onPlacementChange(edit.id, box, rotationDeg)
                   }
-                  register={(id, node) => {
-                    if (node) nodes.current.set(id, node);
-                    else nodes.current.delete(id);
-                  }}
+                  register={register}
                 />
               ) : null
             )}

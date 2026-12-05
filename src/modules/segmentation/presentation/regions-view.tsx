@@ -28,8 +28,9 @@ export type RegionsViewProps = {
 };
 
 /**
- * The image with its regions: hover a region to highlight it, click the image
- * in select mode to segment at that point, or describe what to find.
+ * The image with its regions: hover or focus a region in the list to see it
+ * on the image, turn on "Show all" to see every region at once, click the
+ * image in select mode to segment at that point, or describe what to find.
  */
 export const RegionsView = (props: RegionsViewProps) => {
   const { t } = useTranslation(['segmentation']);
@@ -53,10 +54,12 @@ export const RegionsView = (props: RegionsViewProps) => {
   const update = useMutation({
     ...segmentationQueries.update(),
     onSuccess: invalidate,
+    onError: () => toast.error(t('segmentation:errors.updateFailed')),
   });
   const remove = useMutation({
     ...segmentationQueries.remove(),
     onSuccess: invalidate,
+    onError: () => toast.error(t('segmentation:errors.removeFailed')),
   });
 
   const regions = regionsQuery.data?.regions ?? [];
@@ -153,13 +156,15 @@ export const RegionsView = (props: RegionsViewProps) => {
           draggable={false}
           className={selectMode ? 'size-full cursor-crosshair' : 'size-full'}
         />
-        {regions.map((region) => (
-          <RegionOverlay
-            key={region.id}
-            region={region}
-            active={region.id === activeId}
-          />
-        ))}
+        {regions
+          .filter((region) => showAll || region.id === activeId)
+          .map((region) => (
+            <RegionOverlay
+              key={region.id}
+              region={region}
+              active={region.id === activeId}
+            />
+          ))}
       </div>
 
       <section
@@ -179,6 +184,8 @@ export const RegionsView = (props: RegionsViewProps) => {
               className="flex items-center gap-1 rounded-md border bg-card py-0.5 pr-0.5 pl-2 text-xs"
               onMouseEnter={() => setActiveId(region.id)}
               onMouseLeave={() => setActiveId(null)}
+              onFocus={() => setActiveId(region.id)}
+              onBlur={() => setActiveId(null)}
             >
               <span>{region.label}</span>
               <Badge variant="secondary" className="text-2xs">

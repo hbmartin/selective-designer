@@ -91,10 +91,17 @@ export const ConfirmResponsiveDrawer = (props: {
           hideCloseButton
           className="sm:max-w-xs"
           onKeyDown={(e: KeyboardEvent<HTMLDivElement>) => {
-            if (e.key === 'Enter' && !isPending) {
-              e.preventDefault();
-              handleConfirm();
+            if (e.key !== 'Enter' || isPending) return;
+            // Enter on a focused button or link already activates it. Without
+            // this check, Enter on Cancel would confirm.
+            if (
+              e.target instanceof Element &&
+              e.target.closest('button, a[href], [role="button"]')
+            ) {
+              return;
             }
+            e.preventDefault();
+            handleConfirm();
           }}
         >
           <ResponsiveDrawerHeader>
