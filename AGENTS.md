@@ -11,7 +11,7 @@ Use these commands instead of invoking underlying tools directly.
 
 | Command | Purpose |
 |---|---|
-| `pnpm dev` | Start the local dev server. |
+| `pnpm dev` | Start the local dev server and its local database (PGlite; nothing to install). |
 | `pnpm check` | Static checks: format, lint, typecheck, depcruise, semgrep, audit. |
 | `pnpm test` | Full ordinary Vitest suite: unit, browser, architecture/security, and PGLite integration. |
 | `pnpm test:affected:list` | Compatibility alias listing all ordinary tests with native Vitest discovery. |
@@ -29,7 +29,7 @@ Use these commands instead of invoking underlying tools directly.
 
 After code changes, run `pnpm format:changed && pnpm check && pnpm test`. Before merge, run `pnpm verify`.
 
-The ordinary suite excludes dedicated PostgreSQL and Playwright tests. Neither `pnpm verify` nor `pnpm verify:task` automatically runs PostgreSQL tests. Run `pnpm test:integration:postgres` (Docker required) for the database changes described below, and `pnpm test:e2e` for the relevant full-stack flows. Native listing supports `pnpm test:affected:list --json`; the old selector flags and selection-report format are retired. See [TESTING.md](TESTING.md) for command details.
+The ordinary suite excludes the native PostgreSQL live check and Playwright tests. Nothing in this project uses containers: local development, tests and CI run on PGlite and filesystem object storage ([ADR 0011](docs/adr/0011-no-containers-outside-production.md)). `pnpm test:integration:postgres` is an opt-in live check that needs `RECOVERY_TEST_DATABASE_URL` pointing at a disposable real PostgreSQL; it does not run in CI or in `pnpm verify`. Run it before deploying the database changes described below, and `pnpm test:e2e` for the relevant full-stack flows. Native listing supports `pnpm test:affected:list --json`; the old selector flags and selection-report format are retired. See [TESTING.md](TESTING.md) for command details.
 
 ## Task Verification Loop
 
@@ -45,7 +45,7 @@ Use a layered verification loop rather than relying on one broad command.
 - Run `pnpm build` for production build/runtime changes, and `pnpm verify` before merge-level handoff.
 - When tests fail, inspect Playwright traces, screenshots, videos, console output, network evidence, and auth diagnostics before changing code. Treat retries as a diagnostic signal, not proof of correctness.
 
-Local full-stack verification with seeded password accounts, MinIO, and the local database is the default realism level for agent work. Production smoke testing is out of scope unless read-only routes, credentials, and data safety rules are explicitly provided.
+Local full-stack verification with seeded password accounts, filesystem object storage, fake model providers and the local PGlite database is the default realism level for agent work. Production smoke testing is out of scope unless read-only routes, credentials, and data safety rules are explicitly provided.
 
 Task verification artifacts should be grouped under `test-results/task-verification/<timestamp>/` when using `pnpm verify:task`. Keep Playwright traces, screenshots, videos, and failure attachments in their default `test-results/` locations and link or summarize the relevant paths in the final handoff. Visual test baselines are reviewed repo artifacts; do not silently update them without saying why.
 
@@ -148,4 +148,4 @@ Use the cheapest test that proves the behavior:
 
 When a regression class is likely to repeat, add a guardrail through depcruise, Semgrep, or an architecture test.
 
-For repository SQL or persistence behavior, raw `sql` or `db.execute`, schema serialization, migrations, database clients/drivers, or transaction/locking changes, run focused integration coverage with `pnpm test:integration <ordinary-file>` and the dedicated `pnpm test:integration:postgres` suite (Docker required), in addition to the ordinary suite. Use `pnpm test:integration:postgres <postgres-file>` for a focused native PostgreSQL spec. Add or extend native PostgreSQL coverage when PGlite cannot prove the changed contract. Mocked DB unit tests do not prove SQL serialization or migration behavior. Provider/webhook changes without persistence changes use their focused integration checks. Retain `pnpm check:migrations` for schema or migration edits.
+For repository SQL or persistence behavior, raw `sql` or `db.execute`, schema serialization, migrations, database clients/drivers, or transaction/locking changes, run focused integration coverage with `pnpm test:integration <ordinary-file>` in addition to the ordinary suite. PGlite runs every connection in one session, so it cannot prove row locks, advisory locks or behaviour under contention: for those changes also run the live check, `RECOVERY_TEST_DATABASE_URL=… pnpm test:integration:postgres`, against a disposable real PostgreSQL (a local install or a Neon branch) before deploying. Add or extend a case gated on `RECOVERY_TEST_DATABASE_URL` when PGlite cannot prove the changed contract. Mocked DB unit tests do not prove SQL serialization or migration behavior. Provider/webhook changes without persistence changes use their focused integration checks. Retain `pnpm check:migrations` for schema or migration edits.

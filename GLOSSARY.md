@@ -119,3 +119,6 @@ _Avoid_: Rating, leaderboard
 
 **Onboarding**:
 The one-time confirmation of a provisioned user's name before first use of Selective Designer. The first successful confirmation is retained; later name changes are profile edits.
+
+**Session**:
+One sign-in of a user on one browser. A manager can end one or all of a user's sessions; a password reset ends all earlier ones.

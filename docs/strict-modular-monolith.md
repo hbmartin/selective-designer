@@ -33,7 +33,7 @@ Cross-module imports must use `index.ts`, `presentation.ts`, `client.ts`, or
 ## Platform Contract
 
 `src/platform` contains module-agnostic UI primitives, form primitives, hooks,
-query provider utilities, i18n/dayjs/zod helpers, environment parsing, styles,
+query provider utilities, i18n/temporal/zod helpers, environment parsing, styles,
 icons, and generic upload UI.
 
 `platform` must not import from `modules`, `routes`, or `composition`.

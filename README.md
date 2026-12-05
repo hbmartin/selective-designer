@@ -1,83 +1,108 @@
-<h1 align="center"><img src=".github/assets/thumbnail.png" alt="Start UI Web" /></h1>
+# Selective Designer
 
-🚀 Start UI <small>[web]</small> is an opinionated frontend starter repository created & maintained by the [BearStudio Team](https://www.bearstudio.fr/team) and other contributors.
-It represents our team's up-to-date stack that we use when creating web apps for our clients.
+Place selected products and materials into an architect's image, render the edits on several image models, and choose between the results.
 
+Selective Designer is a TanStack Start application in TypeScript: React and a Konva canvas editor in the browser; server functions, Drizzle on PostgreSQL, Better Auth and durable workflows on the server. Renders, background removal and region detection are done by hosted image models.
 
-## Technologies
-
-<div align="center" style="margin: 0 0 16px 0"><img src=".github/assets/tech-logos.png" alt="Technologies logos of the starter" /></div>
-
-[⚙️ Node.js](https://nodejs.org), [🟦 TypeScript](https://www.typescriptlang.org/), [⚛️ React](https://react.dev/), [📦 TanStack Start](https://tanstack.com/start), [💨 Tailwind CSS](https://tailwindcss.com/), [🧩 shadcn/ui](https://ui.shadcn.com/), [📋 React Hook Form](https://react-hook-form.com/), [🔌 oRPC](https://orpc.unnoq.com/), [🛠 Drizzle ORM](https://orm.drizzle.team/), [🔐 Better Auth](https://www.better-auth.com/), [🪐 React Cosmos](https://reactcosmos.org/), [🧪 Vitest](https://vitest.dev/), [🎭 Playwright](https://playwright.dev/)
-
-## Documentation
-
-For detailed information on how to use this project, please refer to the [documentation](https://docs.web.start-ui.com). The documentation contains all the necessary information on installation, usage, and some guides.
+| To learn about | Read |
+| --- | --- |
+| The words the product uses | [GLOSSARY.md](GLOSSARY.md) |
+| What is being built and why | [docs/product](docs/product) |
+| Decisions and their reasons | [docs/adr](docs/adr) |
+| How the code is organised, and the rules for changing it | [AGENTS.md](AGENTS.md), [docs/strict-modular-monolith.md](docs/strict-modular-monolith.md) |
+| Which test to write and how to run it | [TESTING.md](TESTING.md) |
+| Uploads, rate limits and the security risk register | [docs/security-upload.md](docs/security-upload.md), [docs/security-rate-limiting.md](docs/security-rate-limiting.md), [docs/security-risk-register.md](docs/security-risk-register.md) |
 
 ## Requirements
 
-* [Node.js](https://nodejs.org) 24.x
-* [pnpm](https://pnpm.io/)
-* [Docker](https://www.docker.com/) (or a [PostgreSQL](https://www.postgresql.org/) database)
+- [Node.js](https://nodejs.org) 24.x
+- [pnpm](https://pnpm.io/) 11 (the exact version is pinned in `package.json`; `corepack enable` installs it)
 
-## Getting Started
+Nothing else. There is no Docker, no database to install and no storage server to run ([ADR 0011](docs/adr/0011-no-containers-outside-production.md)).
 
-```bash
-pnpm create start-ui -t web myApp
-```
-
-That will scaffold a new folder with the latest version of 🚀 Start UI <small>[web]</small> 🎉
-
-## Setup your IDE
-
-- VS Code
-```bash
-cp .vscode/settings.example.json .vscode/settings.json
-```
-
-- Zed
-```bash
-cp .zed/settings.example.json .zed/settings.json
-```
-
-## TypeScript Path Aliases
-
-This project uses Vite's native `resolve.tsconfigPaths: true` option to resolve aliases from `tsconfig.json`. If you need TypeScript path aliases in a Vite 8 project, check the [Vite paths documentation](https://vite.dev/guide/features#paths) before installing an extra plugin.
-
-## Installation
+## Setup and run
 
 ```bash
-cp .env.example .env  # Setup your env variables
-pnpm install          # Install dependencies
-pnpm dk:init          # Start Docker containers (PostgreSQL, MinIO)
-pnpm db:init          # Push the Drizzle schema and seed the database
+cp .env.example .env   # Works as it is for local development
+pnpm install
+pnpm dev               # http://localhost:3000
 ```
 
-> [!NOTE]
-> **Don't want to use docker?**
->
-> Setup a PostgreSQL database (locally or online) and replace the **DATABASE_URL** environment variable. Run `pnpm db:push` to update the schema. Demo seeding requires a direct loopback PostgreSQL connection in a non-production runtime. Do not use a localhost tunnel to a remote database.
+`pnpm dev` starts the app and everything it needs:
 
-## Run
+| Part | Locally | In production |
+| --- | --- | --- |
+| Database | PGlite, a PostgreSQL that runs inside `pnpm dev`. Data is kept in `.local-database/`. It is migrated on every start and seeded when first created. | PostgreSQL (Neon) |
+| Object storage | A folder, `.local-storage/`, served by the app with signed, expiring URLs (`STORAGE_MODE=filesystem`). | A private S3-compatible bucket (`STORAGE_MODE=s3`) |
+| Image models | Fakes that return deterministic results at once, with no network calls and no cost (`PROVIDER_MODE=fake`). | fal.ai and Black Forest Labs (`PROVIDER_MODE=live`) |
+| Sessions | Memory of the dev server: you are signed out when it restarts. | Redis (required) |
+
+The seed creates two accounts, `admin@e2e.local` and `user@e2e.local`. Both use the password `local-development-only-password` unless `SEED_ACCOUNT_PASSWORD` is set.
+
+Useful commands:
 
 ```bash
-pnpm dk:start # Only if your Docker containers are not running
-pnpm dev
+pnpm db:reset    # Delete the local database; the next `pnpm dev` recreates and seeds it
+pnpm db:ui       # Browse the local database in Drizzle Studio
+pnpm db:generate # Create a migration after changing a Drizzle schema file
+pnpm auth:password create person@example.com "Person" user   # Add an account
 ```
+
+Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `accounting:reconcile`) use the running dev database, or start it for the length of the command when `pnpm dev` is not running.
+
+To use a real PostgreSQL instead, set `DATABASE_URL` to it. To call real models locally, set `PROVIDER_MODE=live`, both model keys and `STORAGE_MODE=s3` with a bucket: the providers download their inputs by URL and cannot reach a folder on your machine.
+
+Editor settings: copy `.vscode/settings.example.json` to `.vscode/settings.json`, or `.zed/settings.example.json` to `.zed/settings.json`.
 
 ## Verification
 
 ```bash
+pnpm format:changed  # Format the files you changed
 pnpm check           # Static checks: format, lint, types, architecture, test layering, security, audit
-pnpm test            # Full ordinary Vitest suite, including PGLite integration
-pnpm test:integration:postgres # Dedicated PostgreSQL tests (Docker required)
+pnpm test            # Unit, browser-component, architecture/security and PGlite integration tests
+pnpm test:e2e        # Playwright journeys through the running app
+pnpm test:e2e:visual # Screenshot comparison in Chromium (local only)
 pnpm test:property   # Focused property/invariant tests
-pnpm test:e2e        # Full Playwright user journeys
-pnpm verify          # Full local pre-merge gate
-pnpm verify:task     # Task verification logs; add --visual, --e2e-chromium, or --build as needed
+pnpm verify          # Pre-merge gate: check, test and a production build
+pnpm verify:task     # The same checks with timestamped logs; add --visual, --e2e-chromium or --build
 ```
 
-`pnpm verify:task` runs static checks and the full ordinary test suite, writing timestamped logs under `test-results/task-verification/`. Its optional flags add visual regression tests (`--visual`), Chromium E2E (`--e2e-chromium`), and a production build (`--build`). Neither `pnpm verify` nor `pnpm verify:task` automatically runs PostgreSQL tests. Run `pnpm test:integration:postgres` for SQL/persistence, schema/migration, driver, transaction, or locking changes in addition to focused integration tests. PostgreSQL and Playwright tests remain separate from the ordinary suite. See [AGENTS.md](AGENTS.md) and [Testing Strategy](TESTING.md) for the full verification workflow.
+After a code change run `pnpm format:changed && pnpm check && pnpm test`. `pnpm verify:task` writes its logs under `test-results/task-verification/`. See [AGENTS.md](AGENTS.md) and [TESTING.md](TESTING.md) for which test proves what.
+
+### End-to-end tests
+
+Playwright starts its own server with a fresh in-memory database, an empty storage folder and fake models, so the tests need nothing running and leave your development data alone. The server migrates and seeds before serving.
+
+```sh
+pnpm test:e2e                    # Every browser
+pnpm test:e2e --project=chromium # Chromium only, as CI runs it
+pnpm e2e:ui                      # Pick tests and watch them run
+```
+
+`tests/e2e/core-journey.spec.ts` walks the whole product: create a design, add a mood board item, select a region, render with every model and mark a result preferred.
+
+Visual regression tests run on your machine only; their baselines depend on local font rendering. Update them with `pnpm test:e2e:visual:update` and say why in the change.
+
+## Live checks before a deploy
+
+Local development and CI never touch a real PostgreSQL, a real bucket or a real model. Three commands do, and are run by hand before deploying a change in the area they cover. None of them is part of `pnpm verify` or CI.
+
+| Check | Run it when you changed | Command |
+| --- | --- | --- |
+| Native PostgreSQL | Locking, transactions, migrations, recovery, raw SQL, the database driver | `RECOVERY_TEST_DATABASE_URL=… pnpm test:integration:postgres` |
+| Object storage contract | The storage port or the S3 adapter, bucket settings | `pnpm test:storage:s3` |
+| Model smoke | A model adapter, masks, prompts | `pnpm smoke:model <model-id> --live` |
+
+**Native PostgreSQL.** PGlite runs every connection in one session, so row locks and advisory locks never contend there. Point `RECOVERY_TEST_DATABASE_URL` at a direct (not pooled) connection to a disposable database whose name starts with `selective_designer_recovery_test_`, for example a Neon branch or a local PostgreSQL. Every table in it is truncated. Do not point it at shared data.
+
+```sh
+RECOVERY_TEST_DATABASE_URL=postgres://USER@HOST/selective_designer_recovery_test_1 \
+  pnpm test:integration:postgres
+```
+
+**Object storage contract.** One suite defines what every storage adapter must do. `pnpm test` runs it against the filesystem and fake adapters; `pnpm test:storage:s3` runs it against the bucket in your `S3_*` settings. Use a test bucket: the suite writes and deletes objects.
+
+**Model smoke.** `pnpm smoke:model <model-id>` writes a synthetic source, reference, provider mask when applicable, and request preview under `test-results/smoke-model-*`. Model IDs are `krea-3`, `flux-3-image`, `ideogram-4-5`, and `gpt-image-2`. To submit one paid request, configure `PROVIDER_MODE=live`, provider keys, and private HTTPS object storage, then add `--live`. The script uploads only synthetic images under the bucket's `smoke-model/` prefix and gives the provider short-lived signed URLs. Set a lifecycle policy on this prefix or clean it up after testing. Review the source and output side by side for target placement, framing, and changes outside the target. The script saves the result, elapsed time, and available cost data locally.
 
 ## Auth Route Freshness
 
@@ -107,13 +132,7 @@ The telemetry layer derives Query and mutation operation names from static TanSt
 
 TanStack Query retry policy is intentionally bounded: queries retry transient/network and 5xx-style failures up to two times, do not retry numeric 4xx client errors, and mutations do not retry by default. Keep query keys aligned with `validateSearch` and `loaderDeps` for routes that read search params.
 
-Optional local Collector:
-
-```bash
-docker compose --profile observability up otel-collector
-```
-
-The Collector receives OTLP/HTTP on port `4318` and exports to debug, Sentry OTLP, and Honeycomb OTLP exporters using the env vars in `.env.example`. Production browser CSP should not need Sentry, Honeycomb, or Collector origins in `connect-src`; browser traffic goes through the app proxy routes.
+No Collector ships with the repository. To look at telemetry locally, leave `OTEL_LOCAL_SQLITE_ENABLED=true`: signals and their outcomes are recorded in `.telemetry/telemetry.sqlite`. To forward them, run any OTLP/HTTP collector and set `OTEL_COLLECTOR_URL` (for example `http://localhost:4318`). Production browser CSP should not need Sentry, Honeycomb, or Collector origins in `connect-src`; browser traffic goes through the app proxy routes. Rate limits on those routes are described in [docs/security-rate-limiting.md](docs/security-rate-limiting.md).
 
 TypeScript is configured for ES2024 syntax. The Vite browser build target stays on the evergreen baseline (`baseline-widely-available`) rather than targeting IE-era browsers.
 
@@ -143,20 +162,6 @@ Use `EMAIL_DELIVERY_DISABLED=true` to skip sends without delivery credentials.
 A configured signing secret keeps callbacks active even when sending is disabled;
 without a secret, the callback endpoint returns 404.
 
-### OpenAPI Documentation for the API
-
-You can access the API documentation via the OpenAPI interface at:
-
-`http://localhost:3000/api/openapi/app`
-
-This interface allows you to:
-
-* View complete and up-to-date documentation of all backend endpoints exposed by the API.
-
-* Understand request and response formats for each route.
-
-* Facilitate development and debugging by testing endpoints directly from the interface, without needing the frontend.
-
 ### Generate custom icons components from svg files
 
 Put the custom svg files into the `src/platform/components/icons/svg-sources` folder and then run the following command:
@@ -165,24 +170,11 @@ Put the custom svg files into the `src/platform/components/icons/svg-sources` fo
 pnpm gen:icons
 ```
 
-If you want to use the same set of custom duotone icons that Start UI is already using, checkout
-[Phosphor](https://phosphoricons.com/)
+For more icons in the same duotone style, see [Phosphor](https://phosphoricons.com/).
 
 > [!WARNING]
 > All svg icons should be svg files prefixed by `icon-` (example: `icon-external-link`) with **square size** and **filled with `#000` color** (will be replaced by `currentColor`).
 
-### E2E Tests
-
-E2E tests use Playwright with a fresh in-memory PGlite database for every run, locally and in CI. The webserver migrates and seeds that database before serving the app. Playwright workers, onboarding setup, and the webserver share the declared loopback connection; ambient application and migration database settings are replaced. Keep MinIO running for storage tests. A separate native PostgreSQL suite covers database-specific contracts.
-
-```sh
-pnpm e2e:setup  # Setup context to be used across test for more efficient execution 
-pnpm e2e        # Run tests in headless mode, this is the command executed in CI
-pnpm e2e:ui     # Open a UI which allows you to run specific tests and see test execution
-```
-
-> [!WARNING]
-> The generated e2e context files contain authentication logic. If you make changes to your local database instance, you should re-run `pnpm e2e:setup`. It will be run automatically in a CI context.
 ## Production
 
 ```bash
@@ -196,24 +188,17 @@ When rolling forward from an older deployment, unset any legacy
 `PROVIDER_CALLBACK_MODE` value other than `poll` before deploying. Server
 configuration accepts polling only.
 
-Set `S3_HOST` to a hostname with an optional port and path prefix, such as
+Production requires a private S3-compatible bucket (`STORAGE_MODE=s3`, the production default); filesystem storage is refused there. Set `S3_HOST` to a hostname with an optional port and path prefix, such as
 `storage.example.com/uploads`. Separate path segments with single slashes.
 Use brackets for IPv6 addresses, as in `[::1]:9000`, and set the protocol with
 `S3_SECURE`. Set `S3_FORCE_PATH_STYLE=true` for IP addresses and single-label
-hosts such as `localhost:9000` or `minio:9000` before building or starting the app.
+hosts such as `localhost:9000` before building or starting the app.
 
 Use path style for any endpoint without bucket-subdomain routing, including
-private DNS names such as `minio.storage.svc.cluster.local` and
-`host.docker.internal`. Virtual-hosted access (`S3_FORCE_PATH_STYLE=false`,
+private DNS names such as `storage.internal.example`. Virtual-hosted access (`S3_FORCE_PATH_STYLE=false`,
 the default for qualified DNS names) requires `<bucket>.<host>` to resolve and
 route to the storage service. When TLS is enabled, the certificate must cover
 the bucket hostname.
-
-## Manual model smoke
-
-Run `pnpm smoke:model <model-id>` to write a synthetic source, reference, provider mask when applicable, and request preview under `test-results/smoke-model-*`. Model IDs are `krea-3`, `flux-3-image`, `ideogram-4-5`, and `gpt-image-2`.
-
-To submit one paid request, configure `PROVIDER_MODE=live`, provider keys, and private HTTPS object storage, then add `--live`. The script uploads only synthetic images under the bucket's `smoke-model/` prefix and gives the provider short-lived signed URLs. Set a lifecycle policy on this prefix or clean it up after testing. Review the source and output side by side for target placement, framing, and changes outside the target. The script saves the result, elapsed time, and available cost data locally.
 
 ## Deploy
 
@@ -237,40 +222,12 @@ Before deploying anywhere:
 
 * Use Node.js 24 or newer to match the current `package.json` engine.
 * Set production values for the required variables in `.env.example`, especially `DATABASE_URL`, `AUTH_SECRET`, `CRON_SECRET`, `VITE_BASE_URL`, S3 storage, `FAL_KEY`, `BFL_API_KEY`, and any public `VITE_*` values. Email configuration and an external OpenTelemetry collector are optional.
-* Connect Upstash for shared sessions and rate limits. Both `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` and Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN` naming conventions are supported. Nonblank explicit Upstash settings select that pair; otherwise the KV pair is used. Only the selected pair is validated, and it must be complete. Separate Redis stores are the recommended default for Preview and Production. This project deliberately shares its selected resources; sharing Redis credentials also shares session and rate-limit keys, even with separate auth secrets. Deployment isolation is not enforced by this app.
+* Connect Redis (Upstash). Sessions and auth rate limits live only there, and production refuses to start without it ([ADR 0010](docs/adr/0010-sessions-only-in-the-session-store.md)). Both `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` and Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN` naming conventions are supported. Nonblank explicit Upstash settings select that pair; otherwise the KV pair is used. Only the selected pair is validated, and it must be complete. Separate Redis stores are the recommended default for Preview and Production. This project deliberately shares its selected resources; sharing Redis credentials also shares session and rate-limit keys, even with separate auth secrets. Deployment isolation is not enforced by this app.
+* The telemetry forwarding endpoints require a signed-in caller in production unless `TELEMETRY_REQUIRE_AUTH=false`. Add rate limits at the platform edge as described in [docs/security-rate-limiting.md](docs/security-rate-limiting.md).
 * Point `VITE_BASE_URL` at the deployed HTTPS URL. For preview domains, also configure `AUTH_ALLOWED_HOSTS` as needed.
 * Production builds require both model keys. The GitHub Actions compilation job uses placeholders that Vercel rejects.
 * Run your versioned migration command against the production database before serving production traffic. Do not use `pnpm db:push` for production deployments because it bypasses migration history.
-
-<details>
-<summary><strong>Cloudflare Workers</strong></summary>
-
-Cloudflare's TanStack Start guide supports existing projects through Wrangler automatic configuration.
-
-```bash
-pnpm dlx wrangler login
-pnpm dlx wrangler deploy
-```
-
-Wrangler can detect TanStack Start and generate the Worker configuration for `.output/server/index.mjs`, `.output/public`, and the `nodejs_compat` compatibility flag.
-
-For Workers Builds from the Cloudflare dashboard:
-
-* Deploy command: `pnpm dlx wrangler deploy`
-* Build variables: set `NODE_VERSION=24` and `PNPM_VERSION=11.9.0`
-* Secrets and environment variables: add the production values from `.env.example`
-
-For source-controlled Worker configuration, install Wrangler and the Cloudflare Vite plugin, then follow Cloudflare's existing-app setup for `vite.config.ts` and `wrangler.jsonc`.
-
-```bash
-pnpm add -D wrangler @cloudflare/vite-plugin
-```
-
-Cloudflare Workers is not a normal Node server, so validate database, storage, and email dependencies with Workers-compatible providers or bindings instead of local Docker, MinIO, and Maildev URLs.
-
-Docs: [Cloudflare TanStack Start](https://developers.cloudflare.com/workers/framework-guides/web-apps/tanstack-start/), [Workers Builds image](https://developers.cloudflare.com/workers/ci-cd/builds/build-image/)
-
-</details>
+* Run the [live checks](#live-checks-before-a-deploy) that cover what you changed.
 
 <details>
 <summary><strong>Vercel</strong></summary>
@@ -315,81 +272,9 @@ Docs: [TanStack Start on Vercel](https://vercel.com/docs/frameworks/full-stack/t
 </details>
 
 <details>
-<summary><strong>Railway</strong></summary>
+<summary><strong>Other Node hosts</strong></summary>
 
-Railway deploys TanStack Start as a standard Node service. Railpack detects `package.json`, installs pnpm from `packageManager`, runs the `build` script, and uses the `start` script.
-
-Deploy from Git:
-
-1. Create a Railway project and deploy from the GitHub repository.
-2. Add a PostgreSQL service or connect an external PostgreSQL database.
-3. Add the production environment variables from `.env.example`.
-4. Set `RAILPACK_NODE_VERSION=24` if Railway does not pick Node 24 from `package.json`.
-5. Generate a public domain in the service Networking tab.
-6. Set `VITE_BASE_URL` to that public URL and redeploy.
-
-Deploy from the CLI after installing and authenticating the Railway CLI:
-
-```bash
-railway init
-railway up
-```
-
-If detection fails, set explicit commands in the service settings:
-
-```text
-Build Command: pnpm build
-Start Command: pnpm start
-```
-
-Nitro reads Railway's `PORT` environment variable automatically.
-
-Docs: [Railway TanStack Start](https://docs.railway.com/guides/tanstack-start), [Railway CLI deploys](https://docs.railway.com/cli/deploying), [Railpack Node.js](https://railpack.com/languages/node)
-
-</details>
-
-<details>
-<summary><strong>Render</strong></summary>
-
-Render should be configured as a Node Web Service that builds the Nitro output and starts the generated Node server.
-
-Dashboard settings:
-
-```text
-Runtime: Node
-Build Command: pnpm i --shamefully-hoist && pnpm build
-Start Command: node .output/server/index.mjs
-```
-
-Environment variables:
-
-```text
-NITRO_PRESET=render-com
-NODE_VERSION=24
-HOST=0.0.0.0
-```
-
-Also add the production values from `.env.example`. Render provides `PORT`; Nitro reads `PORT` automatically.
-
-Optional `render.yaml`:
-
-```yaml
-services:
-  - type: web
-    name: start-ui-web
-    env: node
-    buildCommand: pnpm i --shamefully-hoist && pnpm build
-    startCommand: node .output/server/index.mjs
-    envVars:
-      - key: NITRO_PRESET
-        value: render-com
-      - key: NODE_VERSION
-        value: 24
-      - key: HOST
-        value: 0.0.0.0
-```
-
-Docs: [Nitro on Render](https://nitro-docs.pages.dev/deploy/providers/render/), [Render deploys](https://render.com/docs/deploys), [Render Node.js versions](https://render.com/docs/node-version)
+`pnpm build` then `pnpm start` runs the app as an ordinary Node server on any host that provides the same environment: PostgreSQL, Redis, a private S3-compatible bucket and the model keys. Nitro reads the host's `PORT`. Vercel Cron is not available there, so schedule the two daily endpoints yourself or use the operator commands (see "Provider accounting recovery" below), and run `pnpm db:migrate` before serving a new version. Only Vercel is exercised by this project ([ADR 0004](docs/adr/0004-vercel-workflow-hosting.md)).
 
 </details>
 
@@ -402,22 +287,6 @@ VITE_ENV_NAME="staging"
 VITE_ENV_EMOJI="🔬"
 VITE_ENV_COLOR="teal"
 ```
-
-## FAQ
-
-<details><summary><strong>git detect a lot of changes inside my <code>.husky</code> folder</strong></summary>
-<p>
-You probably have updated your branch with lefthook installed instead of husky. Follow these steps to fix
-your hooks issue:
-<ul>
-  <li><code>git config --unset core.hooksPath</code></li>
-  <li><code>rm -rf ./.husky</code></li>
-  <li><code>pnpm install</code></li>
-</ul>
-
-From now husky should have been removed; and lefthook should run your hooks correctly.
-</p>
-</details>
 
 ## Provider accounting recovery
 
@@ -488,14 +357,8 @@ Polling uses the pinned SDK’s durable suspension and completion behavior direc
 
 A blocked submission’s failure retries preserve the original reason, workflow owner, attempt and provider-request fence, including permission to fail that owned pending submission. A secondary database failure is logged separately; it cannot change the failure mode or imply supersession. Computed recovery deadlines must also fit JavaScript’s date range before formatting.
 
-For local native-driver recovery verification, provision a direct disposable loopback PostgreSQL database whose name begins with `selective_designer_recovery_test_`, then run:
+Driver-specific recovery cases, including unreadable timestamps and computed deadline overflow, run only against a real PostgreSQL. They are skipped in CI and whenever `RECOVERY_TEST_DATABASE_URL` is absent; run them with the native PostgreSQL [live check](#live-checks-before-a-deploy). The SDK sleep contract checks the public export’s normal suspension/completion lifecycle; it does not guarantee every possible behavior of future SDK versions.
 
-```sh
-RECOVERY_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/selective_designer_recovery_test_local \
-  pnpm test:integration tests/integration/modules/rendering/render-repository-drizzle.integration.test.ts
-```
-
-This suite migrates and truncates that database. Do not point it at shared data or a localhost tunnel to a remote database. Driver-specific cases, including unreadable timestamps and computed deadline overflow, remain skipped in CI and when this variable is absent. The SDK sleep contract checks the public export’s normal suspension/completion lifecycle; it does not guarantee every possible behavior of future SDK versions.
 
 Failure recording uses replay-safe, fenced writes and workflow-owned backoff for up to two minutes. If it cannot confirm persistence, the workflow reports an internal unresolved outcome instead of claiming the render was marked failed. Its saved state and 30-minute owner Retry deadline remain unchanged; confirmed accounting still dispatches. A manual Retry remains a fresh, potentially paid attempt.
 

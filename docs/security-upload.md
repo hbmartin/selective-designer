@@ -4,8 +4,11 @@
 
 Selective Designer stores clients' architectural images, mood-board photos and
 model outputs. All of them are **private**. Browsers upload straight to
-S3-compatible storage (Cloudflare R2 in production, MinIO locally) with a
+S3-compatible storage (Cloudflare R2 in production) with a
 [better-upload](https://github.com/Nic13Gamer/better-upload) presigned `PUT`.
+Outside production, storage is a folder on disk served by the app itself
+(`STORAGE_MODE=filesystem`), with the same signed, expiring upload and read
+URLs; production refuses that mode.
 The app and the model providers read images back through **short-lived signed
 `GET` URLs**. No object is served from a public bucket URL.
 
@@ -43,11 +46,28 @@ as each control is implemented.
    stored as the source of truth.
 8. **CORS limited to the app origin**, so Konva canvases can read pixels
    without being tainted while other origins can't use the bucket.
+9. **Region masks are inspected before they are saved.** A mask drawn in the
+   editor is the one upload the server later decodes, to build the edit mask
+   a model receives. When a region is saved the server reads the stored
+   object's size and PNG header and refuses it unless it is a PNG with exactly
+   the pixel size of its image; a refused upload is deleted. The compositor
+   checks the header again, and a pixel limit, before decoding any mask, so a
+   few kilobytes that claim billions of pixels are never inflated. Masks
+   returned by a detection provider must be PNG as well.
+10. **Filesystem storage outside production keeps the same rules.** With
+    `STORAGE_MODE=filesystem` the app issues its own upload and read URLs.
+    Each carries an HMAC made with a key derived from `AUTH_SECRET`. An upload
+    URL is bound to one object key, one content type and one exact byte
+    length, and expires after two minutes; a read URL expires like a signed
+    S3 URL. Keys that resolve outside the storage folder are refused, files
+    are served with `nosniff`, and the route answers 404 when storage is S3.
+    Production refuses to start in this mode.
 
 ## Residual risk
 
-The server does not inspect uploaded bytes. A signed-in user could upload a
-non-image payload labelled with an allowlisted image MIME. The impact is
+Apart from region masks, the server does not inspect uploaded bytes. A
+signed-in user could upload a non-image payload labelled with an allowlisted
+image MIME. The impact is
 limited because the bucket is private, the content type is pinned, and objects
 are served from a different origin from the app with `nosniff`.
 
