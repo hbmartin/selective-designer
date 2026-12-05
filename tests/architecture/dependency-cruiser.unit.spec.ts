@@ -4,7 +4,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const DEPCRUISE_TEST_TIMEOUT_MS = 15_000;
+// Dependency-cruiser walks the whole source tree. On a shared CI runner under
+// coverage it has taken longer than 15 seconds, so leave generous room.
+const DEPCRUISE_TEST_TIMEOUT_MS = 60_000;
 
 describe('dependency-cruiser architecture rules', () => {
   it(

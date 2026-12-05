@@ -7,6 +7,7 @@ import { ConfigurationError } from '../../domain/errors/configuration-error';
 const AUTH_SECRET_MIN_LENGTH = 32;
 const previewHostFields = ['VERCEL_BRANCH_URL', 'VERCEL_URL'] as const;
 const exactHostname = z.hostname();
+const ipOrCidr = z.union([z.ipv4(), z.ipv6(), z.cidrv4(), z.cidrv6()]);
 const AUTH_SECRET_PLACEHOLDERS = new Set([
   'changeme',
   'change-me',
@@ -25,6 +26,9 @@ const splitCsv = (value?: string) =>
         map((item) => item.trim()),
         filter(isTruthy)
       );
+
+const nonEmpty = (values?: string[]) =>
+  values && values.length > 0 ? values : undefined;
 
 const isPlaceholderAuthSecret = (value: string) =>
   AUTH_SECRET_PLACEHOLDERS.has(value.trim().toLowerCase());
@@ -62,6 +66,7 @@ const betterAuthEnvSchema = baseEnvSchema
     VERCEL_BRANCH_URL: z.string().optional(),
     VERCEL_URL: z.string().optional(),
     AUTH_TRUSTED_ORIGINS: z.string().optional(),
+    AUTH_TRUSTED_PROXIES: z.string().optional(),
     AUTH_ADMIN_ENDPOINTS_ENABLED: z.stringbool().default(false),
     AUTH_OPENAPI_ENABLED: z.stringbool().default(false),
   })
@@ -76,6 +81,15 @@ const betterAuthEnvSchema = baseEnvSchema
             message: 'Preview metadata must contain an exact bare hostname',
           });
         }
+      }
+    }
+    for (const proxy of splitCsv(env.AUTH_TRUSTED_PROXIES) ?? []) {
+      if (!ipOrCidr.safeParse(proxy).success) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['AUTH_TRUSTED_PROXIES'],
+          message: `"${proxy}" is not an IP address or CIDR range`,
+        });
       }
     }
     if (!shouldSkipEnvValidation(env)) {
@@ -113,6 +127,8 @@ export type BetterAuthConfig = {
   rateLimitMax: number;
   allowedHosts?: string[];
   trustedOrigins?: string[];
+  /** Reverse-proxy IPs or CIDR ranges whose forwarded-for entries are trusted. */
+  trustedProxies?: string[];
   adminEndpointsEnabled: boolean;
   openApiEnabled: boolean;
 };
@@ -154,6 +170,7 @@ export function getBetterAuthConfig(): BetterAuthConfig {
         : []),
     ]),
     trustedOrigins: splitCsv(env.AUTH_TRUSTED_ORIGINS),
+    trustedProxies: nonEmpty(splitCsv(env.AUTH_TRUSTED_PROXIES)),
     adminEndpointsEnabled: env.AUTH_ADMIN_ENDPOINTS_ENABLED,
     openApiEnabled: env.AUTH_OPENAPI_ENABLED,
   };

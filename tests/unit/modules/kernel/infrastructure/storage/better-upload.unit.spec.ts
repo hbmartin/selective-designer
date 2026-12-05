@@ -10,7 +10,7 @@ vi.mock(
   import('@/modules/kernel/infrastructure/config/storage'),
   async (original) => ({
     ...(await original()),
-    getStorageConfig: config,
+    getS3StorageConfig: config,
   })
 );
 
@@ -41,7 +41,7 @@ it.each([
     config.mockReturnValue({
       host: 'storage.example.test',
       accessKeyId: 'test',
-      secretAccessKey: 'test',
+      secretAccessKey: 'test', // pragma: allowlist secret
       region: 'us-east-1',
       forcePathStyle: true,
       secure: true,
@@ -71,7 +71,7 @@ const storageConfig = ({ host = 'storage.example.test', secure = true } = {}) =>
   config.mockReturnValue({
     host,
     accessKeyId: 'test',
-    secretAccessKey: 'test',
+    secretAccessKey: 'test', // pragma: allowlist secret
     region: 'us-east-1',
     forcePathStyle: true,
     secure,
@@ -577,7 +577,7 @@ it.each([
   config.mockReturnValue({
     host: 'storage.example.test',
     accessKeyId: 'test',
-    secretAccessKey: 'test',
+    secretAccessKey: 'test', // pragma: allowlist secret
     region: 'us-east-1',
     forcePathStyle: true,
     secure: true,

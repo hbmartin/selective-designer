@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
     },
     createAuth: vi.fn(() => ({ handler })),
     handler,
+    validateSessionStoreConfig: vi.fn(),
   };
 });
 
@@ -34,6 +35,7 @@ vi.mock('@/modules/kernel/backend', () => ({
   getAuthProviderConfig: () => ({ provider: 'better-auth' }),
   getBetterAuthConfig: () => mocks.authConfig,
   getRedisConfig: () => undefined,
+  validateSessionStoreConfig: mocks.validateSessionStoreConfig,
 }));
 
 vi.mock('@/modules/auth/infrastructure/better-auth/auth', () => ({
@@ -47,6 +49,31 @@ describe('auth HTTP gateway exposure policy', () => {
     mocks.authConfig.adminEndpointsEnabled = false;
     mocks.authConfig.openApiEnabled = false;
     mocks.handler.mockResolvedValue(new Response('provider'));
+    mocks.validateSessionStoreConfig.mockReset();
+  });
+
+  it('returns 404 for Better Auth profile updates', async () => {
+    mocks.authConfig.adminEndpointsEnabled = true;
+    const { getAuthHttpGateway } = await import('@/composition/auth');
+
+    const response = await getAuthHttpGateway().handle(
+      new Request('http://localhost/api/auth/update-user', { method: 'POST' })
+    );
+
+    expect(response.status).toBe(404);
+    expect(mocks.handler).not.toHaveBeenCalled();
+  });
+
+  it('builds no auth instance when the session store is refused', async () => {
+    mocks.validateSessionStoreConfig.mockImplementation(() => {
+      throw new Error('Production keeps sessions in Redis.');
+    });
+    const { getAuthHttpGateway } = await import('@/composition/auth');
+
+    expect(() => getAuthHttpGateway()).toThrow(
+      'Production keeps sessions in Redis.'
+    );
+    expect(mocks.createAuth).not.toHaveBeenCalled();
   });
 
   it('returns 404 for admin HTTP endpoints when admin endpoints are disabled', async () => {

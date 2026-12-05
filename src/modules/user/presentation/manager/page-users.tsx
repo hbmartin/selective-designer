@@ -14,6 +14,7 @@ import {
   ManagerPageLayoutTopBar as PageLayoutTopBar,
   ManagerPageLayoutTopBarTitle as PageLayoutTopBarTitle,
 } from '@/platform/components/page-layout';
+import { timeDependentText } from '@/platform/components/time-dependent-text';
 import {
   Avatar,
   AvatarFallback,
@@ -179,18 +180,15 @@ export const PageUsers = (props: { search: { searchTerm?: string } }) => {
                           'text-xs text-muted-foreground',
                           !item.onboardedAt && 'opacity-60'
                         )}
+                        {...timeDependentText}
                       >
-                        {item.onboardedAt ? (
-                          <>
-                            {t('user:common.onboardingStatus.onboardedAt', {
+                        {item.onboardedAt
+                          ? t('user:common.onboardingStatus.onboardedAt', {
                               time: formatRelativeDate(item.onboardedAt, {
                                 locale: i18n.language,
                               }),
-                            })}
-                          </>
-                        ) : (
-                          t('user:common.onboardingStatus.notOnboarded')
-                        )}
+                            })
+                          : t('user:common.onboardingStatus.notOnboarded')}
                       </DataListText>
                     </DataListCell>
                   </DataListRow>

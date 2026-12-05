@@ -113,3 +113,30 @@ test('owns pending state and prevents duplicate form submissions', async () => {
   await expect.element(submitButton).not.toBeDisabled();
   await expect.element(submitButton).not.toHaveAttribute('aria-busy');
 });
+
+test('a submit handler that rejects does not become an unhandled rejection', async () => {
+  const user = setupUser();
+  const unhandled = vi.fn((event: PromiseRejectionEvent) =>
+    event.preventDefault()
+  );
+  window.addEventListener('unhandledrejection', unhandled);
+  const submitAction = vi.fn(async () => {
+    throw new Error('save failed');
+  });
+
+  try {
+    render(<FormWithAsyncSubmit submitAction={submitAction} />);
+
+    const submitButton = page.getByRole('button', { name: 'Submit profile' });
+    await user.click(submitButton);
+    await vi.waitFor(() => expect(submitAction).toHaveBeenCalledOnce());
+    // The form is usable again: the failure did not leave it submitting.
+    await expect.element(submitButton).not.toBeDisabled();
+    // Rejections are reported a tick after the promise settles.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(unhandled).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener('unhandledrejection', unhandled);
+  }
+});

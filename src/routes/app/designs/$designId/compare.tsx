@@ -1,4 +1,4 @@
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, notFound } from '@tanstack/react-router';
 import { zodValidator } from '@tanstack/zod-adapter';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -40,9 +40,10 @@ export const Route = createFileRoute('/app/designs/$designId/compare')({
   component: RouteComponent,
   loader: observedLoader(
     '/app/designs/$designId/compare',
-    async ({ context, deps }) => {
+    async ({ context, deps, params }) => {
       const scopeKey = parseRouteScopeKey(context.scopeKey);
-      await Promise.all(
+      const designId = parseRouteDesignId(params.designId);
+      const sources = await Promise.all(
         [deps.a, deps.b].map((value) =>
           context.queryClient.ensureQueryData(
             renderingQueries.source({
@@ -52,6 +53,10 @@ export const Route = createFileRoute('/app/designs/$designId/compare')({
           )
         )
       );
+      // Images from another design do not belong on this design's page.
+      if (sources.some((source) => source.designId !== designId)) {
+        throw notFound();
+      }
     }
   ),
 });

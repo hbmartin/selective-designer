@@ -179,4 +179,41 @@ describe('DesignRepositoryDrizzle', () => {
       'image_not_found'
     );
   });
+
+  it('finds several images in one query, each with its own design’s owner', async () => {
+    await create('d1', 'Lakeside Villa');
+    await create('d2', 'Town House', otherId);
+    await repository.addImage({
+      designId: designId('d1'),
+      image: { ...newBaseImage('result-1'), kind: 'result' },
+    });
+
+    const found = okValue(
+      await repository.findImages([
+        imageId('result-1'),
+        imageId('img-d2'),
+        imageId('missing'),
+        // Asked for twice, returned once.
+        imageId('result-1'),
+      ])
+    );
+
+    expect(
+      found.images
+        .map(({ image, designName, ownerId: owner }) => [
+          image.id,
+          image.designId,
+          designName,
+          owner,
+        ])
+        .sort()
+    ).toEqual([
+      ['img-d2', 'd2', 'Town House', otherId],
+      ['result-1', 'd1', 'Lakeside Villa', ownerId],
+    ]);
+    expect(okValue(await repository.findImages([]))).toEqual({
+      type: 'images_found',
+      images: [],
+    });
+  });
 });

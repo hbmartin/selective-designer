@@ -3,9 +3,8 @@ import { UploadCloudIcon } from 'lucide-react';
 import {
   type ClipboardEvent,
   type ReactElement,
-  useEffect,
+  useCallback,
   useId,
-  useMemo,
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -58,6 +57,26 @@ type Props = {
   initialKind?: ItemKind;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+};
+
+/**
+ * Shows a chosen file. The object URL is made when the image mounts and
+ * revoked when it goes or the file changes, in the same ref callback. Making
+ * it while rendering leaks a URL whenever React renders twice, and lets a
+ * cleanup revoke the URL that is still on screen.
+ */
+const FilePreview = (props: { file: File }) => {
+  const { file } = props;
+  const show = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (!image) return;
+      const url = URL.createObjectURL(file);
+      image.src = url;
+      return () => URL.revokeObjectURL(url);
+    },
+    [file]
+  );
+  return <img ref={show} alt="" className="size-full object-contain" />;
 };
 
 export const ItemFormDialog = (props: Props) => {
@@ -138,17 +157,6 @@ export const ItemFormDialog = (props: Props) => {
     },
   });
 
-  const previewUrl = useMemo(
-    () => (file ? URL.createObjectURL(file) : null),
-    [file]
-  );
-  useEffect(
-    () => () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    },
-    [previewUrl]
-  );
-
   const selectFile = (next: File | undefined) => {
     if (!next) return;
     if (!isAcceptedPhoto(next)) {
@@ -227,12 +235,8 @@ export const ItemFormDialog = (props: Props) => {
                     selectFile(event.dataTransfer.files[0]);
                   }}
                 >
-                  {previewUrl ? (
-                    <img
-                      src={previewUrl}
-                      alt=""
-                      className="size-full object-contain"
-                    />
+                  {file ? (
+                    <FilePreview file={file} />
                   ) : (
                     <>
                       <UploadCloudIcon className="size-6" />
@@ -263,7 +267,8 @@ export const ItemFormDialog = (props: Props) => {
               </form.AppField>
               <div
                 className="flex flex-wrap gap-1"
-                aria-label={t('moodboard:form.category')}
+                role="group"
+                aria-label={t('moodboard:form.categorySuggestions')}
               >
                 {(categories.data ?? []).slice(0, 10).map((category) => (
                   <Button

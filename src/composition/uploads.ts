@@ -8,6 +8,7 @@ import {
   handleImageDownload,
 } from '@/modules/design/backend';
 import { uploadPurposes } from '@/modules/kernel';
+import { getObjectStorageProvider } from '@/modules/kernel/backend';
 import { getTelemetry } from '@/platform/telemetry';
 
 import { getDesignUseCases } from './design';
@@ -57,7 +58,7 @@ export const handleUploadRequest = (request: Request) =>
         'http.request.method': request.method,
         'operation.name': 'design.uploadRequest',
         'operation.type': 'http_handler',
-        'upload.provider': 'better-upload',
+        'upload.provider': getObjectStorageProvider(),
       },
       name: 'design.uploadRequest',
       op: 'upload.http',

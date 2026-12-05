@@ -11,7 +11,7 @@ import type { ProviderAccounting } from '@/modules/kernel/application/ports/prov
 import type { TransactionRunner } from '@/modules/kernel/application/ports/transaction-runner';
 import type { UploadIntentStore } from '@/modules/kernel/application/ports/upload-intent-store';
 import {
-  BetterUploadObjectStorage,
+  createObjectStorage,
   createUploadIntentStore,
 } from '@/modules/kernel/backend';
 import type { UserId } from '@/modules/kernel/domain/ids';
@@ -120,7 +120,7 @@ const buildDefaultKernel = (): Kernel => {
     cacheGateway: memoryCache(clock),
     transactionRunner: createTransactionRunner(db),
     permissionChecker: createProductionPermissionChecker(),
-    objectStorage: new BetterUploadObjectStorage(),
+    objectStorage: createObjectStorage(),
     uploadIntentStore: createUploadIntentStore({ db }),
     providerAccounting: createAccountingGateway({ db, clock }),
   };

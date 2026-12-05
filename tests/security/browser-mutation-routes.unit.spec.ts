@@ -22,13 +22,16 @@ const listRouteFiles = (directory: string): string[] =>
     return [];
   });
 
-const listRouterPostPaths = () => {
+const MUTATING_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'] as const;
+type MutatingMethod = (typeof MUTATING_METHODS)[number];
+
+const listRouterPathsHandling = (method: MutatingMethod) => {
   const routesDir = path.join(root, 'src/routes');
   const routePaths: string[] = [];
 
   for (const file of listRouteFiles(routesDir)) {
     const source = fs.readFileSync(file, 'utf8');
-    if (!/\bPOST\s*:/.test(source)) continue;
+    if (!new RegExp(`\\b${method}\\s*:`).test(source)) continue;
 
     const routeMatch = source.match(/createFileRoute\('([^']+)'\)/);
     if (routeMatch?.[1]) {
@@ -41,7 +44,7 @@ const listRouterPostPaths = () => {
 
 describe('browser mutation route coverage', () => {
   it('classifies every router POST route as app-guarded, auth-owned, or signed webhook', () => {
-    const postRoutes = listRouterPostPaths();
+    const postRoutes = listRouterPathsHandling('POST');
     const appGuardedRoutes = postRoutes.filter((pathname) =>
       shouldProtectBrowserMutation({
         handlerType: 'router',
@@ -84,6 +87,30 @@ describe('browser mutation route coverage', () => {
           pathname: `${pathname}/`,
         })
       ).toBe(true);
+    }
+  });
+
+  it('guards every router route that handles another mutating method', () => {
+    const routes = MUTATING_METHODS.filter((method) => method !== 'POST').map(
+      (method) => ({ method, pathnames: listRouterPathsHandling(method) })
+    );
+
+    // Signed uploads to the local filesystem object store.
+    expect(routes).toEqual([
+      { method: 'PUT', pathnames: ['/api/local-storage'] },
+      { method: 'PATCH', pathnames: [] },
+      { method: 'DELETE', pathnames: [] },
+    ]);
+    for (const { method, pathnames } of routes) {
+      for (const pathname of pathnames) {
+        expect(
+          shouldProtectBrowserMutation({
+            handlerType: 'router',
+            method,
+            pathname,
+          })
+        ).toBe(true);
+      }
     }
   });
 });

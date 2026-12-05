@@ -5,6 +5,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 import { design } from '@/modules/design/infrastructure/drizzle/schema';
@@ -59,7 +60,8 @@ export const itemVersion = pgTable(
     }),
   },
   (table) => [
-    index('item_version_item_idx').on(table.itemId),
+    // One row per version number of an item. Also serves lookups by item.
+    uniqueIndex('item_version_item_number_key').on(table.itemId, table.number),
     index('item_version_cutout_key_idx').on(table.cutoutKey),
     index('item_version_photo_key_idx').on(table.photoKey),
     index('item_version_mask_key_idx').on(table.maskKey),

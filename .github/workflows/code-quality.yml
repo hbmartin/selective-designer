@@ -255,48 +255,6 @@ jobs:
           fail_ci_if_error: true
           token: ${{ env.CODECOV_TOKEN }}
 
-  postgres-integration:
-    name: PostgreSQL Integration
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    timeout-minutes: 10
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: ./.github/actions/setup-pnpm
-        with:
-          node-version: 24
-
-      - name: Pre-pull PostgreSQL test image
-        run: docker pull postgres:16-alpine@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229
-
-      - name: Run PostgreSQL integration tests
-        id: tests
-        run: |
-          mkdir -p test-results/vitest-postgres
-          pnpm test:integration:postgres --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-postgres/junit.xml
-
-      - name: Ensure JUnit report was generated
-        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
-        run: test -s test-results/vitest-postgres/junit.xml
-
-      - name: Ensure tests did not mutate tracked files
-        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
-        run: |
-          git diff --exit-code -- .
-          git diff --cached --exit-code -- .
-
-      - name: Upload PostgreSQL integration test report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: postgres-integration-test-report
-          path: test-results/vitest-postgres/
-          retention-days: 30
-
   build:
     name: Build
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false

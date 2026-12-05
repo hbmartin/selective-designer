@@ -26,6 +26,9 @@ const makeAuthOverrides = (): Required<AuthOverrides> => ({
   } as AuthorizationGateway,
   userAdminGateway: {
     removeUser: vi.fn(async () => Result.Ok({ type: 'auth_user_removed' })),
+    listUserSessions: vi.fn(async () =>
+      Result.Ok({ type: 'auth_user_sessions_listed', sessions: [] })
+    ),
     revokeUserSessions: vi.fn(async () =>
       Result.Ok({ type: 'auth_user_sessions_revoked' })
     ),

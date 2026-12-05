@@ -2,7 +2,7 @@
   "extends": "./tsconfig.json",
   "include": [
     "src/platform/http/**/*.ts",
-    "src/platform/lib/dayjs/**/*.ts",
+    "src/platform/lib/temporal/**/*.ts",
     "src/platform/lib/get-page-title.ts",
     "src/platform/lib/redaction/**/*.ts",
     "src/platform/lib/tailwind/**/*.ts",

@@ -1,14 +1,12 @@
 import { Result } from '@bloodyowl/boxed';
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql } from 'drizzle-orm';
 import { match, P } from 'ts-pattern';
 
 import {
   AppError,
   type ApplicationResult,
   type ParseResult,
-  type SessionId,
   toEmailAddress,
-  toSessionId,
   toUserId,
   type UserId,
 } from '@/modules/kernel';
@@ -19,7 +17,6 @@ import {
 import { observeRepository } from '@/modules/kernel/infrastructure/db/observability';
 import {
   ascendingTextCursorFilter,
-  descendingDateCursorFilter,
   escapedIlikeFilter,
   takeCursorPage,
 } from '@/modules/kernel/infrastructure/db/query-helpers';
@@ -27,12 +24,11 @@ import type { DbLike } from '@/modules/kernel/infrastructure/db/types';
 import type {
   User,
   UserRepository,
-  UserSession,
   UserUpdatePersistenceInput,
 } from '@/modules/user';
 import { toUserDisplayName } from '@/modules/user';
 
-import { session as sessionTable, user as userTable } from './schema';
+import { user as userTable } from './schema';
 
 function invalidUserRowError(cause: unknown): AppError {
   return new AppError({
@@ -77,25 +73,6 @@ function toDomainUser(
   });
 }
 
-function toDomainSession(
-  row: Pick<
-    typeof sessionTable.$inferSelect,
-    'id' | 'createdAt' | 'updatedAt' | 'expiresAt' | 'ipAddress' | 'userAgent'
-  >
-): ApplicationResult<UserSession> {
-  const id = parseUserRowValue(toSessionId(row.id));
-  if (id.isError()) return Result.Error(id.getError());
-
-  return Result.Ok({
-    id: id.get(),
-    createdAt: row.createdAt,
-    updatedAt: row.updatedAt,
-    expiresAt: row.expiresAt,
-    ipAddress: row.ipAddress,
-    userAgent: row.userAgent,
-  });
-}
-
 function toDomainUserList(
   rows: readonly (typeof userTable.$inferSelect)[]
 ): ApplicationResult<User[]> {
@@ -106,21 +83,6 @@ function toDomainUserList(
     users.push(user.get());
   }
   return Result.Ok(users);
-}
-
-function toDomainSessionList(
-  rows: readonly Pick<
-    typeof sessionTable.$inferSelect,
-    'id' | 'createdAt' | 'updatedAt' | 'expiresAt' | 'ipAddress' | 'userAgent'
-  >[]
-): ApplicationResult<UserSession[]> {
-  const sessions: UserSession[] = [];
-  for (const row of rows) {
-    const session = toDomainSession(row);
-    if (session.isError()) return Result.Error(session.getError());
-    sessions.push(session.get());
-  }
-  return Result.Ok(sessions);
 }
 
 function isUserDuplicateError(error: unknown) {
@@ -319,126 +281,6 @@ export class UserRepositoryDrizzle implements UserRepository {
     } catch (error) {
       if (isUserDuplicateError(error))
         return Result.Ok({ type: 'user_duplicate' });
-      return Result.Error(mapDbError(error));
-    }
-  }
-
-  async listSessions(input: {
-    userId: UserId;
-    cursor?: SessionId;
-    limit: number;
-  }): ReturnType<UserRepository['listSessions']> {
-    try {
-      const userIdFilter = eq(sessionTable.userId, input.userId);
-
-      const cursorRow = input.cursor
-        ? await this.db.query.session.findFirst({
-            where: and(
-              eq(sessionTable.id, input.cursor),
-              eq(sessionTable.userId, input.userId)
-            ),
-            columns: { id: true, createdAt: true },
-          })
-        : undefined;
-
-      if (input.cursor && !cursorRow) {
-        const [totalResult] = await this.db
-          .select({ count: sql<number>`cast(count(*) as integer)` })
-          .from(sessionTable)
-          .where(userIdFilter);
-
-        return Result.Ok({
-          type: 'user_sessions_listed',
-          page: {
-            items: [],
-            nextCursor: undefined,
-            total: totalResult?.count ?? 0,
-          },
-        });
-      }
-
-      const cursorFilter = descendingDateCursorFilter({
-        sortColumn: sessionTable.createdAt,
-        idColumn: sessionTable.id,
-        cursor: cursorRow
-          ? { id: cursorRow.id, sortValue: cursorRow.createdAt }
-          : undefined,
-      });
-
-      const where = and(userIdFilter, cursorFilter);
-
-      const [total, rows] = await Promise.all([
-        this.db
-          .select({ count: sql<number>`cast(count(*) as integer)` })
-          .from(sessionTable)
-          .where(userIdFilter),
-        this.db.query.session.findMany({
-          where,
-          columns: {
-            id: true,
-            createdAt: true,
-            updatedAt: true,
-            expiresAt: true,
-            ipAddress: true,
-            userAgent: true,
-          },
-          orderBy: [desc(sessionTable.createdAt), asc(sessionTable.id)],
-          limit: input.limit + 1,
-        }),
-      ]);
-
-      const { pageRows, nextCursor } = takeCursorPage(
-        rows,
-        input.limit,
-        (row) => row.id
-      );
-      let parsedNextCursor: SessionId | undefined;
-      if (nextCursor) {
-        const cursor = parseUserRowValue(toSessionId(nextCursor));
-        if (cursor.isError()) {
-          return Result.Error(cursor.getError());
-        }
-        parsedNextCursor = cursor.get();
-      }
-      const items = toDomainSessionList(pageRows);
-      if (items.isError()) return Result.Error(items.getError());
-
-      return Result.Ok({
-        type: 'user_sessions_listed',
-        page: {
-          items: items.get(),
-          nextCursor: parsedNextCursor,
-          total: total[0]?.count ?? 0,
-        },
-      });
-    } catch (error) {
-      return Result.Error(mapDbError(error));
-    }
-  }
-
-  async findSessionForRevocation(input: {
-    userId: UserId;
-    sessionId: SessionId;
-  }): ReturnType<UserRepository['findSessionForRevocation']> {
-    try {
-      const row = await this.db.query.session.findFirst({
-        where: and(
-          eq(sessionTable.id, input.sessionId),
-          eq(sessionTable.userId, input.userId)
-        ),
-        columns: { id: true },
-      });
-
-      if (!row) return Result.Ok({ type: 'user_session_not_found' });
-
-      const id = parseUserRowValue(toSessionId(row.id));
-      if (id.isError()) return Result.Error(id.getError());
-
-      return Result.Ok({
-        type: 'user_session_revocation_target_found',
-        target: { id: id.get() },
-      });
-    } catch (error) {
       return Result.Error(mapDbError(error));
     }
   }

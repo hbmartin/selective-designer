@@ -9,18 +9,17 @@ overrides:
   '@types/node': ^24
   body-parser: 1.20.9
   effect: 3.21.2
-  # PR #40, 2026-05-27: keep toolchain consumers on a known-good current glob 13 release.
-  # Re-evaluate after the next dependency compatibility pass confirms the override is no longer needed.
-  glob: 13.0.6
-  http-proxy-middleware: 3.0.7
+  # One glob release for every toolchain consumer. 2026-12-05: moved from 13 to
+  # 14 for the advisories fixed in 14.0.6; lint, tests and the build pass on it.
+  glob: 14.0.7
+  http-proxy-middleware: 3.0.11
   # better-auth 1.6.13 advertises kysely 0.29 support, but its kysely adapter
   # still imports root migration constants removed at runtime in kysely 0.29.
   kysely: 0.28.17
-  qs: 6.15.2
-  'react-cosmos>ws': 8.21.0
+  qs: 6.16.2
+  'react-cosmos>ws': 8.23.1
   shell-quote: 1.12.0
   svgo: 4.1.0
-  'testcontainers>undici': 7.30.1
   # Rolldown 1.2.19 fails when Vite bundles the application and Vitest configs.
   # On the next Vite bump, verify config loading and the Node and Vercel builds before dropping this override.
   'vite@8.3.8>rolldown': 1.2.18
@@ -46,6 +45,12 @@ overrides:
   'tinypool@<2.1.2': ^2.2.0
   'undici@>=7.0.0 <7.30.1': ^7.30.1
   'zod@>=4.0.0 <4.6.6': ^4.6.7
+  # 2026-12-05 security pass: patched releases for the advisories that kept
+  # the audit, OSV and supply-chain workflows red.
+  '@ai-sdk/provider-utils@>=4.0.0-beta.10 <4.0.33': ^4.0.33
+  'cross-spawn@<6.0.8': ^6.0.10
+  'cross-spawn@>=7.0.0 <7.1.1': ^7.1.2
+  'minimatch@>=7.0.0 <11.0.10': ^11.0.10
 
 peerDependencyRules:
   allowedVersions:
@@ -58,9 +63,7 @@ allowBuilds:
   '@tailwindcss/oxide': true
   bufferutil: false
   cbor-extract: false
-  cpu-features: false
   esbuild: true
   lefthook: true
   protobufjs: false
   sharp: true
-  ssh2: false

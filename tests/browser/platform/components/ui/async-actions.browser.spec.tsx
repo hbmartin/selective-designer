@@ -191,3 +191,78 @@ test('hides the language switcher while only one language ships', async () => {
     .element(page.getByRole('img', { name: /language/i }))
     .not.toBeInTheDocument();
 });
+
+test('Enter on the focused Cancel button cancels instead of confirming', async () => {
+  const user = setupUser();
+  const confirmAction = vi.fn();
+
+  render(
+    <ConfirmResponsiveDrawer
+      title="Delete record"
+      confirmText="Delete now"
+      cancelText="Keep it"
+      confirmAction={confirmAction}
+    >
+      <Button>Open confirmation</Button>
+    </ConfirmResponsiveDrawer>
+  );
+
+  await user.click(page.getByRole('button', { name: 'Open confirmation' }));
+  const cancel = page.getByRole('button', { name: 'Keep it' });
+  await expect.element(cancel).toBeInTheDocument();
+  (cancel.element() as HTMLElement).focus();
+  await user.keyboard('{Enter}');
+
+  await expect.element(page.getByText('Delete record')).not.toBeInTheDocument();
+  expect(confirmAction).not.toHaveBeenCalled();
+});
+
+test('Enter on the focused confirm button confirms once', async () => {
+  const user = setupUser();
+  const confirmAction = vi.fn();
+
+  render(
+    <ConfirmResponsiveDrawer
+      title="Delete record"
+      confirmText="Delete now"
+      confirmAction={confirmAction}
+    >
+      <Button>Open confirmation</Button>
+    </ConfirmResponsiveDrawer>
+  );
+
+  await user.click(page.getByRole('button', { name: 'Open confirmation' }));
+  const confirm = page.getByRole('button', { name: 'Delete now' });
+  await expect.element(confirm).toBeInTheDocument();
+  (confirm.element() as HTMLElement).focus();
+  await user.keyboard('{Enter}');
+
+  await expect.element(page.getByText('Delete record')).not.toBeInTheDocument();
+  expect(confirmAction).toHaveBeenCalledOnce();
+});
+
+test('Enter confirms when focus is on the drawer itself', async () => {
+  const user = setupUser();
+  const confirmAction = vi.fn();
+
+  render(
+    <ConfirmResponsiveDrawer
+      title="Delete record"
+      confirmText="Delete now"
+      confirmAction={confirmAction}
+    >
+      <Button>Open confirmation</Button>
+    </ConfirmResponsiveDrawer>
+  );
+
+  await user.click(page.getByRole('button', { name: 'Open confirmation' }));
+  const title = page.getByText('Delete record');
+  await expect.element(title).toBeInTheDocument();
+  title
+    .element()
+    .dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })
+    );
+
+  await vi.waitFor(() => expect(confirmAction).toHaveBeenCalledOnce());
+});

@@ -5,15 +5,51 @@ import {
   baseEnvSchema,
   isProdRuntimeEnvironment,
   parseEnv,
+  unsetBlankServiceValue,
   zNonEmptyEnvString,
+  zOptionalServiceString,
 } from './env-schema';
+
+/**
+ * `filesystem` keeps objects in a local folder and serves them from the app
+ * itself, so local work and tests need no storage server. It is the default
+ * outside production and is refused in production.
+ */
+export const STORAGE_MODES = ['filesystem', 's3'] as const;
+export type StorageMode = (typeof STORAGE_MODES)[number];
+
+const DEFAULT_LOCAL_STORAGE_DIR = '.local-storage';
+
+const storageModeEnvSchema = baseEnvSchema
+  .extend({
+    STORAGE_MODE: z.preprocess(
+      unsetBlankServiceValue,
+      z.enum(STORAGE_MODES).optional()
+    ),
+  })
+  .superRefine((env, ctx) => {
+    if (isProdRuntimeEnvironment(env) && env.STORAGE_MODE === 'filesystem') {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['STORAGE_MODE'],
+        message: 'STORAGE_MODE=filesystem is not allowed in production',
+      });
+    }
+  });
+
+const filesystemStorageEnvSchema = baseEnvSchema.extend({
+  LOCAL_STORAGE_DIR: zOptionalServiceString(z.string().trim().min(1)),
+  // Both are needed only to issue signed URLs; plain reads and writes (for
+  // example from a test fixture process) work without them.
+  VITE_BASE_URL: zOptionalServiceString(z.string().trim().min(1)),
+  AUTH_SECRET: zOptionalServiceString(z.string().trim().min(1)),
+});
 
 const PLACEHOLDER_STORAGE_SECRET_VALUES = new Set([
   'access-key',
   'changeme',
   'change-me',
   'change_me',
-  'minioadmin',
   'replace me',
   'secret',
   'secret-key',
@@ -89,7 +125,7 @@ const storageEnvSchema = baseEnvSchema
         code: 'custom',
         path: ['S3_FORCE_PATH_STYLE'],
         message:
-          'Set S3_FORCE_PATH_STYLE=true for IP addresses and single-label hosts such as localhost or minio',
+          'Set S3_FORCE_PATH_STYLE=true for IP addresses and single-label hosts such as localhost',
       });
     }
 
@@ -114,7 +150,7 @@ const storageEnvSchema = baseEnvSchema
     }
   });
 
-export type StorageConfig = {
+export type S3StorageConfig = {
   accessKeyId: string;
   secretAccessKey: string;
   bucketName: string;
@@ -124,13 +160,34 @@ export type StorageConfig = {
   forcePathStyle: boolean;
 };
 
-let cachedStorageConfig: StorageConfig | undefined;
+export type FilesystemStorageConfig = {
+  /** Folder holding the objects; relative paths resolve from the working directory. */
+  directory: string;
+  /** App origin that serves the signed URLs. */
+  baseUrl: string | undefined;
+  /** Secret the URL-signing key is derived from. */
+  signingSecret: string | undefined;
+};
 
-export function getStorageConfig(): StorageConfig {
-  if (cachedStorageConfig) return cachedStorageConfig;
+let cachedStorageMode: StorageMode | undefined;
+let cachedS3StorageConfig: S3StorageConfig | undefined;
+let cachedFilesystemStorageConfig: FilesystemStorageConfig | undefined;
+
+export function getStorageMode(source?: Record<string, unknown>): StorageMode {
+  if (cachedStorageMode && source === undefined) return cachedStorageMode;
+
+  const env = parseEnv(storageModeEnvSchema, source);
+  const mode =
+    env.STORAGE_MODE ?? (isProdRuntimeEnvironment(env) ? 's3' : 'filesystem');
+  if (source === undefined) cachedStorageMode = mode;
+  return mode;
+}
+
+export function getS3StorageConfig(): S3StorageConfig {
+  if (cachedS3StorageConfig) return cachedS3StorageConfig;
 
   const env = parseEnv(storageEnvSchema);
-  cachedStorageConfig = {
+  cachedS3StorageConfig = {
     accessKeyId: env.S3_ACCESS_KEY_ID,
     secretAccessKey: env.S3_SECRET_ACCESS_KEY,
     bucketName: env.S3_BUCKET_NAME,
@@ -139,5 +196,23 @@ export function getStorageConfig(): StorageConfig {
     secure: env.S3_SECURE,
     forcePathStyle: env.S3_FORCE_PATH_STYLE,
   };
-  return cachedStorageConfig;
+  return cachedS3StorageConfig;
+}
+
+export function getFilesystemStorageConfig(): FilesystemStorageConfig {
+  if (cachedFilesystemStorageConfig) return cachedFilesystemStorageConfig;
+
+  const env = parseEnv(filesystemStorageEnvSchema);
+  cachedFilesystemStorageConfig = {
+    directory: env.LOCAL_STORAGE_DIR ?? DEFAULT_LOCAL_STORAGE_DIR,
+    baseUrl: env.VITE_BASE_URL,
+    signingSecret: env.AUTH_SECRET,
+  };
+  return cachedFilesystemStorageConfig;
+}
+
+/** Boot check: only the settings of the selected mode are required. */
+export function validateStorageConfig(): void {
+  if (getStorageMode() === 's3') getS3StorageConfig();
+  else getFilesystemStorageConfig();
 }

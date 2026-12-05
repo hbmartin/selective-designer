@@ -135,6 +135,12 @@ const setup = (options: { enabledModelIds?: readonly string[] } = {}) => {
       const image = images.get(imageId);
       return Result.Ok(image ? { type: 'found', image } : { type: 'missing' });
     },
+    async sourceImages(imageIds) {
+      return Result.Ok({
+        type: 'source_images',
+        images: imageIds.flatMap((imageId) => images.get(imageId) ?? []),
+      });
+    },
     async item(itemId) {
       const item = items.get(itemId);
       return Result.Ok(item ? { type: 'found', item } : { type: 'missing' });
@@ -1462,6 +1468,145 @@ describe('review', () => {
         })
       )
     ).toEqual({ type: 'render_not_found' });
+  });
+
+  it('lists a design’s renders with one image lookup, however many there are', async () => {
+    const ctx = setup({ enabledModelIds: ['gpt-image-2'] });
+    ctx.addItem('chair');
+    const first = await rendered(ctx, {
+      edits: [placement('e1', 'chair')],
+      prompt: '',
+    });
+    const outputImageId = unwrapParseResult(toImageId('result-of-first'));
+    first.results[0]!.status = 'succeeded';
+    first.results[0]!.outputImageId = outputImageId;
+    ctx.addImage(outputImageId);
+    // Continues from the first render's result, then one more on the base.
+    await rendered(
+      ctx,
+      { edits: [placement('e2', 'chair')], prompt: '' },
+      outputImageId
+    );
+    const third = await rendered(ctx, {
+      edits: [placement('e3', 'chair')],
+      prompt: 'Dusk',
+    });
+    // An output whose image has since been deleted.
+    third.results[0]!.status = 'succeeded';
+    third.results[0]!.outputImageId = unwrapParseResult(toImageId('deleted'));
+    const single = vi.spyOn(ctx.renderInputs, 'sourceImage');
+    const batched = vi.spyOn(ctx.renderInputs, 'sourceImages');
+    const sign = vi.spyOn(ctx.storage.storage, 'createSignedReadUrl');
+
+    const outcome = okValue(
+      await ctx.useCases.listRenders({
+        currentUserId: ownerId,
+        imageId: baseImageId,
+      })
+    );
+
+    if (outcome.type !== 'renders_listed') throw new Error(outcome.type);
+    expect(outcome.renders).toHaveLength(3);
+    // One lookup for the access check, one for every image of every render.
+    expect(single).toHaveBeenCalledTimes(1);
+    expect(batched).toHaveBeenCalledTimes(1);
+    expect([...batched.mock.calls[0]![0]].sort()).toEqual(
+      [baseImageId, 'deleted', outputImageId].sort()
+    );
+    // Two images and three edit masks: each signed once, not once per use.
+    expect(sign).toHaveBeenCalledTimes(5);
+
+    const byId = new Map(outcome.renders.map((render) => [render.id, render]));
+    expect(byId.get(first.id)).toMatchObject({
+      sourceUrl: expect.stringContaining('working-images/base.png'),
+      sourceSize: { width: 40, height: 20 },
+      editMaskUrl: expect.stringContaining('edit-masks/'),
+      results: [
+        {
+          outputUrl: expect.stringContaining(
+            `working-images/${outputImageId}.png`
+          ),
+          outputSize: { width: 40, height: 20 },
+        },
+      ],
+    });
+    expect(byId.get(third.id)).toMatchObject({
+      sourceUrl: expect.stringContaining('working-images/base.png'),
+      results: [{ outputUrl: null, outputSize: null }],
+    });
+    const continued = outcome.renders.find(
+      (render) => render.renderSourceImageId === outputImageId
+    );
+    expect(continued?.sourceUrl).toContain(
+      `working-images/${outputImageId}.png`
+    );
+    // Provider details never reach the view.
+    expect(JSON.stringify(outcome.renders)).not.toContain('providerRequestId');
+  });
+
+  it('lists nothing for someone else’s image', async () => {
+    const ctx = setup();
+    ctx.addItem('chair');
+    await rendered(ctx, { edits: [placement('e1', 'chair')], prompt: '' });
+    const batched = vi.spyOn(ctx.renderInputs, 'sourceImages');
+
+    expect(
+      okValue(
+        await ctx.useCases.listRenders({
+          currentUserId: strangerId,
+          imageId: baseImageId,
+        })
+      )
+    ).toEqual({ type: 'image_not_found' });
+    expect(batched).not.toHaveBeenCalled();
+  });
+
+  it('fails the list when an image cannot be signed', async () => {
+    const ctx = setup();
+    ctx.addItem('chair');
+    await rendered(ctx, { edits: [placement('e1', 'chair')], prompt: '' });
+    vi.spyOn(ctx.storage.storage, 'createSignedReadUrl').mockResolvedValue(
+      Result.Error(
+        new AppError({
+          code: 'OBJECT_STORAGE_SIGN_FAILED',
+          category: 'system',
+          status: 500,
+          message: 'Signing failed',
+        })
+      )
+    );
+
+    const result = await ctx.useCases.listRenders({
+      currentUserId: ownerId,
+      imageId: baseImageId,
+    });
+
+    expect(result.isError() && result.getError().code).toBe(
+      'OBJECT_STORAGE_SIGN_FAILED'
+    );
+  });
+
+  it('does not walk a render’s lineage for someone who does not own it', async () => {
+    const ctx = setup({ enabledModelIds: ['gpt-image-2'] });
+    ctx.addItem('chair');
+    const render = await rendered(ctx, {
+      edits: [placement('e1', 'chair')],
+      prompt: '',
+    });
+    const walk = vi.spyOn(ctx.renders.repository, 'findRenderByOutputImage');
+    const regions = vi.spyOn(ctx.renderInputs, 'region');
+
+    expect(
+      okValue(
+        await ctx.useCases.draftFromOriginal({
+          currentUserId: strangerId,
+          renderId: render.id,
+        })
+      )
+    ).toEqual({ type: 'render_not_found' });
+    expect(walk).not.toHaveBeenCalled();
+    expect(regions).not.toHaveBeenCalled();
+    expect(ctx.renders.drafts.get(baseImageId)?.editSet.edits).toHaveLength(1);
   });
 
   it('scores preferred results per model', async () => {

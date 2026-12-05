@@ -1,5 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { ReactElement, useEffect, useState } from 'react';
+import { ReactElement, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -78,15 +78,13 @@ export const ChangeNameDrawer = (props: { children: ReactElement }) => {
     },
   });
 
-  useEffect(() => {
-    if (open) {
-      form.reset({ name: sessionName });
-    }
-  }, [form, open, sessionName]);
-
   return (
     <ResponsiveDrawer
       open={open}
+      // The form is reset here, when the drawer opens or closes, and nowhere
+      // else. Resetting whenever the session name changes would wipe what the
+      // user typed: a failed save rolls the optimistic name back while the
+      // drawer is still open.
       onOpenChange={(isOpen: boolean) => {
         setOpen(isOpen);
         form.reset({ name: sessionName });

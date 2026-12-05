@@ -9,6 +9,7 @@ import type {
 } from '@/modules/kernel';
 import {
   AppError,
+  type SessionId,
   toEmailAddress,
   toSessionId,
   toUserId,
@@ -20,6 +21,7 @@ import {
   type User,
   type UserAuthGateway,
   type UserRepository,
+  type UserSession,
 } from '@/modules/user/testing';
 
 const now = new Date('2026-01-01T00:00:00.000Z');
@@ -94,6 +96,17 @@ function makePermissionChecker(
   };
 }
 
+const makeSession = (id: string, createdAt: Date = now): UserSession => ({
+  id: unwrapParseResult(toSessionId(id)),
+  createdAt,
+  updatedAt: createdAt,
+  expiresAt: createdAt,
+  ipAddress: null,
+  userAgent: null,
+});
+
+const targetSession = makeSession(targetSessionId);
+
 function makeLogger(): Logger {
   return {
     debug: vi.fn<Logger['debug']>(),
@@ -138,31 +151,6 @@ function makeRepo(overrides: Partial<UserRepository> = {}) {
         },
       })
     ),
-    listSessions: vi.fn<UserRepository['listSessions']>(async () =>
-      Result.Ok({
-        type: 'user_sessions_listed',
-        page: {
-          items: [
-            {
-              id: targetSessionId,
-              createdAt: now,
-              updatedAt: now,
-              expiresAt: now,
-              ipAddress: null,
-              userAgent: null,
-            },
-          ],
-          total: 1,
-        },
-      })
-    ),
-    findSessionForRevocation: vi.fn<UserRepository['findSessionForRevocation']>(
-      async () =>
-        Result.Ok({
-          type: 'user_session_revocation_target_found',
-          target: { id: targetSessionId },
-        })
-    ),
   };
 
   return Object.assign(repo, overrides);
@@ -172,6 +160,12 @@ function makeAuthGateway(overrides: Partial<UserAuthGateway> = {}) {
   const gateway = {
     removeUser: vi.fn<UserAuthGateway['removeUser']>(async () =>
       Result.Ok({ type: 'user_auth_removed' })
+    ),
+    listUserSessions: vi.fn<UserAuthGateway['listUserSessions']>(async () =>
+      Result.Ok({
+        type: 'user_auth_sessions_listed',
+        sessions: [targetSession],
+      })
     ),
     revokeUserSessions: vi.fn<UserAuthGateway['revokeUserSessions']>(async () =>
       Result.Ok({ type: 'user_auth_sessions_revoked' })
@@ -839,9 +833,8 @@ describe('user use cases', () => {
   });
 
   describe('listSessions', () => {
-    it('lists sessions after checking the exact session list permission', async () => {
-      const cursor = unwrapParseResult(toSessionId('cursor-session'));
-      const { useCases, repo, permissionChecker, logger } = makeContext({
+    it('lists sessions from the auth gateway after checking the exact session list permission', async () => {
+      const { useCases, auth, permissionChecker, logger } = makeContext({
         permissionChecker: makePermissionChecker(sessionListPermission),
       });
 
@@ -850,44 +843,94 @@ describe('user use cases', () => {
           useCases.listSessions({
             currentUserId: adminId,
             userId,
-            cursor,
             limit: 10,
           })
         )
       ).resolves.toEqual({
         type: 'user_sessions_listed',
-        page: {
-          items: [
-            {
-              id: targetSessionId,
-              createdAt: now,
-              updatedAt: now,
-              expiresAt: now,
-              ipAddress: null,
-              userAgent: null,
-            },
-          ],
-          total: 1,
-        },
+        page: { items: [targetSession], nextCursor: undefined, total: 1 },
       });
 
       expect(permissionChecker.hasPermission).toHaveBeenCalledWith(
         adminId,
         sessionListPermission
       );
-      expect(repo.listSessions).toHaveBeenCalledWith({
-        userId,
-        cursor,
-        limit: 10,
-      });
+      expect(auth.listUserSessions).toHaveBeenCalledWith(userId);
       expect(logger.info).toHaveBeenCalledWith({
         event: 'user.sessions.list',
         details: { userId },
       });
     });
 
+    it('pages the gateway list in order and reports the full total', async () => {
+      const sessions = ['a', 'b', 'c', 'd', 'e'].map((id) =>
+        makeSession(`session-${id}`)
+      );
+      const { useCases } = makeContext({
+        permissionChecker: makePermissionChecker(sessionListPermission),
+        auth: {
+          listUserSessions: vi.fn<UserAuthGateway['listUserSessions']>(
+            async () =>
+              Result.Ok({ type: 'user_auth_sessions_listed', sessions })
+          ),
+        },
+      });
+      const page = async (cursor?: SessionId) => {
+        const outcome = await expectOk(
+          useCases.listSessions({
+            currentUserId: adminId,
+            userId,
+            cursor,
+            limit: 2,
+          })
+        );
+        if (outcome.type !== 'user_sessions_listed') {
+          throw new Error(`Unexpected outcome ${outcome.type}`);
+        }
+        return outcome.page;
+      };
+
+      const first = await page();
+      expect(first.items.map((item) => item.id)).toEqual([
+        'session-a',
+        'session-b',
+      ]);
+      expect(first).toMatchObject({ nextCursor: 'session-b', total: 5 });
+
+      const second = await page(first.nextCursor);
+      expect(second.items.map((item) => item.id)).toEqual([
+        'session-c',
+        'session-d',
+      ]);
+      expect(second.nextCursor).toBe('session-d');
+
+      const last = await page(second.nextCursor);
+      expect(last.items.map((item) => item.id)).toEqual(['session-e']);
+      expect(last.nextCursor).toBeUndefined();
+    });
+
+    it('returns an empty page when the cursor session has since ended', async () => {
+      const { useCases } = makeContext({
+        permissionChecker: makePermissionChecker(sessionListPermission),
+      });
+
+      await expect(
+        expectOk(
+          useCases.listSessions({
+            currentUserId: adminId,
+            userId,
+            cursor: unwrapParseResult(toSessionId('ended-session')),
+            limit: 10,
+          })
+        )
+      ).resolves.toEqual({
+        type: 'user_sessions_listed',
+        page: { items: [], nextCursor: undefined, total: 1 },
+      });
+    });
+
     it('does not list sessions without permission', async () => {
-      const { useCases, repo, logger } = makeContext({
+      const { useCases, auth, logger } = makeContext({
         permissionChecker: makePermissionChecker(),
       });
 
@@ -901,8 +944,25 @@ describe('user use cases', () => {
         )
       ).resolves.toEqual({ type: 'user_forbidden' });
 
-      expect(repo.listSessions).not.toHaveBeenCalled();
+      expect(auth.listUserSessions).not.toHaveBeenCalled();
       expect(logger.info).not.toHaveBeenCalled();
+    });
+
+    it('returns a session store failure as an app error', async () => {
+      const { useCases } = makeContext({
+        permissionChecker: makePermissionChecker(sessionListPermission),
+        auth: {
+          listUserSessions: vi.fn<UserAuthGateway['listUserSessions']>(
+            async () => Result.Error(appError('AUTH_USER_SESSIONS_LIST_FAILED'))
+          ),
+        },
+      });
+
+      await expect(
+        expectFailure(
+          useCases.listSessions({ currentUserId: adminId, userId, limit: 10 })
+        )
+      ).resolves.toMatchObject({ code: 'AUTH_USER_SESSIONS_LIST_FAILED' });
     });
   });
 
@@ -981,8 +1041,8 @@ describe('user use cases', () => {
   });
 
   describe('revokeSession', () => {
-    it('revokes one resolved session through the auth gateway', async () => {
-      const { useCases, repo, auth, permissionChecker } = makeContext({
+    it('revokes one session through the auth gateway', async () => {
+      const { useCases, auth, permissionChecker } = makeContext({
         permissionChecker: makePermissionChecker(sessionRevokePermission),
       });
 
@@ -1001,10 +1061,6 @@ describe('user use cases', () => {
         adminId,
         sessionRevokePermission
       );
-      expect(repo.findSessionForRevocation).toHaveBeenCalledWith({
-        userId,
-        sessionId: targetSessionId,
-      });
       expect(auth.revokeUserSession).toHaveBeenCalledWith({
         userId,
         sessionId: targetSessionId,
@@ -1012,7 +1068,7 @@ describe('user use cases', () => {
     });
 
     it('does not revoke one session without permission', async () => {
-      const { useCases, repo, auth } = makeContext({
+      const { useCases, auth } = makeContext({
         permissionChecker: makePermissionChecker(),
       });
 
@@ -1027,17 +1083,16 @@ describe('user use cases', () => {
         )
       ).resolves.toEqual({ type: 'user_forbidden' });
 
-      expect(repo.findSessionForRevocation).not.toHaveBeenCalled();
       expect(auth.revokeUserSession).not.toHaveBeenCalled();
     });
 
-    it('returns not_found when the session cannot be resolved', async () => {
-      const { useCases, auth } = makeContext({
+    it('returns not_found when the session is not one of the user’s', async () => {
+      const { useCases, logger } = makeContext({
         permissionChecker: makePermissionChecker(sessionRevokePermission),
-        repo: {
-          findSessionForRevocation: vi.fn<
-            UserRepository['findSessionForRevocation']
-          >(async () => Result.Ok({ type: 'user_session_not_found' })),
+        auth: {
+          revokeUserSession: vi.fn<UserAuthGateway['revokeUserSession']>(
+            async () => Result.Ok({ type: 'user_auth_session_not_found' })
+          ),
         },
       });
 
@@ -1052,7 +1107,7 @@ describe('user use cases', () => {
         )
       ).resolves.toEqual({ type: 'user_session_not_found' });
 
-      expect(auth.revokeUserSession).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
     });
 
     it('does not revoke the current browser session', async () => {

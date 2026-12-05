@@ -9,11 +9,12 @@ import { createAccountRepository } from '@/modules/auth/infrastructure/drizzle/a
 import { testAccountName } from '@tests/support/branded-values';
 import { toUserId } from '@/modules/kernel/domain/ids';
 import { unwrapParseResult } from '@/modules/kernel/testing';
-import type { StartedPostgreSqlContainer } from '@testcontainers/postgresql';
-import { PostgreSqlContainer } from '@testcontainers/postgresql';
 import { makeUserRow } from '@tests/server/db-fixtures';
 import { makeStrongTestSecret } from '@tests/support/test-secrets';
-import { POSTGRES_TESTCONTAINER_IMAGE } from '@tests/server/docker-images';
+import {
+  NATIVE_TEST_DATABASE_HELP,
+  resolveNativeTestDatabaseUrl,
+} from '@tests/server/native-test-database';
 import {
   afterAll,
   beforeAll,
@@ -99,16 +100,16 @@ async function submitWithContention(
 }
 
 describe('PostgreSQL database integration', () => {
-  let container: StartedPostgreSqlContainer | undefined;
   let db: Database | undefined;
   let databaseUrl: string;
 
+  // A live check: it needs real row and advisory locks across several
+  // connections, which the single-session PGlite database cannot provide.
   beforeAll(async () => {
+    const configured = resolveNativeTestDatabaseUrl();
+    if (!configured) throw new Error(NATIVE_TEST_DATABASE_HELP);
+    databaseUrl = configured;
     vi.stubEnv('AUTH_SECRET', makeStrongTestSecret('postgres-auth'));
-    container = await new PostgreSqlContainer(
-      POSTGRES_TESTCONTAINER_IMAGE
-    ).start();
-    databaseUrl = container.getConnectionUri();
     vi.stubEnv('DATABASE_URL', databaseUrl);
     vi.stubEnv('DATABASE_DRIVER', 'node-pg');
     const migrationDb = await createMigrationDbClient({
@@ -131,7 +132,6 @@ describe('PostgreSQL database integration', () => {
   afterAll(async () => {
     vi.unstubAllEnvs();
     await db?.$close();
-    await container?.stop();
   });
 
   it('allows exactly one concurrent onboarding confirmation and preserves its complete pair', async () => {

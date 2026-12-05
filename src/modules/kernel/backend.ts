@@ -20,12 +20,16 @@ export {
   isTestRuntimeEnvironment,
 } from './infrastructure/config/env-schema';
 export { getHttpConfig } from './infrastructure/config/http';
-export { getRedisConfig } from './infrastructure/config/redis';
+export {
+  getRedisConfig,
+  validateSessionStoreConfig,
+} from './infrastructure/config/redis';
 export {
   validateMigrationConfig,
   validateServerBuildConfig,
   validateServerConfig,
 } from './infrastructure/config/server';
+export { getStorageMode } from './infrastructure/config/storage';
 export {
   createTransactionRunner,
   getDefaultDbClient,
@@ -43,6 +47,12 @@ export { isRootDatabase } from './infrastructure/db/types';
 export { createUploadIntentStore } from './infrastructure/db/upload-intent-store-drizzle';
 export { createTelemetryLogger } from './infrastructure/logger/telemetry';
 export { BetterUploadObjectStorage } from './infrastructure/storage/better-upload';
+export {
+  createObjectStorage,
+  getObjectStorageProvider,
+  handleLocalStorageRequest,
+} from './infrastructure/storage/create-object-storage';
+export { FilesystemObjectStorage } from './infrastructure/storage/filesystem-object-storage';
 export {
   discardResponseBody,
   hasOversizedResponseBody,

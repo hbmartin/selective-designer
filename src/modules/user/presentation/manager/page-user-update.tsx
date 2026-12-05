@@ -10,6 +10,7 @@ import { match, P } from 'ts-pattern';
 import { useNavigateBack } from '@/platform/hooks/use-navigate-back';
 
 import { BackButton } from '@/platform/components/back-button';
+import { PageError } from '@/platform/components/errors/page-error';
 import { Form, useAppForm } from '@/platform/components/form';
 import {
   ManagerPageLayout as PageLayout,
@@ -20,6 +21,7 @@ import {
 import { PreventNavigation } from '@/platform/components/prevent-navigation';
 import { Card, CardContent } from '@/platform/components/ui/card';
 import { Skeleton } from '@/platform/components/ui/skeleton';
+import { Spinner } from '@/platform/components/ui/spinner';
 
 import {
   authQueries,
@@ -36,11 +38,69 @@ import {
   formUserValidators,
 } from './form-user';
 import { useReauthPrompt } from './use-reauth-prompt';
+import type { User } from '../../domain/user';
 
 const isNotFoundError = (error: unknown) =>
   isServerFnError(error) && error.code === 'NOT_FOUND';
 
+/**
+ * Loads the user, then shows the form. The form is mounted only once the user
+ * is known: mounted earlier it showed (and could submit) empty fields while
+ * loading, and stayed on screen for a user that does not exist.
+ */
 export const PageUserUpdate = (props: { userId: UserId }) => {
+  const scopeKey = useCurrentScopeKey();
+  const userQuery = useQuery(
+    userQueries.getById({ id: props.userId, scopeKey })
+  );
+
+  const ui = getUiState((set) =>
+    match(userQuery)
+      // Loaded data wins over a later failed refetch: an edit in progress must
+      // not be thrown away because a background refresh failed.
+      .with({ data: P.nonNullable.select() }, (user) =>
+        set('default', { user })
+      )
+      .with({ status: 'pending' }, () => set('pending'))
+      .with({ status: 'error', error: P.when(isNotFoundError) }, () =>
+        set('not-found')
+      )
+      .with({ status: 'error' }, () => set('error'))
+      .otherwise(() => set('pending'))
+  );
+
+  return ui
+    .match('default', ({ user }) => (
+      <UserUpdateForm userId={props.userId} user={user} />
+    ))
+    .match(['pending', 'not-found', 'error'], () => (
+      <PageLayout>
+        <PageLayoutTopBar startActions={<BackButton />}>
+          <PageLayoutTopBarTitle>
+            {ui
+              .match('pending', () => <Skeleton className="h-4 w-48" />)
+              .match(['not-found', 'error'], () => (
+                <AlertCircleIcon className="size-4 text-muted-foreground" />
+              ))
+              .nonExhaustive()}
+          </PageLayoutTopBarTitle>
+        </PageLayoutTopBar>
+        <PageLayoutContent>
+          {ui
+            .match('pending', () => <Spinner full />)
+            .match('not-found', () => <PageError type="404" />)
+            .match('error', () => <PageError type="unknown-server-error" />)
+            .nonExhaustive()}
+        </PageLayoutContent>
+      </PageLayout>
+    ))
+    .exhaustive();
+};
+
+const UserUpdateForm = (props: {
+  userId: UserId;
+  user: Pick<User, 'name' | 'email' | 'role'>;
+}) => {
   const { t } = useTranslation(['user']);
   const { navigateBack } = useNavigateBack();
   const session = useAuthSession();
@@ -48,9 +108,8 @@ export const PageUserUpdate = (props: { userId: UserId }) => {
   const router = useRouter();
   const scopeKey = useCurrentScopeKey();
   const promptReauth = useReauthPrompt();
-  const userId = props.userId;
+  const { userId, user } = props;
   const userDetailQuery = userQueries.getById({ id: userId, scopeKey });
-  const userQuery = useQuery(userDetailQuery);
   const userUpdate = useMutation({
     ...userQueries.updateById(),
     onSuccess: async (data) => {
@@ -102,9 +161,9 @@ export const PageUserUpdate = (props: { userId: UserId }) => {
 
   const form = useAppForm({
     defaultValues: formUserDefaultValues({
-      name: userQuery.data?.name ?? '',
-      email: userQuery.data?.email ?? '',
-      role: userQuery.data?.role ?? 'user',
+      name: user.name ?? '',
+      email: user.email,
+      role: user.role ?? 'user',
     }),
     validators: formUserValidators,
     onSubmit: async ({ value }) => {
@@ -113,19 +172,6 @@ export const PageUserUpdate = (props: { userId: UserId }) => {
   });
 
   const isDirty = useStore(form.store, (s) => s.isDirty);
-
-  const ui = getUiState((set) =>
-    match(userQuery)
-      .with({ status: 'pending' }, () => set('pending'))
-      .with({ status: 'error', error: P.when(isNotFoundError) }, () =>
-        set('not-found')
-      )
-      .with({ status: 'error' }, () => set('error'))
-      .with({ status: 'success', data: P.select() }, (user) =>
-        set('default', { user })
-      )
-      .exhaustive()
-  );
 
   return (
     <>
@@ -141,13 +187,7 @@ export const PageUserUpdate = (props: { userId: UserId }) => {
             }
           >
             <PageLayoutTopBarTitle>
-              {ui
-                .match('pending', () => <Skeleton className="h-4 w-48" />)
-                .match(['not-found', 'error'], () => (
-                  <AlertCircleIcon className="size-4 text-muted-foreground" />
-                ))
-                .match('default', ({ user }) => <>{user.name || user.email}</>)
-                .exhaustive()}
+              {user.name || user.email}
             </PageLayoutTopBarTitle>
           </PageLayoutTopBar>
           <PageLayoutContent>

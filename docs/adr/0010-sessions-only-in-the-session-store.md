@@ -1,0 +1,11 @@
+# Keep sessions only in the session store, and require it in production
+
+A session exists in one place: the session store. In production that is Redis; a deployment without Redis settings refuses to start. PostgreSQL has no session table. Everything that reads or ends sessions, including the manager's list of a user's sessions and its revoke buttons, goes through the auth provider to that store.
+
+Before this, sessions were written only to the session store while the manager read a PostgreSQL `session` table that nothing wrote to. The list was always empty, revoking one session always answered "not found", and "Revoke all" was hidden because the list looked empty. Writing sessions to both places was rejected: it gives two answers to "is this session live", and the provider's database fallback would read sessions without the credential-version check that makes a password reset end earlier sessions (ADR 0006).
+
+The manager lists a user's sessions newest first and pages them in memory; a user has few. Sessions past the absolute 30-day limit are left out, since they no longer authorize anything. Session tokens stay inside the auth adapter: the list carries ids only, and revoking one session looks its token up by id among that user's own sessions, so an id belonging to someone else is not found. "Revoke all" is always offered, because a manager must be able to end everything for a user even when the list shows nothing.
+
+Outside production, with no Redis settings, sessions are kept in the memory of the server process and every sign-in is lost on restart. That is acceptable for development and tests and is the reason it is refused in production: on a serverless host each instance would have its own sessions, so a user would be signed in on one request and out on the next, and auth rate limits would not be shared.
+
+Consequences: the session store is required for sign-in. If Redis is unavailable, nobody can sign in or stay signed in until it returns; there is no database fallback. Clearing the store signs everyone out. A password reset still ends earlier sessions through the credential version in PostgreSQL and needs no access to Redis. The migration that drops the `session` table assumes no deployed data.

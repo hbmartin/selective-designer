@@ -109,6 +109,18 @@ export const createFakeDesignRepository = (now: () => Date) => {
           : { type: 'image_not_found' }
       );
     },
+    async findImages(imageIds) {
+      return Result.Ok({
+        type: 'images_found',
+        images: [...new Set(imageIds)].flatMap((imageId) => {
+          const image = images.get(imageId);
+          const design = image ? designs.get(image.designId) : undefined;
+          return image && design
+            ? [{ image, designName: design.name, ownerId: design.ownerId }]
+            : [];
+        }),
+      });
+    },
     async addImage(input) {
       const image: DesignImage = {
         ...input.image,

@@ -48,6 +48,10 @@ export type ImageFoundOutcome = {
   ownerId: UserId;
 };
 export type ImageNotFoundOutcome = { type: 'image_not_found' };
+export type ImagesFoundOutcome = {
+  type: 'images_found';
+  images: Array<Omit<ImageFoundOutcome, 'type'>>;
+};
 export type ImageAddedOutcome = { type: 'image_added'; image: DesignImage };
 
 /** Persistence for designs and the images that belong to them. */
@@ -94,6 +98,13 @@ export interface DesignRepository {
   findImage(
     imageId: ImageId
   ): Promise<ApplicationResult<ImageFoundOutcome | ImageNotFoundOutcome>>;
+  /**
+   * Several images in one query, each with its design's owner. Images that do
+   * not exist are left out; the order is not significant.
+   */
+  findImages(
+    imageIds: readonly ImageId[]
+  ): Promise<ApplicationResult<ImagesFoundOutcome>>;
   /** Pipeline: attach a render result or source photo to a design. */
   addImage(input: {
     designId: DesignId;

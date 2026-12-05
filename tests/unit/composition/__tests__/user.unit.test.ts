@@ -49,16 +49,6 @@ const makeUserRepository = (
       },
     }),
   update: async () => Result.Ok({ type: 'user_updated', user }),
-  listSessions: async () =>
-    Result.Ok({
-      type: 'user_sessions_listed',
-      page: { items: [session], total: 1 },
-    }),
-  findSessionForRevocation: async () =>
-    Result.Ok({
-      type: 'user_session_revocation_target_found',
-      target: { id: session.id },
-    }),
   ...overrides,
 });
 
@@ -66,6 +56,8 @@ const makeUserAuthGateway = (
   overrides: Partial<UserAuthGateway> = {}
 ): UserAuthGateway => ({
   removeUser: async () => Result.Ok({ type: 'user_auth_removed' }),
+  listUserSessions: async () =>
+    Result.Ok({ type: 'user_auth_sessions_listed', sessions: [session] }),
   revokeUserSessions: async () =>
     Result.Ok({ type: 'user_auth_sessions_revoked' }),
   revokeUserSession: async () =>

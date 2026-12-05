@@ -25,28 +25,15 @@ import type {
   SignedReadUrlOutcome,
 } from '@/modules/kernel/application/ports/object-storage';
 import type { ApplicationResult } from '@/modules/kernel/application/result';
-import {
-  ATTACHMENT_FILE_NAME_MAX_LENGTH,
-  sanitizeAttachmentFileName,
-} from '@/modules/kernel/domain/attachment-file-name';
+import { safeAttachmentFileName } from '@/modules/kernel/domain/attachment-file-name';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
-import { ObjectCopySourceError } from '@/modules/kernel/domain/errors/object-copy-source-error';
-import { isExcessiveRetryDelay } from '@/modules/kernel/domain/errors/retry-policy';
-import { getStorageConfig } from '@/modules/kernel/infrastructure/config/storage';
+import { getS3StorageConfig } from '@/modules/kernel/infrastructure/config/storage';
 
-import {
-  discardResponseBody,
-  hasOversizedResponseBody,
-  readLimitedBody,
-} from './limited-response-body';
-import {
-  isPermanentSourceFailure,
-  sourceRetryAfterMs,
-} from './source-read-policy';
+import { OBJECT_COPY_TIMEOUT_MS, readCopySource } from './copy-source';
+import { discardResponseBody } from './limited-response-body';
 
 const OBJECT_DELETE_TIMEOUT_MS = 5_000;
 const OBJECT_METADATA_TIMEOUT_MS = 5_000;
-const OBJECT_COPY_TIMEOUT_MS = 60_000;
 const MAX_SIGNED_URL_SECONDS = 7 * 24 * 60 * 60;
 
 const storageError = (code: string, message: string, cause?: unknown) =>
@@ -55,24 +42,8 @@ const storageError = (code: string, message: string, cause?: unknown) =>
 const isNotFoundError = (error: unknown) =>
   error instanceof Error && /\b404\b|NoSuchKey|not found/iu.test(error.message);
 
-const ATTACHMENT_EXTENSION = /\.[A-Za-z0-9]{1,5}$/u;
-
-/**
- * RFC 6266 filename: ASCII only, no quotes or path separators. Truncation
- * cuts the stem so the extension survives.
- */
-const safeAttachmentFileName = (fileName: string) => {
-  const safe = sanitizeAttachmentFileName(fileName);
-  if (safe.length <= ATTACHMENT_FILE_NAME_MAX_LENGTH) return safe || 'download';
-  const extension = ATTACHMENT_EXTENSION.exec(safe)?.[0] ?? '';
-  return (
-    safe.slice(0, ATTACHMENT_FILE_NAME_MAX_LENGTH - extension.length) +
-    extension
-  );
-};
-
 const createUploadClient = () => {
-  const config = getStorageConfig();
+  const config = getS3StorageConfig();
   return custom({
     host: config.host,
     accessKeyId: config.accessKeyId,
@@ -124,7 +95,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
       OBJECT_METADATA_TIMEOUT_MS
     );
     try {
-      const config = getStorageConfig();
+      const config = getS3StorageConfig();
       const client = createUploadClient();
       const response = await client.s3.fetch(
         `${client.buildBucketUrl(config.bucketName)}/${objectKey}`,
@@ -171,7 +142,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   ): ObjectUploadRequestHandler {
     const router = {
       client: createUploadClient(),
-      bucketName: getStorageConfig().bucketName,
+      bucketName: getS3StorageConfig().bucketName,
       routes: mapValues(routes, toBetterUploadRoute),
     } satisfies Router;
     return (request) => handleRequest(request, router);
@@ -189,7 +160,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   ): Promise<ApplicationResult<ObjectDeleteOutcome>> {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      const config = getStorageConfig();
+      const config = getS3StorageConfig();
       const client = createUploadClient();
       const objectUrl = `${client.buildBucketUrl(config.bucketName)}/${objectKey}`;
       const controller = new AbortController();
@@ -236,7 +207,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   }): Promise<ApplicationResult<ObjectStoredOutcome>> {
     try {
       await putObject(createUploadClient(), {
-        bucket: getStorageConfig().bucketName,
+        bucket: getS3StorageConfig().bucketName,
         key: input.objectKey,
         // Copy into a fresh ArrayBuffer-backed view so it satisfies BodyInit.
         body: new Uint8Array(input.body),
@@ -261,7 +232,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   ): Promise<ApplicationResult<ObjectBytesOutcome>> {
     try {
       const object = await getObjectBlob(createUploadClient(), {
-        bucket: getStorageConfig().bucketName,
+        bucket: getS3StorageConfig().bucketName,
         key: objectKey,
       });
       return Result.Ok({
@@ -294,7 +265,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
     attachmentFileName?: string;
   }): Promise<ApplicationResult<SignedReadUrlOutcome>> {
     try {
-      const config = getStorageConfig();
+      const config = getS3StorageConfig();
       const client = createUploadClient();
       const url = new URL(
         `${client.buildBucketUrl(config.bucketName)}/${input.objectKey}`
@@ -332,7 +303,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   ): Promise<ApplicationResult<ObjectCreateOutcome>> {
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      const config = getStorageConfig();
+      const config = getS3StorageConfig();
       const client = createUploadClient();
       const controller = new AbortController();
       timeoutId = setTimeout(() => controller.abort(), OBJECT_COPY_TIMEOUT_MS);
@@ -382,7 +353,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   async copyNewObjectFromUrl(
     input: ObjectCopyInput
   ): Promise<ApplicationResult<ObjectCopyNewOutcome>> {
-    const downloaded = await this.readCopySource(input);
+    const downloaded = await readCopySource(input);
     if (downloaded.isError()) return Result.Error(downloaded.getError());
     const source = downloaded.get();
     if (source.type !== 'copy_source_downloaded') return Result.Ok(source);
@@ -397,7 +368,7 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   async copyFromUrl(
     input: ObjectCopyInput
   ): Promise<ApplicationResult<ObjectCopyOutcome>> {
-    const downloaded = await this.readCopySource(input);
+    const downloaded = await readCopySource(input);
     if (downloaded.isError()) return Result.Error(downloaded.getError());
     const source = downloaded.get();
     if (source.type !== 'copy_source_downloaded') return Result.Ok(source);
@@ -414,164 +385,5 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
       contentType: source.contentType,
       byteLength: source.bytes.byteLength,
     });
-  }
-
-  private async readCopySource(input: ObjectCopyInput): Promise<
-    ApplicationResult<
-      | Exclude<ObjectCopyOutcome, { type: 'object_copied' }>
-      | {
-          type: 'copy_source_downloaded';
-          bytes: Uint8Array;
-          contentType: string;
-        }
-    >
-  > {
-    let source: URL;
-    try {
-      source = new URL(input.sourceUrl);
-    } catch {
-      return Result.Ok({
-        type: 'copy_source_rejected',
-        reason: 'insecure_url',
-      });
-    }
-    if (source.protocol !== 'https:') {
-      return Result.Ok({
-        type: 'copy_source_rejected',
-        reason: 'insecure_url',
-      });
-    }
-
-    const deadline = performance.now() + OBJECT_COPY_TIMEOUT_MS;
-    let lastError: ObjectCopySourceError | undefined;
-    let requestedDelay = 0;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        const remaining = deadline - performance.now();
-        const backoff = Math.max(attempt === 1 ? 1_000 : 3_000, requestedDelay);
-        if (remaining <= backoff) break;
-        // oxlint-disable-next-line no-await-in-loop -- bounded source-only backoff.
-        await new Promise((resolve) => setTimeout(resolve, backoff));
-      }
-      const remaining = deadline - performance.now();
-      if (remaining <= 0) break;
-      const controller = new AbortController();
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        Math.min(20_000, remaining)
-      );
-      let response: Response | undefined;
-      try {
-        // oxlint-disable-next-line no-await-in-loop -- retry the same URL, never the paid provider call.
-        response = await fetch(source, {
-          redirect: 'follow',
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          // oxlint-disable-next-line no-await-in-loop -- release every rejected body.
-          await discardResponseBody(response);
-          if (
-            response.status === 408 ||
-            response.status === 429 ||
-            response.status >= 500
-          ) {
-            lastError = new ObjectCopySourceError({
-              reason: 'http',
-              attempts: attempt + 1,
-              status: response.status,
-              retryAfterMs: sourceRetryAfterMs(response),
-              cause: storageError(
-                'OBJECT_COPY_SOURCE_HTTP',
-                `Source HTTP ${response.status}`
-              ),
-            });
-            requestedDelay = lastError.retryAfterMs ?? 0;
-            if (isExcessiveRetryDelay(requestedDelay)) {
-              return Result.Error(
-                new ObjectCopySourceError({
-                  reason: 'http',
-                  attempts: attempt + 1,
-                  status: response.status,
-                  retryable: false,
-                  cause: lastError,
-                })
-              );
-            }
-            continue;
-          }
-          return Result.Ok({
-            type: 'copy_source_unavailable',
-            status: response.status,
-          });
-        }
-        const contentType = (response.headers.get('content-type') ?? '')
-          .split(';')[0]
-          ?.trim()
-          .toLowerCase();
-        if (
-          !contentType ||
-          !input.acceptedContentTypes
-            .map((type) => type.toLowerCase())
-            .includes(contentType)
-        ) {
-          // oxlint-disable-next-line no-await-in-loop -- discard unused source.
-          await discardResponseBody(response);
-          return Result.Ok({
-            type: 'copy_source_rejected',
-            reason: 'content_type',
-          });
-        }
-        if (hasOversizedResponseBody(response, input.maxBytes)) {
-          // oxlint-disable-next-line no-await-in-loop -- discard unused source.
-          await discardResponseBody(response);
-          return Result.Ok({
-            type: 'copy_source_rejected',
-            reason: 'declared_too_large',
-          });
-        }
-        // oxlint-disable-next-line no-await-in-loop -- bounded source reads.
-        const bytes = await readLimitedBody(response, input.maxBytes);
-        if (!bytes)
-          return Result.Ok({
-            type: 'copy_source_rejected',
-            reason: 'too_large',
-          });
-        return Result.Ok({
-          type: 'copy_source_downloaded',
-          bytes,
-          contentType,
-        });
-      } catch (cause) {
-        if (response) {
-          // oxlint-disable-next-line no-await-in-loop -- a failed stream must release its body.
-          await discardResponseBody(response);
-        }
-        lastError = new ObjectCopySourceError({
-          reason:
-            controller.signal.aborted ||
-            (cause instanceof Error && cause.name === 'AbortError')
-              ? 'timeout'
-              : 'network',
-          attempts: attempt + 1,
-          cause,
-          retryable: !isPermanentSourceFailure(cause),
-        });
-        if (!lastError.retryable) return Result.Error(lastError);
-        requestedDelay = 0;
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    }
-    return Result.Error(
-      lastError ??
-        new ObjectCopySourceError({
-          reason: 'timeout',
-          attempts: 0,
-          cause: storageError(
-            'OBJECT_COPY_SOURCE_TIMEOUT',
-            'Source download budget exhausted'
-          ),
-        })
-    );
   }
 }

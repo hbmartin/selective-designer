@@ -1,11 +1,9 @@
 import type { ApplicationResult } from '@/modules/kernel/application/result';
-import type { SessionId, UserId } from '@/modules/kernel/domain/ids';
+import type { UserId } from '@/modules/kernel/domain/ids';
 
 import type {
-  SessionRevocationTarget,
   User,
   UserListPage,
-  UserSessionListPage,
   UserUpdateInput,
   UserUpdatePersistenceInput,
   UserUpdateSnapshot,
@@ -29,18 +27,6 @@ export type UserUpdateRepositoryOutcome =
   | { type: 'user_not_found' }
   | { type: 'user_duplicate' };
 
-export type UserSessionsListRepositoryOutcome = {
-  type: 'user_sessions_listed';
-  page: UserSessionListPage;
-};
-
-export type UserSessionRevocationTargetRepositoryOutcome =
-  | {
-      type: 'user_session_revocation_target_found';
-      target: SessionRevocationTarget;
-    }
-  | { type: 'user_session_not_found' };
-
 export interface UserRepository {
   list(input: {
     cursor?: UserId;
@@ -55,15 +41,6 @@ export interface UserRepository {
     id: UserId,
     input: UserUpdatePersistenceInput
   ): Promise<ApplicationResult<UserUpdateRepositoryOutcome>>;
-  listSessions(input: {
-    userId: UserId;
-    cursor?: SessionId;
-    limit: number;
-  }): Promise<ApplicationResult<UserSessionsListRepositoryOutcome>>;
-  findSessionForRevocation(input: {
-    userId: UserId;
-    sessionId: SessionId;
-  }): Promise<ApplicationResult<UserSessionRevocationTargetRepositoryOutcome>>;
 }
 
 export type { UserUpdateInput };

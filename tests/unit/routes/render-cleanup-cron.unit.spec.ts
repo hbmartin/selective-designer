@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   schedule: vi.fn(async () => {}),
-  secret: 'synthetic-cron-authority-secret',
+  secret: 'synthetic-cron-authority-secret', // pragma: allowlist secret
 }));
 vi.mock('@/composition/render-output-cleanup-scheduler', () => ({
   scheduleRenderOutputCleanup: state.schedule,

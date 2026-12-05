@@ -1,5 +1,10 @@
 import { useQuery } from '@tanstack/react-query';
-import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
+import {
+  createFileRoute,
+  Link,
+  notFound,
+  useNavigate,
+} from '@tanstack/react-router';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -32,7 +37,7 @@ export const Route = createFileRoute(
       const scopeKey = parseRouteScopeKey(context.scopeKey);
       const designId = parseRouteDesignId(params.designId);
       const renderId = parseRouteRenderId(params.renderId);
-      await Promise.all([
+      const [, render] = await Promise.all([
         context.queryClient.ensureQueryData(
           designQueries.getById({ scopeKey, id: designId })
         ),
@@ -40,6 +45,8 @@ export const Route = createFileRoute(
           renderingQueries.render({ scopeKey, renderId })
         ),
       ]);
+      // A render of another design does not belong on this design's page.
+      if (render.designId !== designId) throw notFound();
     }
   ),
 });

@@ -18,6 +18,9 @@ const pageMocks = vi.hoisted(() => ({
     | { onSuccess: (data: UpdatedUser) => Promise<void> }
     | undefined,
   navigateBack: vi.fn(),
+  /** What the user detail query currently returns. */
+  query: undefined as unknown,
+  notFound: false,
   queryClient: {
     invalidateQueries: vi.fn(async () => undefined),
     setQueryData: vi.fn(),
@@ -51,16 +54,7 @@ vi.mock('@tanstack/react-query', () => ({
       mutateAsync: vi.fn(async () => undefined),
     };
   },
-  useQuery: () => ({
-    data: {
-      email: 'admin@example.com',
-      id: 'user-1',
-      image: null,
-      name: 'Admin User',
-      role: 'admin',
-    },
-    status: 'success',
-  }),
+  useQuery: () => pageMocks.query,
   useQueryClient: () => pageMocks.queryClient,
 }));
 
@@ -88,6 +82,14 @@ vi.mock('@/platform/hooks/use-navigate-back', () => ({
 
 vi.mock('@/platform/components/back-button', () => ({
   BackButton: () => null,
+}));
+
+vi.mock('@/platform/components/errors/page-error', () => ({
+  PageError: (props: { type: string }) => `page-error:${props.type}`,
+}));
+
+vi.mock('@/platform/components/ui/spinner', () => ({
+  Spinner: () => 'loading-spinner',
 }));
 
 vi.mock('@/platform/components/form', () => ({
@@ -133,7 +135,7 @@ vi.mock('@/modules/auth/client', () => ({
 
 vi.mock('@/modules/kernel/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/modules/kernel/client')>()),
-  isServerFnError: () => false,
+  isServerFnError: () => pageMocks.notFound,
 }));
 
 vi.mock('@/modules/user/client', () => ({
@@ -152,12 +154,29 @@ vi.mock('@/modules/user/client', () => ({
 vi.mock('@/modules/user/presentation/manager/form-user', () => ({
   formUserDefaultValues: (values?: unknown) => values ?? {},
   formUserValidators: {},
-  FormUser: () => null,
+  FormUser: () => 'user-form',
 }));
 
 import { PageUserUpdate } from '@/modules/user/presentation/manager/page-user-update';
 
+const loadedUser = {
+  email: 'admin@example.com',
+  id: 'user-1',
+  image: null,
+  name: 'Admin User',
+  role: 'admin',
+};
+
+const renderPage = () =>
+  renderToStaticMarkup(
+    createElement(PageUserUpdate, {
+      userId: unwrapParseResult(toUserId('user-1')),
+    })
+  );
+
 beforeEach(() => {
+  pageMocks.query = { data: loadedUser, status: 'success' };
+  pageMocks.notFound = false;
   pageMocks.mutationOptions = undefined;
   pageMocks.navigateBack.mockClear();
   pageMocks.queryClient.invalidateQueries.mockClear();
@@ -229,5 +248,67 @@ describe('PageUserUpdate', () => {
     expect(lastInvalidateOrder).toBeLessThan(navigateBackOrder);
     expect(pageMocks.session.refetch).not.toHaveBeenCalled();
     expect(pageMocks.router.invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe('PageUserUpdate before the user has loaded', () => {
+  it('shows a spinner and no form while loading', () => {
+    pageMocks.query = { data: undefined, status: 'pending' };
+
+    const markup = renderPage();
+
+    expect(markup).toContain('loading-spinner');
+    expect(markup).not.toContain('user-form');
+    // The form component, which owns the mutation, was never mounted.
+    expect(pageMocks.mutationOptions).toBeUndefined();
+  });
+
+  it('shows not found, and no form, for a user that does not exist', () => {
+    pageMocks.notFound = true;
+    pageMocks.query = {
+      data: undefined,
+      status: 'error',
+      error: { code: 'NOT_FOUND' },
+    };
+
+    const markup = renderPage();
+
+    expect(markup).toContain('page-error:404');
+    expect(markup).not.toContain('user-form');
+    expect(pageMocks.mutationOptions).toBeUndefined();
+  });
+
+  it('shows an error, and no form, when the user cannot be loaded', () => {
+    pageMocks.query = {
+      data: undefined,
+      status: 'error',
+      error: new Error('offline'),
+    };
+
+    const markup = renderPage();
+
+    expect(markup).toContain('page-error:unknown-server-error');
+    expect(markup).not.toContain('user-form');
+  });
+
+  it('shows the form once the user has loaded', () => {
+    const markup = renderPage();
+
+    expect(markup).toContain('user-form');
+    expect(markup).toContain('Admin User');
+    expect(markup).not.toContain('loading-spinner');
+  });
+
+  it('keeps the form when a later refresh of the user fails', () => {
+    pageMocks.query = {
+      data: loadedUser,
+      status: 'error',
+      error: new Error('offline'),
+    };
+
+    const markup = renderPage();
+
+    expect(markup).toContain('user-form');
+    expect(markup).not.toContain('page-error');
   });
 });

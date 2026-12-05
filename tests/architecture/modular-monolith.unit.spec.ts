@@ -3,9 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { isProtectedNavigationPath } from '@/platform/router';
+
+// These guardrails parse every source file. The default five seconds is not
+// enough on a shared CI runner under coverage.
+vi.setConfig({ testTimeout: 30_000 });
 
 const root = process.cwd();
 const sourceFileExtensions = new Set(['.ts', '.tsx']);
@@ -540,22 +544,33 @@ describe('strict modular monolith layout', () => {
     ).toEqual([]);
   });
 
-  it('keeps feature repositories from starting database transactions directly', () => {
-    const featureInfrastructureFiles = fs
-      .readdirSync(path.join(root, 'src/modules'), { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== 'kernel')
-      .flatMap((entry) =>
-        listSourceFiles(
-          path.join(root, 'src/modules', entry.name, 'infrastructure')
-        )
-      );
+  it('starts database transactions only through the kernel helpers', () => {
+    // `db.transaction` throws on the Neon HTTP driver. Only the driver
+    // adapters and the shared helper may call it; everything else uses
+    // `runDbTransaction` or an injected TransactionRunner.
+    const sanctioned = new Set([
+      path.join(
+        'src',
+        'modules',
+        'kernel',
+        'infrastructure',
+        'db',
+        'client.ts'
+      ),
+      path.join(
+        'src',
+        'modules',
+        'kernel',
+        'infrastructure',
+        'db',
+        'repository-transaction.ts'
+      ),
+    ]);
+    const files = listSourceFiles(path.join(root, 'src')).filter(
+      (file) => !sanctioned.has(path.relative(root, file))
+    );
 
-    expect(
-      findImportViolations(
-        featureInfrastructureFiles,
-        /\brunWithDbTransaction\b/g
-      )
-    ).toEqual([]);
+    expect(findImportViolations(files, /\.transaction\s*\(/g)).toEqual([]);
   });
 
   it('keeps routes on module public APIs', () => {

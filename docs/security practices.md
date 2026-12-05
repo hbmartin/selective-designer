@@ -25,7 +25,7 @@ The repository's workflows and configuration define the active controls:
 | OSV Scanner | Dependency vulnerabilities in PR diffs and full scans | [PR workflow](../.github/workflows/osv-scanner.yml) and [full-scan workflow](../.github/workflows/osv-scanner-full.yml), with Security integration |
 | detect-secrets | Committed files checked against the reviewed baseline | [Workflow](../.github/workflows/detect-secrets.yml) and [baseline](../.secrets.baseline) |
 
-Sheriff remains an explicit local command (`pnpm lint:sheriff`, [configuration](../sheriff.config.ts)); it is not part of `check`, `verify`, or CI. jscpd is configured for manual use; there is no `pnpm dupes` script or duplication gate in CI.
+Module boundaries are enforced by dependency-cruiser, Semgrep and the architecture tests; Sheriff was removed because it duplicated them and was never part of a gate. jscpd is configured for manual use; there is no `pnpm dupes` script or duplication gate in CI.
 
 ### SOC 2 Readiness
 
@@ -53,7 +53,7 @@ Coverage is generated locally and in CI via `pnpm test:coverage` (Vitest + V8). 
 | --- | --- | --- |
 | Unit | Vitest | Domain and application behavior in isolation |
 | Integration | Vitest + PGlite | Repository and workflow behavior against a local PostgreSQL-compatible driver |
-| Native PostgreSQL | Vitest + Testcontainers | Migrations, driver behavior, transactions, and locking against disposable PostgreSQL |
+| Native PostgreSQL (opt-in live check) | Vitest against a real PostgreSQL named by `RECOVERY_TEST_DATABASE_URL` | Migrations, driver behavior, transactions, and locking. Run by hand before a deploy that touches them; not in CI |
 | Component | Vitest Browser + Playwright + `vitest-browser-react` | Real Chromium component interactions |
 | E2E and visual | Playwright | Full-stack journeys and reviewed local screenshot baselines |
 | Architecture | Vitest + dependency-cruiser + Semgrep | Module boundaries, SDK confinement, and structural guardrails |
@@ -66,7 +66,7 @@ Coverage is generated locally and in CI via `pnpm test:coverage` (Vitest + V8). 
 - [Oxlint](../.oxlintrc.json) and [ESLint](../eslint.config.mjs) provide lint rules through `pnpm lint` and `pnpm lint:eslint`. The commands do not globally treat warnings as errors; severity is defined in configuration.
 - TypeScript checks types through `pnpm typecheck`.
 - [Knip](../knip.jsonc) checks dependencies and unlisted dependencies through `pnpm knip:deps`.
-- [Dependabot](../.github/dependabot.yml) proposes dependency updates for npm, GitHub Actions, and Docker.
+- [Dependabot](../.github/dependabot.yml) proposes dependency updates for npm and GitHub Actions.
 
 ## Disaster Recovery & Business Continuity
 
@@ -84,5 +84,5 @@ Coverage is generated locally and in CI via `pnpm test:coverage` (Vitest + V8). 
 - Automated testing: the Coverage CI job runs the full ordinary Vitest suite, and PostgreSQL Integration runs the dedicated database tests; local verification uses the same ordinary suite
 - Architectural guardrails: dependency-cruiser rules, architecture tests, and Semgrep enforce the configured structural boundaries
 - Security scanning: the dedicated Semgrep, CodeQL, OSV, Dependency Review, and detect-secrets workflows complement the Code Quality dependency policies; result destinations are described above
-- Dependabot: automated update PRs cover the npm, GitHub Actions, and Docker ecosystems configured in `.github/dependabot.yml`
+- Dependabot: automated update PRs cover the npm and GitHub Actions ecosystems configured in `.github/dependabot.yml`
 - Migration safety: separate `db-migrate.yml` workflow runs schema-drift, file, journal, snapshot, and dry-apply validation before executing migrations, with Pushover alerts on failure

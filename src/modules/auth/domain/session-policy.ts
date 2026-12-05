@@ -16,6 +16,24 @@ export const AUTH_REAUTH_REQUIRED = 'reauth_required';
  * destructive action is challenged rather than silently allowed. Boundary code
  * parses provider timestamps before calling this domain policy.
  */
+/**
+ * True when a session has lived past the absolute cap, however often it was
+ * refreshed (refreshing only slides the idle expiry forward).
+ *
+ * Fails closed: a missing or invalid sign-in time cannot prove the session is
+ * still inside the cap, so it counts as past it.
+ */
+export const isSessionPastAbsoluteMax = (input: {
+  createdAtMs: number | null | undefined;
+  absoluteMaxSeconds: number;
+  now: number;
+}): boolean => {
+  const { createdAtMs, absoluteMaxSeconds, now } = input;
+  if (createdAtMs === null || createdAtMs === undefined) return true;
+  if (!Number.isFinite(createdAtMs)) return true;
+  return (now - createdAtMs) / 1000 > absoluteMaxSeconds;
+};
+
 export const isSessionFresh = (input: {
   createdAtMs: number | null | undefined;
   freshAgeSeconds: number;

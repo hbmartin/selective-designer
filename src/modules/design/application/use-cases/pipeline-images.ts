@@ -6,6 +6,7 @@ import type { DesignPipelineDeps, DesignResult } from './types';
 import type {
   ImageFoundOutcome,
   ImageNotFoundOutcome,
+  ImagesFoundOutcome,
 } from '../ports/design-repository';
 
 /**
@@ -17,6 +18,14 @@ export async function findImageForPipeline(
   imageId: ImageId
 ): Promise<DesignResult<ImageFoundOutcome | ImageNotFoundOutcome>> {
   return deps.designRepository.findImage(imageId);
+}
+
+/** Several images in one lookup; images that do not exist are left out. */
+export async function findImagesForPipeline(
+  deps: DesignPipelineDeps,
+  imageIds: readonly ImageId[]
+): Promise<DesignResult<ImagesFoundOutcome>> {
+  return deps.designRepository.findImages(imageIds);
 }
 
 /** The design's base image id (for copying a revised design). */

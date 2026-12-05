@@ -29,6 +29,7 @@ import type {
   AuthenticatedSession,
   AuthenticatedUser,
 } from '../../domain/session';
+import { isSessionPastAbsoluteMax } from '../../domain/session-policy';
 
 type BetterAuthSession = NonNullable<
   Awaited<ReturnType<Auth['api']['getSession']>>
@@ -125,11 +126,14 @@ export class SessionGatewayBetterAuth implements SessionGateway {
    * session is still inside the hard cap.
    */
   private isPastAbsoluteMax(createdAt: Date | string | null | undefined) {
-    if (createdAt === null || createdAt === undefined) return true;
-    const createdAtMs = new Date(createdAt).getTime();
-    if (Number.isNaN(createdAtMs)) return true;
-    const ageSeconds = (this.clock.now().getTime() - createdAtMs) / 1000;
-    return ageSeconds > getBetterAuthConfig().sessionAbsoluteMaxInSeconds;
+    return isSessionPastAbsoluteMax({
+      createdAtMs:
+        createdAt === null || createdAt === undefined
+          ? undefined
+          : new Date(createdAt).getTime(),
+      absoluteMaxSeconds: getBetterAuthConfig().sessionAbsoluteMaxInSeconds,
+      now: this.clock.now().getTime(),
+    });
   }
 
   private async resolveAppUser(

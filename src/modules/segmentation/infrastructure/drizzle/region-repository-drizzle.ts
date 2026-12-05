@@ -8,13 +8,12 @@ import {
   toObjectKey,
   toRegionId,
 } from '@/modules/kernel/domain/ids';
-import { createTransactionRunner } from '@/modules/kernel/infrastructure/db/client';
 import { classifyDatabaseFailure } from '@/modules/kernel/infrastructure/db/db-error-details';
 import { observeRepository } from '@/modules/kernel/infrastructure/db/observability';
-import {
-  type DbLike,
-  type DbTransaction,
-  isRootDatabase,
+import { runDbTransaction } from '@/modules/kernel/infrastructure/db/repository-transaction';
+import type {
+  DbLike,
+  DbTransaction,
 } from '@/modules/kernel/infrastructure/db/types';
 import type {
   DetectionOmission,
@@ -144,9 +143,7 @@ export const createRegionRepository = ({
   db: DbLike;
 }): RegionRepository => {
   const transact = <T>(work: (tx: DbTransaction) => Promise<T>) =>
-    isRootDatabase(db)
-      ? createTransactionRunner(db).run(work)
-      : db.transaction(work);
+    runDbTransaction(db, work);
   const parseAll = (rows: RegionRow[]): BoxedResult<Region[], AppError> => {
     const regions: Region[] = [];
     for (const row of rows) {

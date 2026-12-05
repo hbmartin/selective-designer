@@ -7,8 +7,12 @@ import {
   toRegionId,
   type UserId,
 } from '@/modules/kernel/domain/ids';
+import { readPngHeader } from '@/modules/kernel/domain/png-header';
 import { providerCallIdentity } from '@/modules/kernel/domain/provider-call-identity';
-import { objectKeyMatchesPurpose } from '@/modules/kernel/domain/upload-policy';
+import {
+  objectKeyMatchesPurpose,
+  uploadPurposePolicies,
+} from '@/modules/kernel/domain/upload-policy';
 
 import { discardUnpublishedMasks, storeSegmentedMasks } from './store-masks';
 import {
@@ -283,6 +287,46 @@ export type CreateManualRegionOutcome =
   | Forbidden
   | ImageNotFound;
 
+/**
+ * The browser uploads a drawn mask straight to storage, so nothing has looked
+ * at it yet. A region's mask must be a PNG with exactly its image's pixel
+ * size: the editor draws it at that size, and anything else is either not an
+ * image or a file built to be expensive to decode later.
+ */
+const inspectUploadedMask = async (
+  deps: Pick<SegmentationUseCaseDeps, 'objectStorage'>,
+  input: { maskKey: ObjectKey; image: SegmentableImage }
+): Promise<
+  SegmentationResultOf<{ type: 'mask_accepted' } | { type: 'mask_rejected' }>
+> => {
+  // Size first, from metadata, so an oversized object is never downloaded.
+  const metadata = await deps.objectStorage.getObjectMetadata(input.maskKey);
+  if (metadata.isError()) return Result.Error(metadata.getError());
+  const stored = metadata.get();
+  if (
+    stored.type === 'object_not_found' ||
+    stored.byteLength === undefined ||
+    stored.byteLength > uploadPurposePolicies.region_mask.maxFileSizeBytes
+  ) {
+    return Result.Ok({ type: 'mask_rejected' });
+  }
+  const object = await deps.objectStorage.getObjectBytes(input.maskKey);
+  if (object.isError()) return Result.Error(object.getError());
+  const found = object.get();
+  if (found.type === 'object_not_found') {
+    return Result.Ok({ type: 'mask_rejected' });
+  }
+  const header = readPngHeader(found.bytes);
+  if (
+    header.type === 'not_png' ||
+    header.width !== input.image.width ||
+    header.height !== input.image.height
+  ) {
+    return Result.Ok({ type: 'mask_rejected' });
+  }
+  return Result.Ok({ type: 'mask_accepted' });
+};
+
 /** A brush or lasso mask drawn in the browser and uploaded as a PNG. */
 export async function createManualRegion(
   deps: SegmentationUseCaseDeps,
@@ -314,6 +358,22 @@ export async function createManualRegion(
   if (consumed.isError()) return Result.Error(consumed.getError());
   if (consumed.get().type === 'upload_intent_unowned') {
     return Result.Ok({ type: 'region_upload_unowned' });
+  }
+  const mask = await inspectUploadedMask(deps, {
+    maskKey: input.maskKey,
+    image: ownedOutcome.image,
+  });
+  if (mask.isError()) return Result.Error(mask.getError());
+  if (mask.get().type === 'mask_rejected') {
+    // The upload is spent and will never back a region.
+    const deleted = await deps.objectStorage.deleteObject(input.maskKey);
+    if (deleted.isError()) {
+      deps.logger.warn({
+        event: 'segmentation.mask.cleanup_failed',
+        details: { objectKey: input.maskKey, code: deleted.getError().code },
+      });
+    }
+    return Result.Ok({ type: 'region_invalid' });
   }
   const raw = deps.idGenerator.createId();
   if (raw.isError()) return Result.Error(raw.getError());

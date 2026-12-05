@@ -12,7 +12,6 @@ export * from '@/modules/segmentation/infrastructure/drizzle/schema';
 import {
   account,
   authIdentity,
-  session,
   user,
   verification,
 } from '@/modules/auth/infrastructure/drizzle/schema';
@@ -23,8 +22,6 @@ import { uploadIntent } from './upload-intent';
 
 export type User = typeof user.$inferSelect;
 export type NewUser = typeof user.$inferInsert;
-export type Session = typeof session.$inferSelect;
-export type NewSession = typeof session.$inferInsert;
 export type Account = typeof account.$inferSelect;
 export type NewAccount = typeof account.$inferInsert;
 export type AuthIdentity = typeof authIdentity.$inferSelect;

@@ -42,6 +42,8 @@ export const region = pgTable(
   },
   (table) => [
     index('region_image_idx').on(table.imageId, table.source),
+    // Deleting a design cascades here by designId.
+    index('region_design_idx').on(table.designId),
     index('region_mask_key_idx').on(table.maskKey),
   ]
 );

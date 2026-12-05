@@ -12,6 +12,7 @@ import {
 
 import type {
   DesignRepository,
+  ImageFoundOutcome,
   NewDesignImage,
 } from '@/modules/design/application/ports/design-repository';
 import {
@@ -34,6 +35,7 @@ import {
   escapedIlikeFilter,
   takeCursorPage,
 } from '@/modules/kernel/infrastructure/db/query-helpers';
+import { runDbTransaction } from '@/modules/kernel/infrastructure/db/repository-transaction';
 import type { DbLike } from '@/modules/kernel/infrastructure/db/types';
 
 import {
@@ -148,6 +150,35 @@ export const createDesignRepository = ({
 }: {
   db: DbLike;
 }): DesignRepository => {
+  /** Images joined to their design, for the owner an access check needs. */
+  const imagesWithOwner = () =>
+    db
+      .select({
+        image: imageTable,
+        designName: designTable.name,
+        ownerId: designTable.ownerId,
+      })
+      .from(imageTable)
+      .innerJoin(designTable, eq(designTable.id, imageTable.designId));
+
+  const toImageWithOwner = (row: {
+    image: ImageRow;
+    designName: string;
+    ownerId: string;
+  }): BoxedResult<Omit<ImageFoundOutcome, 'type'>, AppError> => {
+    const image = toDomainImage(row.image);
+    const designName = toDesignName(row.designName);
+    const ownerId = toUserId(row.ownerId);
+    if (image.isError() || designName.isError() || ownerId.isError()) {
+      return Result.Error(rowError(row.image.id));
+    }
+    return Result.Ok({
+      image: image.get(),
+      designName: designName.get(),
+      ownerId: ownerId.get(),
+    });
+  };
+
   const findOwnedRow = async (id: string, ownerId: string) => {
     const [row] = await designWithBaseImage(db)
       .where(and(eq(designTable.id, id), eq(designTable.ownerId, ownerId)))
@@ -270,7 +301,7 @@ export const createDesignRepository = ({
 
     async create(input) {
       try {
-        const created = await db.transaction(async (tx) => {
+        const created = await runDbTransaction(db, async (tx) => {
           const [designRow] = await tx
             .insert(designTable)
             .values({
@@ -371,29 +402,33 @@ export const createDesignRepository = ({
 
     async findImage(imageId) {
       try {
-        const [row] = await db
-          .select({
-            image: imageTable,
-            designName: designTable.name,
-            ownerId: designTable.ownerId,
-          })
-          .from(imageTable)
-          .innerJoin(designTable, eq(designTable.id, imageTable.designId))
+        const [row] = await imagesWithOwner()
           .where(eq(imageTable.id, imageId))
           .limit(1);
         if (!row) return Result.Ok({ type: 'image_not_found' });
-        const image = toDomainImage(row.image);
-        const designName = toDesignName(row.designName);
-        const ownerId = toUserId(row.ownerId);
-        if (image.isError() || designName.isError() || ownerId.isError()) {
-          return Result.Error(rowError(imageId));
+        const found = toImageWithOwner(row);
+        if (found.isError()) return Result.Error(found.getError());
+        return Result.Ok({ type: 'image_found', ...found.get() });
+      } catch (error) {
+        return Result.Error(dbError(error));
+      }
+    },
+
+    async findImages(imageIds) {
+      if (imageIds.length === 0) {
+        return Result.Ok({ type: 'images_found', images: [] });
+      }
+      try {
+        const rows = await imagesWithOwner().where(
+          inArray(imageTable.id, [...new Set(imageIds)])
+        );
+        const images: Array<Omit<ImageFoundOutcome, 'type'>> = [];
+        for (const row of rows) {
+          const found = toImageWithOwner(row);
+          if (found.isError()) return Result.Error(found.getError());
+          images.push(found.get());
         }
-        return Result.Ok({
-          type: 'image_found',
-          image: image.get(),
-          designName: designName.get(),
-          ownerId: ownerId.get(),
-        });
+        return Result.Ok({ type: 'images_found', images });
       } catch (error) {
         return Result.Error(dbError(error));
       }

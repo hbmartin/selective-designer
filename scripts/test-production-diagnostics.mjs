@@ -332,6 +332,9 @@ for (const scenario of scenarios) {
         DATABASE_DRIVER: 'node-pg',
         CRON_SECRET: randomBytes(32).toString('hex'),
         AUTH_SECRET: randomBytes(32).toString('hex'),
+        // Production requires a session store; nothing connects to it here.
+        UPSTASH_REDIS_REST_URL: 'http://localhost:6399',
+        UPSTASH_REDIS_REST_TOKEN: randomBytes(16).toString('hex'),
         S3_ACCESS_KEY_ID: randomBytes(12).toString('hex'),
         S3_SECRET_ACCESS_KEY: randomBytes(24).toString('hex'),
         S3_HOST: 'localhost:9000',

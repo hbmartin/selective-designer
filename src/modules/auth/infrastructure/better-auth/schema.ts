@@ -48,32 +48,8 @@ export const user = pgTable(
   ]
 );
 
-export const session = pgTable(
-  'session',
-  {
-    id: idColumn(),
-    expiresAt: timestamp('expiresAt', { precision: 3, mode: 'date' }).notNull(),
-    token: text('token').notNull(),
-    createdAt: createdAtColumn(),
-    updatedAt: updatedAtColumn(),
-    ipAddress: text('ipAddress'),
-    userAgent: text('userAgent'),
-    userId: text('userId')
-      .notNull()
-      .references(() => user.id, { onDelete: 'cascade' }),
-
-    impersonatedBy: text('impersonatedBy'),
-    credentialVersion: integer('credentialVersion').notNull().default(0),
-  },
-  (table) => [
-    uniqueIndex('session_token_key').on(table.token),
-    index('session_user_id_idx').on(table.userId),
-    check(
-      'session_credential_version_nonnegative',
-      sql`${table.credentialVersion} >= 0`
-    ),
-  ]
-);
+// There is no session table. Sessions live only in the session store (Redis in
+// production), which is where Better Auth reads and writes them; see ADR 0010.
 
 export const account = pgTable(
   'account',

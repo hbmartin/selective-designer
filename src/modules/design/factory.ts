@@ -5,6 +5,7 @@ import { listDesigns } from './application/use-cases/list-designs';
 import {
   baseImageOfDesign,
   findImageForPipeline,
+  findImagesForPipeline,
 } from './application/use-cases/pipeline-images';
 import { prepareDesignUpload } from './application/use-cases/prepare-design-upload';
 import {
@@ -44,6 +45,8 @@ export function createDesignPipelineUseCases(deps: DesignPipelineDeps) {
   return {
     findImage: (imageId: Input<typeof findImageForPipeline>) =>
       findImageForPipeline(deps, imageId),
+    findImages: (imageIds: Input<typeof findImagesForPipeline>) =>
+      findImagesForPipeline(deps, imageIds),
     baseImageOf: (designId: Input<typeof baseImageOfDesign>) =>
       baseImageOfDesign(deps, designId),
     findOwner: (

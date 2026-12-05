@@ -6,7 +6,7 @@ import {
 } from '@/modules/kernel/backend';
 
 describe('accounting cron authority', () => {
-  const secret = 'synthetic-cron-secret-for-local-tests';
+  const secret = 'synthetic-cron-secret-for-local-tests'; // pragma: allowlist secret
   it.each([undefined, '', 'Bearer wrong', secret])(
     'rejects invalid authorization %s',
     async (authorization) => {

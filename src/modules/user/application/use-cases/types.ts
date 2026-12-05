@@ -7,10 +7,9 @@ import type {
   UserGetRepositoryOutcome,
   UserListRepositoryOutcome,
   UserRepository,
-  UserSessionRevocationTargetRepositoryOutcome,
-  UserSessionsListRepositoryOutcome,
   UserUpdateRepositoryOutcome,
 } from '../ports/user-repository';
+import type { UserSessionListPage } from '../../domain/user';
 
 export type UserUseCaseDeps = {
   userRepository: UserRepository;
@@ -36,7 +35,7 @@ export type UserDeleteOutcome =
   | UserSelfOutcome;
 
 export type UserSessionsListOutcome =
-  | UserSessionsListRepositoryOutcome
+  | { type: 'user_sessions_listed'; page: UserSessionListPage }
   | UserForbiddenOutcome;
 
 export type UserRevokeSessionsOutcome =
@@ -46,10 +45,7 @@ export type UserRevokeSessionsOutcome =
 
 export type UserRevokeSessionOutcome =
   | { type: 'user_session_revoked' }
-  | Extract<
-      UserSessionRevocationTargetRepositoryOutcome,
-      { type: 'user_session_not_found' }
-    >
+  | { type: 'user_session_not_found' }
   | UserForbiddenOutcome
   | UserSelfOutcome;
 

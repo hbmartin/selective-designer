@@ -1,5 +1,6 @@
 import { checkPermission } from './application/use-cases/check-permission';
 import { getCurrentSession } from './application/use-cases/get-current-session';
+import { listUserSessions } from './application/use-cases/list-user-sessions';
 import { removeUser } from './application/use-cases/remove-user';
 import { revokeUserSession } from './application/use-cases/revoke-user-session';
 import { revokeUserSessions } from './application/use-cases/revoke-user-sessions';
@@ -13,6 +14,8 @@ export function createAuthUseCases(deps: AuthUseCaseDeps) {
       checkPermission(deps, input),
     removeUser: (input: Parameters<typeof removeUser>[1]) =>
       removeUser(deps, input),
+    listUserSessions: (input: Parameters<typeof listUserSessions>[1]) =>
+      listUserSessions(deps, input),
     revokeUserSessions: (input: Parameters<typeof revokeUserSessions>[1]) =>
       revokeUserSessions(deps, input),
     revokeUserSession: (input: Parameters<typeof revokeUserSession>[1]) =>
