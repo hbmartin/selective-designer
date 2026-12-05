@@ -137,7 +137,7 @@ const startServer = async () => {
   try {
     const setup = await listen(0);
     try {
-      const setupUrl = `postgres://local:local@${setup.getServerConn()}/postgres`;
+      const setupUrl = `postgres://local@${setup.getServerConn()}/postgres`;
       const env = {
         ...process.env,
         DATABASE_URL: setupUrl,

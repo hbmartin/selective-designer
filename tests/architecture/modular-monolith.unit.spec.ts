@@ -3,9 +3,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import * as ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { isProtectedNavigationPath } from '@/platform/router';
+
+// These guardrails parse every source file. The default five seconds is not
+// enough on a shared CI runner under coverage.
+vi.setConfig({ testTimeout: 30_000 });
 
 const root = process.cwd();
 const sourceFileExtensions = new Set(['.ts', '.tsx']);

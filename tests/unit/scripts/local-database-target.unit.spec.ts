@@ -20,7 +20,7 @@ describe('local database target', () => {
     undefined,
     '',
     'not a url',
-    'postgres://startui:startui@localhost:5432/startui',
+    'postgres://app@localhost:5432/app',
     'postgres://user@db.example.com:54330/postgres',
     'http://127.0.0.1:54330/postgres',
     // The disposable E2E database has its own port.
@@ -60,7 +60,7 @@ describe('native test database guard', () => {
 
   it.each([
     'postgres://postgres@127.0.0.1:5432/selective_designer_recovery_test_local',
-    'postgresql://user:secret@ep-quiet-1.eu-west-2.aws.neon.tech/selective_designer_recovery_test_ci?sslmode=require&channel_binding=require',
+    'postgresql://owner@ep-quiet-1.eu-west-2.aws.neon.tech/selective_designer_recovery_test_ci?sslmode=require&channel_binding=require',
   ])('accepts the disposable database %s', (url) => {
     expect(resolve(url)).toBe(url);
   });

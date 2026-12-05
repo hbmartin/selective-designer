@@ -16,7 +16,7 @@ const integrationRoot = 'tests/integration';
 
 if (!process.env[ENV_NAME]?.trim()) {
   console.error(
-    `${ENV_NAME} is not set.\n\nPoint it at a direct (not pooled) connection to a disposable Postgres database whose name starts with selective_designer_recovery_test_. Every table in it is truncated.\n\n  ${ENV_NAME}=postgres://user:password@host/selective_designer_recovery_test_1 pnpm test:integration:postgres`
+    `${ENV_NAME} is not set.\n\nPoint it at a direct (not pooled) connection to a disposable Postgres database whose name starts with selective_designer_recovery_test_. Every table in it is truncated.\n\n  ${ENV_NAME}=postgres://USER@HOST/selective_designer_recovery_test_1 pnpm test:integration:postgres`
   );
   process.exit(2);
 }

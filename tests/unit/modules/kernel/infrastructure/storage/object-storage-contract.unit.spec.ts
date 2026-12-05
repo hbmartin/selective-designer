@@ -1,5 +1,6 @@
 import { createFakeObjectStorage } from '@tests/support/fake-kernel-ports';
 import { describeObjectStorageContract } from '@tests/support/object-storage-contract';
+import { makeTestSecret } from '@tests/support/test-secrets';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -15,7 +16,7 @@ describeObjectStorageContract('filesystem adapter', async () => {
   const storage = new FilesystemObjectStorage({
     directory,
     baseUrl: 'http://localhost:3000',
-    signingSecret: 'contract-test-signing-secret',
+    signingSecret: makeTestSecret('storage-contract'),
   });
   return {
     storage,

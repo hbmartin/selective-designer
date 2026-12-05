@@ -7,7 +7,8 @@
 export const LOCAL_DATABASE_HOST = '127.0.0.1';
 export const LOCAL_DATABASE_PORT = 54330;
 export const LOCAL_DATABASE_DIRECTORY = '.local-database';
-export const LOCAL_DATABASE_URL = `postgres://local:local@${LOCAL_DATABASE_HOST}:${LOCAL_DATABASE_PORT}/postgres`;
+// PGlite accepts any user and needs no password.
+export const LOCAL_DATABASE_URL = `postgres://local@${LOCAL_DATABASE_HOST}:${LOCAL_DATABASE_PORT}/postgres`;
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
 

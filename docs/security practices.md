@@ -25,7 +25,7 @@ The repository's workflows and configuration define the active controls:
 | OSV Scanner | Dependency vulnerabilities in PR diffs and full scans | [PR workflow](../.github/workflows/osv-scanner.yml) and [full-scan workflow](../.github/workflows/osv-scanner-full.yml), with Security integration |
 | detect-secrets | Committed files checked against the reviewed baseline | [Workflow](../.github/workflows/detect-secrets.yml) and [baseline](../.secrets.baseline) |
 
-Sheriff remains an explicit local command (`pnpm lint:sheriff`, [configuration](../sheriff.config.ts)); it is not part of `check`, `verify`, or CI. jscpd is configured for manual use; there is no `pnpm dupes` script or duplication gate in CI.
+Module boundaries are enforced by dependency-cruiser, Semgrep and the architecture tests; Sheriff was removed because it duplicated them and was never part of a gate. jscpd is configured for manual use; there is no `pnpm dupes` script or duplication gate in CI.
 
 ### SOC 2 Readiness
 

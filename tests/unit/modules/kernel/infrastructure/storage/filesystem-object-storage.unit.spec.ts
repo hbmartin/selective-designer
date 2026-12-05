@@ -1,5 +1,6 @@
 import { Result } from '@bloodyowl/boxed';
 import { okValue } from '@tests/support/result';
+import { makeTestSecret } from '@tests/support/test-secrets';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { UploadRejectedError } from '@/modules/kernel';
 import { FilesystemObjectStorage } from '@/modules/kernel/backend';
 
 const ORIGIN = 'http://localhost:3000';
-const SECRET = 'filesystem-storage-test-secret';
+const SECRET = makeTestSecret('filesystem-storage');
 
 let parent: string;
 let directory: string;
@@ -131,7 +132,7 @@ describe('signed read URLs', () => {
 
   it('refuses a URL signed with a different secret', async () => {
     const url = await signedReadUrl(
-      createStorage({ signingSecret: 'another-secret' }),
+      createStorage({ signingSecret: makeTestSecret('another') }),
       'a.png'
     );
     expect((await createStorage().handleRequest(new Request(url))).status).toBe(

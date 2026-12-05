@@ -25,7 +25,7 @@ export const getAccountingConfig = () => {
   if (
     (production && !env.CRON_SECRET) ||
     (deployed &&
-      env.CRON_SECRET === 'local-accounting-cron-secret-for-development')
+      env.CRON_SECRET === 'local-accounting-cron-secret-for-development') // pragma: allowlist secret
   )
     throw new ConfigurationError(
       'CRON_SECRET must be a private secret in deployed environments and is required in production.'
