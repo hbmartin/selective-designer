@@ -175,7 +175,7 @@ describe('FLUX 3 (BFL direct)', () => {
     'https://bfl.ai.evil.example/v1/get_result?id=task-1',
     'https://notbfl.ai/v1/get_result?id=task-1',
     'http://api.bfl.ai/v1/get_result?id=task-1',
-    'https://user:pass@api.bfl.ai/v1/get_result?id=task-1',
+    'https://user:pass@api.bfl.ai/v1/get_result?id=task-1', // pragma: allowlist secret
     'https://api.bfl.ai@evil.example/v1/get_result?id=task-1',
     'not a url',
   ])('never sends the API key to %s', async (pollingUrl) => {

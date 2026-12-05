@@ -19,8 +19,15 @@ const allowedConsoleErrors = [
 const isAllowedConsoleError = (text: string) =>
   allowedConsoleErrors.some((pattern) => pattern.test(text));
 
+/**
+ * Leaving a document (a reload, or a link clicked before the page has
+ * hydrated) abandons the imports the dev server is still serving for it, and
+ * Firefox reports each abandoned import as an uncaught error. Which module is
+ * in flight depends on timing. A module that really cannot load leaves the
+ * page unhydrated, and the test's own assertions fail.
+ */
 const allowedFirefoxViteDependencyLoadErrors = [
-  /^error loading dynamically imported module: http:\/\/localhost:3000\/node_modules\/\.vite\/deps\/react\.js\?/,
+  /^error loading dynamically imported module: http:\/\/localhost:3000\/(?:node_modules|src|@id|@fs)\//,
 ] as const;
 
 const isAllowedPageError = (error: Error, projectName: string | undefined) => {
@@ -37,6 +44,21 @@ const isAllowedPageError = (error: Error, projectName: string | undefined) => {
     error.message === 'Importing a module script failed.' &&
     (error.stack ?? '').includes(
       'http://localhost:3000/@id/virtual:tanstack-start-dev-client-entry'
+    )
+  ) {
+    return true;
+  }
+
+  // WebKit reports a request cut off by a page navigation as an error, in
+  // these words. Telemetry exports are sent and forgotten, and onboarding
+  // reloads the document while one can be in flight.
+  if (
+    projectName === 'webkit' &&
+    /\/api\/telemetry\/\S+ due to access control checks\.$/.test(
+      error.message
+    ) &&
+    (error.stack ?? '').startsWith(
+      'Fetch API cannot load http://localhost:3000/api/telemetry/'
     )
   ) {
     return true;
