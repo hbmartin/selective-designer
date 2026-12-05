@@ -1,6 +1,5 @@
 /* oxlint-disable vitest/no-conditional-in-test -- Supply-chain policy tests branch over workflow metadata to collect exact violations. */
 
-import { POSTGRES_TESTCONTAINER_IMAGE } from '@tests/server/docker-images';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -348,19 +347,6 @@ describe('Docker run image collection', () => {
   });
 });
 
-function collectDockerComposeImages() {
-  const composePath = 'docker-compose.yml';
-  const compose = parseYamlProjectFile(composePath);
-  const services = asRecord(compose.services) ?? {};
-
-  return Object.entries(services).flatMap(([serviceName, service]) => {
-    const image = asRecord(service)?.image;
-    return typeof image === 'string'
-      ? [{ context: `${composePath}:services.${serviceName}.image`, image }]
-      : [];
-  });
-}
-
 describe('GitHub Actions supply-chain policy', () => {
   it('requires SHA-pinned third-party actions', () => {
     const violations = workflowEntries().flatMap(
@@ -542,37 +528,47 @@ describe('GitHub Actions supply-chain policy', () => {
         ...collectDockerRunImages(projectPath, workflow),
       ]
     );
-    const images = [
-      ...workflowImages,
-      ...collectDockerComposeImages(),
-      {
-        context: 'tests/server/docker-images.ts:POSTGRES_TESTCONTAINER_IMAGE',
-        image: POSTGRES_TESTCONTAINER_IMAGE,
-      },
-    ];
-
-    const violations = images.flatMap(({ context, image }) =>
+    const violations = workflowImages.flatMap(({ context, image }) =>
       digestPattern.test(image) ? [] : [`${context} uses ${image}`]
     );
 
     expect(violations).toEqual([]);
   });
 
-  it('requires PostgreSQL readiness checks to use bounded retries', () => {
-    const unboundedPostgresReadinessPattern =
-      /until\s+docker\s+exec\s+postgres\s+pg_isready\b/;
-    const violations = workflowEntries().flatMap(({ projectPath, workflow }) =>
-      stepEntries(projectPath, workflow).flatMap(({ jobName, index, step }) =>
-        typeof step.run === 'string' &&
-        unboundedPostgresReadinessPattern.test(step.run)
-          ? [
-              `${projectPath}:jobs.${jobName}.steps.${index} uses an unbounded PostgreSQL readiness loop`,
-            ]
-          : []
-      )
+  it('starts no containers or service servers in any workflow', () => {
+    // Tests and local work use in-process PGlite and a local storage folder.
+    // A job may still run inside a tool's own pinned image (`container:`).
+    const containerCommandPattern =
+      /(?:^|[\s;&|(])docker(?:-compose)?\s+(?:run|compose|pull|start|exec|build)\b/m;
+    const violations = workflowEntries().flatMap(
+      ({ projectPath, workflow }) => [
+        ...Object.entries(asRecord(workflow.jobs) ?? {}).flatMap(
+          ([jobName, job]) =>
+            asRecord(job)?.services === undefined
+              ? []
+              : [`${projectPath}:jobs.${jobName} declares service containers`]
+        ),
+        ...stepEntries(projectPath, workflow).flatMap(
+          ({ jobName, index, step }) =>
+            typeof step.run === 'string' &&
+            containerCommandPattern.test(step.run)
+              ? [
+                  `${projectPath}:jobs.${jobName}.steps.${index} runs a container`,
+                ]
+              : []
+        ),
+      ]
     );
 
     expect(violations).toEqual([]);
+    for (const file of [
+      'docker-compose.yml',
+      'docker-compose.yaml',
+      'compose.yml',
+      'compose.yaml',
+    ]) {
+      expect(fs.existsSync(path.join(process.cwd(), file))).toBe(false);
+    }
   });
 
   it('requires checksum verification for directly downloaded workflow CLIs', () => {

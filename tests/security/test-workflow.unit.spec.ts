@@ -218,137 +218,19 @@ describe('test workflow gates', () => {
     );
   });
 
-  it('runs dedicated PostgreSQL tests separately and retains failure reports', () => {
-    const steps = readJobSteps('postgres-integration');
+  it('keeps native PostgreSQL tests out of CI as an opt-in live check', () => {
+    // CI runs no containers and no database server: everything uses PGlite.
+    // The native cases run by hand against a disposable database.
     expect(manifest.scripts['test:integration:postgres']).toBe(
-      'vitest run --config vitest.postgres.config.ts'
+      'node scripts/run-native-postgres-tests.mjs'
     );
-    const commands = String(
-      findStep(steps, 'Run PostgreSQL integration tests').run
-    )
-      .trim()
-      .split('\n');
-    expect(commands).toContain(
-      'pnpm test:integration:postgres --reporter=default --reporter=junit --outputFile.junit=test-results/vitest-postgres/junit.xml'
-    );
-    expectPostTestGuards(
-      steps,
-      'Run PostgreSQL integration tests',
-      'Upload PostgreSQL integration test report',
-      'test-results/vitest-postgres/junit.xml'
-    );
+    expect(Object.keys(jobs)).not.toContain('postgres-integration');
   });
 });
-
-it.for([
-  {
-    label: 'passing',
-    assertion: 'true',
-    exitCode: 0,
-    failures: 'failures="0"',
-  },
-  {
-    label: 'failing',
-    assertion: 'false',
-    exitCode: 1,
-    failures: 'failures="1"',
-  },
-])(
-  'writes PostgreSQL JUnit for a $label test using the real workflow command',
-  { timeout: 75_000 },
-  async ({ assertion, exitCode, failures }, { signal }) => {
-    const deadline = reporterDeadline(signal);
-    try {
-      const fixture = makeFixture();
-      fs.mkdirSync(path.join(fixture.cwd, 'node_modules/.bin'), {
-        recursive: true,
-      });
-      fs.symlinkSync(
-        fs.realpathSync(path.resolve('node_modules/vitest')),
-        path.join(fixture.cwd, 'node_modules/vitest'),
-        'dir'
-      );
-      fs.symlinkSync(
-        // pnpm's Linux shim resolves relative to the invocation directory.
-        // Link the installed CLI itself so the fixture still executes real Vitest.
-        fs.realpathSync(path.resolve('node_modules/vitest/vitest.mjs')),
-        path.join(fixture.cwd, 'node_modules/.bin/vitest')
-      );
-      // Neither an absent launcher hint nor an npm parent may select the tool.
-      vi.stubEnv(
-        'npm_execpath',
-        exitCode === 0 ? undefined : '/unrelated/npm-cli.js'
-      );
-      fs.writeFileSync(
-        path.join(fixture.cwd, '.npmrc'),
-        'verify-deps-before-run=false\n'
-      );
-      fs.writeFileSync(
-        path.join(fixture.cwd, 'package.json'),
-        JSON.stringify({
-          private: true,
-          type: 'module',
-          packageManager: manifest.packageManager,
-          scripts: {
-            'test:integration:postgres':
-              manifest.scripts['test:integration:postgres'],
-          },
-        })
-      );
-      fs.writeFileSync(
-        path.join(fixture.cwd, 'vitest.postgres.config.ts'),
-        "export default {test:{include:['fixture.test.js'],environment:'node'}};\n"
-      );
-      fs.writeFileSync(
-        path.join(fixture.cwd, 'fixture.test.js'),
-        `import {test,expect} from 'vitest'; test('reporter fixture',()=>expect(${assertion}).toBe(true));\n`
-      );
-      const steps = readJobSteps('postgres-integration');
-      const metadataPath = path.resolve('node_modules/.modules.yaml');
-      const installedModules = fs.readFileSync(metadataPath);
-      const env = await pnpmFixtureEnvironment(
-        fixture,
-        manifest.packageManager,
-        process.env,
-        deadline.signal
-      );
-      const result = await runShell(
-        String(findStep(steps, 'Run PostgreSQL integration tests').run),
-        fixture,
-        { env, timeoutMs: 60_000, signal: deadline.signal }
-      );
-      assert(
-        fs.readFileSync(metadataPath).equals(installedModules),
-        'The reporter fixture must not modify the workspace installation'
-      );
-      assert(
-        !result.error && !result.timedOut && !result.aborted,
-        describeCommand(result)
-      );
-      assert.strictEqual(result.status, exitCode, describeCommand(result));
-      const reportCheck = await runShell(
-        String(findStep(steps, 'Ensure JUnit report was generated').run),
-        fixture,
-        { signal: deadline.signal }
-      );
-      assert.strictEqual(reportCheck.status, 0, describeCommand(reportCheck));
-      const junit = fs.readFileSync(
-        path.join(fixture.cwd, 'test-results/vitest-postgres/junit.xml'),
-        'utf8'
-      );
-      expect(junit).toContain('reporter fixture');
-      expect(junit).toContain(failures);
-    } finally {
-      deadline.dispose();
-    }
-  }
-);
 
 it.each([
   { job: 'coverage', staged: false },
   { job: 'coverage', staged: true },
-  { job: 'postgres-integration', staged: false },
-  { job: 'postgres-integration', staged: true },
   { job: 'architecture', staged: false },
   { job: 'architecture', staged: true },
 ])(

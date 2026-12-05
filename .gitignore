@@ -28,6 +28,7 @@
 .db
 .telemetry/
 .local-storage/
+.local-database/
 tsconfig.tsbuildinfo
 
 # debug
