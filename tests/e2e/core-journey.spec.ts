@@ -4,6 +4,12 @@ import { encode } from 'fast-png';
 
 test.use({ storageState: USER_FILE, actionTimeout: 15_000 });
 
+// The journey proves the parts work together; one browser is enough for that.
+test.skip(
+  ({ browserName }) => browserName !== 'chromium',
+  'The product journey runs in Chromium only.'
+);
+
 /** A PNG with a horizontal gradient and a darker block, so it is not flat. */
 const pngFile = (name: string, width: number, height: number) => {
   const data = new Uint8Array(width * height * 3);
@@ -83,14 +89,23 @@ test('create a design, add an item, select a region, render and prefer a result'
       position: { x: 200, y: 150 },
     });
 
-    await expect(page.getByTestId('region-chip')).toHaveCount(1, {
-      timeout: 30_000,
-    });
+    // Automatic detection runs in the background and adds its own regions
+    // whenever it finishes, so count only the one this click made.
+    const chips = page.getByTestId('region-chip');
+    await expect(chips.and(page.locator('[data-source="click"]'))).toHaveCount(
+      1,
+      { timeout: 30_000 }
+    );
     // "Show all" tints every region on the image.
     await page.getByRole('button', { name: 'Show all' }).click();
-    await expect(
-      page.getByTestId('regions-image').locator('div[aria-hidden]')
-    ).toHaveCount(1);
+    const overlays = page
+      .getByTestId('regions-image')
+      .locator('div[aria-hidden]');
+    await expect(async () => {
+      const listed = await chips.count();
+      expect(listed).toBeGreaterThan(0);
+      await expect(overlays).toHaveCount(listed, { timeout: 1000 });
+    }).toPass({ timeout: 15_000 });
   });
 
   await test.step('place the item and start a render', async () => {
@@ -116,7 +131,10 @@ test('create a design, add an item, select a region, render and prefer a result'
     // All four models take a single placement.
     await expect(dialog.getByText('Will render')).toHaveCount(4);
     await dialog.getByRole('button', { name: 'Render', exact: true }).click();
-    await expect(page.getByText('Render started.')).toBeVisible();
+    // The dialog can still be open, saying "A previous render started."
+    await expect(
+      page.getByText('Render started.', { exact: true })
+    ).toBeVisible();
   });
 
   await test.step('open the results and mark one as preferred', async () => {

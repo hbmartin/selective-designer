@@ -269,6 +269,22 @@ function checkRequestIsolation(received, scenario) {
   }
 }
 
+const SESSION_STORE_PATH = '/session-store';
+
+/**
+ * An empty session store, in the REST form the app's adapter speaks: one
+ * command per request as a JSON array, answered with `{ result }`. Nothing is
+ * kept: reads miss, writes succeed, and every rate-limit count is the first.
+ */
+const answerSessionStoreCommand = (body) => {
+  const [command, script] = JSON.parse(body);
+  if (command === 'SET') return JSON.stringify({ result: 'OK' });
+  if (command === 'DEL') return JSON.stringify({ result: 0 });
+  // The only script that counts is the rate limiter's increment.
+  const counted = command === 'EVAL' && String(script).includes('INCR');
+  return JSON.stringify({ result: counted ? 1 : null });
+};
+
 for (const scenario of scenarios) {
   test(scenario.name, async () => {
     const received = { otel: [], sentry: [] };
@@ -278,6 +294,13 @@ for (const scenario of scenarios) {
     let terminalInFlight = 0;
     let ordinaryOverlapped = false;
     const receiver = createServer(async (req, res) => {
+      if (req.url === SESSION_STORE_PATH) {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(answerSessionStoreCommand(Buffer.concat(chunks).toString()));
+        return;
+      }
       if (req.url === '/ordinary-ready') {
         await ordinary.promise;
         res.writeHead(204).end();
@@ -332,8 +355,9 @@ for (const scenario of scenarios) {
         DATABASE_DRIVER: 'node-pg',
         CRON_SECRET: randomBytes(32).toString('hex'),
         AUTH_SECRET: randomBytes(32).toString('hex'),
-        // Production requires a session store; nothing connects to it here.
-        UPSTASH_REDIS_REST_URL: 'http://localhost:6399',
+        // Production requires a session store, and every auth request counts
+        // against a rate limit kept in it, so it has to answer.
+        UPSTASH_REDIS_REST_URL: `http://127.0.0.1:${port}${SESSION_STORE_PATH}`,
         UPSTASH_REDIS_REST_TOKEN: randomBytes(16).toString('hex'),
         S3_ACCESS_KEY_ID: randomBytes(12).toString('hex'),
         S3_SECRET_ACCESS_KEY: randomBytes(24).toString('hex'),
