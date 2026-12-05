@@ -267,7 +267,8 @@ export const ItemFormDialog = (props: Props) => {
               </form.AppField>
               <div
                 className="flex flex-wrap gap-1"
-                aria-label={t('moodboard:form.category')}
+                role="group"
+                aria-label={t('moodboard:form.categorySuggestions')}
               >
                 {(categories.data ?? []).slice(0, 10).map((category) => (
                   <Button
