@@ -100,14 +100,15 @@ const UserSessions = (props: { scopeKey: ScopeKey; userId: UserId }) => {
   return (
     <DataList>
       <UserSessionsHeader
+        // Shown even when the list is empty: the list hides sessions that can
+        // no longer be used, and a manager must always be able to end
+        // everything for a user.
         endAction={
-          items.length > 0 ? (
-            <WithPermissions permissions={[{ session: ['revoke'] }]}>
-              <DataListCell className="flex-none">
-                <RevokeAllSessionsButton userId={props.userId} />
-              </DataListCell>
-            </WithPermissions>
-          ) : undefined
+          <WithPermissions permissions={[{ session: ['revoke'] }]}>
+            <DataListCell className="flex-none">
+              <RevokeAllSessionsButton userId={props.userId} />
+            </DataListCell>
+          </WithPermissions>
         }
       />
       {items.length === 0 ? (

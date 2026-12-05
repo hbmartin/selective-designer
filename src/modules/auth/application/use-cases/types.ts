@@ -10,6 +10,7 @@ import type {
 } from '../ports/session-gateway';
 import type {
   UserAdminGateway,
+  UserAdminListSessionsOutcome,
   UserAdminRemoveOutcome,
   UserAdminRevokeSessionOutcome,
   UserAdminRevokeSessionsOutcome,
@@ -26,6 +27,8 @@ export type AuthSessionOutcome = SessionGatewayOutcome;
 export type AuthPermissionOutcome = AuthorizationGatewayOutcome;
 
 export type AuthRemoveUserOutcome = UserAdminRemoveOutcome;
+
+export type AuthListUserSessionsOutcome = UserAdminListSessionsOutcome;
 
 export type AuthRevokeUserSessionsOutcome = UserAdminRevokeSessionsOutcome;
 

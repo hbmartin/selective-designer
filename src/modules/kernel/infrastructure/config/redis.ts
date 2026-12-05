@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   baseEnvSchema,
+  isProdRuntimeEnvironment,
   parseEnv,
   unsetBlankServiceValue,
   zNonEmptyEnvString,
@@ -76,6 +77,29 @@ export function getRedisConfig(): RedisConfig | null {
   const config = { restUrl, restToken };
   cachedRedisConfig = config;
   return config;
+}
+
+/**
+ * Sessions and auth rate-limit counters live only in the session store. A
+ * per-process map would give every instance its own sessions and lose them on
+ * restart, so production must have Redis (ADR 0010).
+ */
+export function validateSessionStoreConfig(
+  source?: Parameters<typeof isProdRuntimeEnvironment>[0]
+): void {
+  if (!isProdRuntimeEnvironment(source)) return;
+  if (getRedisConfig() !== null) return;
+  throw new ConfigurationError(
+    `Invalid environment configuration: ${upstashPair.url}, ${upstashPair.token}`,
+    {
+      details: {
+        issues: [upstashPair.url, upstashPair.token].map((field) => ({
+          field,
+          message: `Production keeps sessions in Redis. Set ${upstashPair.url} and ${upstashPair.token}, or ${vercelPair.url} and ${vercelPair.token}.`,
+        })),
+      },
+    }
+  );
 }
 
 /**

@@ -12,7 +12,10 @@ import {
 } from '@/modules/kernel/infrastructure/db/client';
 import { envClient } from '@/platform/env/client';
 
-import { OPERATOR_ONLY_AUTH_PATHS } from './auth-http-exposure';
+import {
+  APP_OWNED_AUTH_PATHS,
+  OPERATOR_ONLY_AUTH_PATHS,
+} from './auth-http-exposure';
 import { createAuthCookieSecurityOptions } from './cookie-options';
 import {
   type CreateAuthOptions,
@@ -52,7 +55,11 @@ export function createAuth(input?: Database | CreateAuthOptions) {
 
   return betterAuth({
     ...createCredentialVersionHooks(database),
-    disabledPaths: [...OPERATOR_ONLY_AUTH_PATHS, '/reset-password/:token'],
+    disabledPaths: [
+      ...OPERATOR_ONLY_AUTH_PATHS,
+      ...APP_OWNED_AUTH_PATHS,
+      '/reset-password/:token',
+    ],
     secret: authConfig.secret,
     baseURL: {
       allowedHosts: [
@@ -76,9 +83,17 @@ export function createAuth(input?: Database | CreateAuthOptions) {
       updateAge: authConfig.sessionUpdateAgeInSeconds,
       freshAge: authConfig.sessionFreshAgeInSeconds,
     },
-    advanced: createAuthCookieSecurityOptions(envClient.VITE_BASE_URL, {
-      isProduction: isProdRuntimeEnvironment(),
-    }),
+    advanced: {
+      ...createAuthCookieSecurityOptions(envClient.VITE_BASE_URL, {
+        isProduction: isProdRuntimeEnvironment(),
+      }),
+      // Rate limits and session records key on the client IP. Without a proxy
+      // list Better Auth trusts only a single-value X-Forwarded-For; behind a
+      // chain of proxies it needs their addresses to find the real client.
+      ...(authConfig.trustedProxies
+        ? { ipAddress: { trustedProxies: authConfig.trustedProxies } }
+        : undefined),
+    },
     account: {
       encryptOAuthTokens: true,
     },

@@ -23,6 +23,21 @@ const createProductionUserAuthGateway = (): UserAuthGateway => ({
     if (result.isError()) return Result.Error(result.getError());
     return Result.Ok({ type: 'user_auth_removed' });
   },
+  async listUserSessions(userId) {
+    const [{ getRequestHeaders }, { getAuthUseCases }] = await Promise.all([
+      import('@tanstack/react-start/server'),
+      import('./auth'),
+    ]);
+    const result = await getAuthUseCases().listUserSessions({
+      userId,
+      headers: getRequestHeaders(),
+    });
+    if (result.isError()) return Result.Error(result.getError());
+    return Result.Ok({
+      type: 'user_auth_sessions_listed',
+      sessions: result.get().sessions,
+    });
+  },
   async revokeUserSessions(userId) {
     const [{ getRequestHeaders }, { getAuthUseCases }] = await Promise.all([
       import('@tanstack/react-start/server'),
@@ -46,7 +61,11 @@ const createProductionUserAuthGateway = (): UserAuthGateway => ({
       headers: getRequestHeaders(),
     });
     if (result.isError()) return Result.Error(result.getError());
-    return Result.Ok({ type: 'user_auth_session_revoked' });
+    return Result.Ok(
+      result.get().type === 'auth_user_session_not_found'
+        ? { type: 'user_auth_session_not_found' }
+        : { type: 'user_auth_session_revoked' }
+    );
   },
 });
 

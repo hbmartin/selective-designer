@@ -96,9 +96,32 @@ export type UserUpdateSnapshot = {
   role: UserRole;
 };
 
-export type SessionRevocationTarget = {
-  id: SessionId;
-};
+/**
+ * One page of a user's sessions. `cursor` is the last session of the previous
+ * page; a cursor that is no longer in the list (the session ended meanwhile)
+ * gives an empty page rather than restarting from the top.
+ */
+export function pageUserSessions(
+  sessions: readonly UserSession[],
+  input: { cursor?: SessionId; limit: number }
+): UserSessionListPage {
+  const total = sessions.length;
+  let start = 0;
+  if (input.cursor !== undefined) {
+    const cursorIndex = sessions.findIndex(
+      (session) => session.id === input.cursor
+    );
+    if (cursorIndex === -1) return { items: [], nextCursor: undefined, total };
+    start = cursorIndex + 1;
+  }
+  const items = sessions.slice(start, start + input.limit);
+  const hasMore = start + input.limit < total;
+  return {
+    items,
+    nextCursor: hasMore ? items.at(-1)?.id : undefined,
+    total,
+  };
+}
 
 export function shouldUnverifyEmail(
   currentEmail: EmailAddress,

@@ -20,7 +20,10 @@ export {
   isTestRuntimeEnvironment,
 } from './infrastructure/config/env-schema';
 export { getHttpConfig } from './infrastructure/config/http';
-export { getRedisConfig } from './infrastructure/config/redis';
+export {
+  getRedisConfig,
+  validateSessionStoreConfig,
+} from './infrastructure/config/redis';
 export {
   validateMigrationConfig,
   validateServerBuildConfig,

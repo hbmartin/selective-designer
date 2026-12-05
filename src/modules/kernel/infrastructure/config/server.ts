@@ -9,7 +9,7 @@ import { getEmailConfig, getResendWebhookConfig } from './email';
 import { shouldSkipEnvValidation } from './env-schema';
 import { getHttpConfig } from './http';
 import { getLoggerConfig } from './logger';
-import { getRedisConfig } from './redis';
+import { getRedisConfig, validateSessionStoreConfig } from './redis';
 import { getStorageMode, validateStorageConfig } from './storage';
 import { getTelemetryConfig } from './telemetry';
 import { ConfigurationError } from '../../domain/errors/configuration-error';
@@ -58,6 +58,7 @@ export function validateServerConfig() {
   if (shouldSkipEnvValidation()) return;
   validateInfrastructureConfig();
   validateProviderStoragePairing();
+  validateSessionStoreConfig();
 }
 
 export function validateServerBuildConfig() {

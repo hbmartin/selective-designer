@@ -5,6 +5,7 @@ import type { SecondaryStore } from '@/modules/auth';
 import { AppError } from '@/modules/kernel';
 
 const mocks = vi.hoisted(() => ({
+  trustedProxies: undefined as string[] | undefined,
   admin: vi.fn(() => ({ id: 'admin-plugin' })),
   betterAuth: vi.fn<(options: ExplicitAny) => ExplicitAny>(() => ({
     handler: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('@/modules/kernel/infrastructure/config/auth', () => ({
     rateLimitWindowSeconds: 60,
     rateLimitMax: 100,
     trustedOrigins: ['https://app.example'],
+    trustedProxies: mocks.trustedProxies,
   }),
 }));
 
@@ -73,9 +75,42 @@ describe('Better Auth security configuration', () => {
         '/reset-password/:token',
         '/admin/set-user-password',
         '/admin/impersonate-user',
+        // Profile changes go through the app's own account use cases.
+        '/update-user',
       ])
     );
     expect(options.trustedOrigins).toEqual(['https://app.example']);
+  });
+
+  it('passes the trusted-proxy list to client IP detection only when configured', async () => {
+    const { createAuth } = await vi.importActual<
+      typeof import('@/modules/auth/infrastructure/better-auth/auth')
+    >('@/modules/auth/infrastructure/better-auth/auth');
+
+    mocks.betterAuth.mockClear();
+    createAuth();
+    const withoutProxies = mocks.betterAuth.mock.calls[0]?.[0] as ExplicitAny;
+    expect(withoutProxies.advanced.ipAddress).toBeUndefined();
+    // The cookie hardening must survive alongside the IP settings.
+    expect(withoutProxies.advanced.defaultCookieAttributes).toMatchObject({
+      httpOnly: true,
+      secure: true,
+    });
+
+    mocks.trustedProxies = ['192.0.2.10', '10.0.0.0/24'];
+    try {
+      createAuth();
+    } finally {
+      mocks.trustedProxies = undefined;
+    }
+    const withProxies = mocks.betterAuth.mock.calls[1]?.[0] as ExplicitAny;
+    expect(withProxies.advanced.ipAddress).toEqual({
+      trustedProxies: ['192.0.2.10', '10.0.0.0/24'],
+    });
+    expect(withProxies.advanced.defaultCookieAttributes).toMatchObject({
+      httpOnly: true,
+      secure: true,
+    });
   });
 
   it('wires durable secondary storage, rate limiting, and session hardening', async () => {

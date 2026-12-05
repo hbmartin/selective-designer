@@ -24,6 +24,13 @@ export const OPERATOR_ONLY_AUTH_PATHS = [
   '/admin/stop-impersonating',
 ] as const;
 
+/**
+ * Endpoints whose job the app does itself. Profile changes go through the
+ * account use cases, which validate the name and keep server-managed fields
+ * out of reach; Better Auth's own `/update-user` would skip both.
+ */
+export const APP_OWNED_AUTH_PATHS = ['/update-user'] as const;
+
 export type AuthHttpExposureFlags = {
   /** Better Auth base path. Defaults to `/api/auth`. */
   basePath?: string;
@@ -66,6 +73,9 @@ const isUnderPrefix = (pathname: string, prefix: string) =>
 export const isOperatorOnlyAuthPath = (path: string) =>
   OPERATOR_ONLY_AUTH_PATHS.some((prefix) => isUnderPrefix(path, prefix));
 
+const isAppOwnedAuthPath = (path: string) =>
+  APP_OWNED_AUTH_PATHS.some((prefix) => isUnderPrefix(path, prefix));
+
 export const isBlockedBetterAuthHttpPath = (
   pathname: string,
   flags: AuthHttpExposureFlags
@@ -74,11 +84,12 @@ export const isBlockedBetterAuthHttpPath = (
   const basePath = trimTrailingSlash(
     flags.basePath ?? DEFAULT_BETTER_AUTH_BASE_PATH
   );
-  if (
-    normalizedPathname.startsWith(`${basePath}/`) &&
-    isOperatorOnlyAuthPath(normalizedPathname.slice(basePath.length))
-  )
-    return true;
+  if (normalizedPathname.startsWith(`${basePath}/`)) {
+    const authPath = normalizedPathname.slice(basePath.length);
+    if (isOperatorOnlyAuthPath(authPath) || isAppOwnedAuthPath(authPath)) {
+      return true;
+    }
+  }
   if (
     !flags.adminEndpointsEnabled &&
     isUnderPrefix(normalizedPathname, `${basePath}/admin`)

@@ -38,6 +38,24 @@ describe('isBlockedBetterAuthHttpPath', () => {
     ).toBe(true);
   });
 
+  it('blocks Better Auth profile updates whatever the flags', () => {
+    for (const flags of [
+      AUTH_HTTP_ALL_DISABLED_FLAGS,
+      AUTH_HTTP_ALL_ENABLED_FLAGS,
+    ]) {
+      expect(isBlockedBetterAuthHttpPath('/api/auth/update-user', flags)).toBe(
+        true
+      );
+      expect(isBlockedBetterAuthHttpPath('/api/auth//update-user', flags)).toBe(
+        true
+      );
+      // A sibling path is not swept up by the prefix.
+      expect(
+        isBlockedBetterAuthHttpPath('/api/auth/update-user-agent', flags)
+      ).toBe(false);
+    }
+  });
+
   it('allows admin endpoints when explicitly enabled', () => {
     expect(
       isBlockedBetterAuthHttpPath('/api/auth/admin/set-role', {

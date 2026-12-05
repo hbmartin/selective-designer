@@ -185,6 +185,16 @@ describe('operator passwords', () => {
       authB.api.listSessions({ headers: cookiesB })
     ).rejects.toMatchObject({ status: 'UNAUTHORIZED' });
     const denied = await authA.handler(
+      new Request(new URL('/api/auth/list-sessions', envClient.VITE_BASE_URL), {
+        headers: {
+          cookie: cookiesA.get('cookie')!,
+          origin: new URL(envClient.VITE_BASE_URL).origin,
+        },
+      })
+    );
+    expect(denied.status).toBe(401);
+    // Profile updates never reach Better Auth, signed in or not.
+    const profileUpdate = await authA.handler(
       new Request(new URL('/api/auth/update-user', envClient.VITE_BASE_URL), {
         method: 'POST',
         headers: {
@@ -195,7 +205,7 @@ describe('operator passwords', () => {
         body: JSON.stringify({ name: 'Must not change' }),
       })
     );
-    expect(denied.status).toBe(401);
+    expect(profileUpdate.status).toBe(404);
     expect(
       await authB.api.getSession({
         headers: await signInCookie(authB, newPassword),

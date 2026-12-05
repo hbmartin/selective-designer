@@ -220,6 +220,46 @@ describe('server config accessors', () => {
     expect(() => getBetterAuthConfig()).toThrow(ConfigurationError);
   });
 
+  it('reads the trusted reverse-proxy list as IPs and CIDR ranges', async () => {
+    vi.stubEnv('AUTH_PROVIDER', 'better-auth');
+    vi.stubEnv('AUTH_SECRET', makeStrongTestSecret('auth'));
+    vi.stubEnv(
+      'AUTH_TRUSTED_PROXIES',
+      ' 192.0.2.10, 10.0.0.0/24 ,2001:db8::/32'
+    );
+    const { getBetterAuthConfig } =
+      await import('@/modules/kernel/infrastructure/config/auth');
+
+    expect(getBetterAuthConfig().trustedProxies).toEqual([
+      '192.0.2.10',
+      '10.0.0.0/24',
+      '2001:db8::/32',
+    ]);
+  });
+
+  it.each([undefined, '', ' , '])(
+    'leaves the trusted-proxy list unset for %j',
+    async (value) => {
+      vi.stubEnv('AUTH_PROVIDER', 'better-auth');
+      vi.stubEnv('AUTH_SECRET', makeStrongTestSecret('auth'));
+      vi.stubEnv('AUTH_TRUSTED_PROXIES', value);
+      const { getBetterAuthConfig } =
+        await import('@/modules/kernel/infrastructure/config/auth');
+
+      expect(getBetterAuthConfig().trustedProxies).toBeUndefined();
+    }
+  );
+
+  it('rejects a trusted proxy that is not an IP or CIDR range', async () => {
+    vi.stubEnv('AUTH_PROVIDER', 'better-auth');
+    vi.stubEnv('AUTH_SECRET', makeStrongTestSecret('auth'));
+    vi.stubEnv('AUTH_TRUSTED_PROXIES', '192.0.2.10,proxy.internal');
+    const { getBetterAuthConfig } =
+      await import('@/modules/kernel/infrastructure/config/auth');
+
+    expect(() => getBetterAuthConfig()).toThrow('AUTH_TRUSTED_PROXIES');
+  });
+
   it('accepts strong AUTH_SECRET values', async () => {
     const authValue = makeStrongTestSecret('auth');
     vi.stubEnv('AUTH_PROVIDER', 'better-auth');

@@ -7,6 +7,7 @@ import type {
   UserSessionsListOutcome,
   UserUseCaseDeps,
 } from './types';
+import { pageUserSessions } from '../../domain/user';
 
 export type ListUserSessionsInput = {
   currentUserId: UserId;
@@ -34,11 +35,15 @@ export async function listUserSessions(
       userId: input.userId,
     },
   });
-  const result = await deps.userRepository.listSessions({
-    userId: input.userId,
-    cursor: input.cursor,
-    limit: input.limit,
-  });
+  // Sessions live only in the session store, which has no paged query, and a
+  // user has a handful of them: read them all and page here.
+  const result = await deps.userAuthGateway.listUserSessions(input.userId);
   if (result.isError()) return Result.Error(result.getError());
-  return Result.Ok(result.get());
+  return Result.Ok({
+    type: 'user_sessions_listed',
+    page: pageUserSessions(result.get().sessions, {
+      cursor: input.cursor,
+      limit: input.limit,
+    }),
+  });
 }

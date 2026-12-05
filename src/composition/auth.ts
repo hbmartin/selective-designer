@@ -21,6 +21,7 @@ import {
   getAuthProviderConfig,
   getBetterAuthConfig,
   getRedisConfig,
+  validateSessionStoreConfig,
 } from '@/modules/kernel/backend';
 
 import { createCachedFactory } from './shared/singleton';
@@ -44,11 +45,13 @@ type AuthHttpOverrides = AuthInstanceOverrides & {
 };
 
 /**
- * Durable when Upstash Redis is configured, otherwise a per-process map. The
- * map is fine for single-instance deploys; multi-instance/serverless needs the
- * shared Redis backend (or an edge/WAF control) for cross-instance rate limits.
+ * The session store: sessions and auth rate-limit counters live only here.
+ * Redis when configured, otherwise a per-process map for local work and tests.
+ * Production refuses the map, which would lose every session on restart and
+ * split them across instances.
  */
 const buildSecondaryStore = (): SecondaryStore => {
+  validateSessionStoreConfig();
   const redisConfig = getRedisConfig();
   return redisConfig
     ? new UpstashSecondaryStore({
@@ -141,7 +144,7 @@ const buildAuthUseCases = (overrides?: AuthOverrides) => {
       new AuthorizationGatewayBetterAuth(authInstance, telemetry),
     userAdminGateway:
       overrides?.userAdminGateway ??
-      new UserAdminGatewayBetterAuth(authInstance, undefined, telemetry),
+      new UserAdminGatewayBetterAuth(authInstance, telemetry),
   });
 };
 
