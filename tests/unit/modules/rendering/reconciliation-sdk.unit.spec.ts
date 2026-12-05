@@ -60,7 +60,12 @@ describe('submission reconciliation and failure writes against the pinned SDK ex
         reconcileSubmission: state.reconcileSubmission,
         failResultAttempt: state.failResultAttempt,
       },
-      renderInputs: { sourceImage: unused, item: unused, region: unused },
+      renderInputs: {
+        sourceImage: unused,
+        sourceImages: unused,
+        item: unused,
+        region: unused,
+      },
       maskCompositor: { composeEditMask: unused, maskForModel: unused },
       imageModels: { adapterFor: () => ({ submit: unused, poll: unused }) },
       resultImages: { findRegistered: unused, register: unused },

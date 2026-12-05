@@ -464,7 +464,12 @@ describe('atomic image and detection writes', () => {
         createDesignRepository({ db: ctx.kernel.db }),
         renders
       ),
-      renderInputs: { sourceImage: vi.fn(), item: vi.fn(), region: vi.fn() },
+      renderInputs: {
+        sourceImage: vi.fn(),
+        sourceImages: vi.fn(),
+        item: vi.fn(),
+        region: vi.fn(),
+      },
       maskCompositor: {
         composeEditMask: vi.fn<MaskCompositor['composeEditMask']>(),
         maskForModel: vi.fn<MaskCompositor['maskForModel']>(),

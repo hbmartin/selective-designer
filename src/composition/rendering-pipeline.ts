@@ -3,6 +3,7 @@ import { Result } from '@bloodyowl/boxed';
 import {
   createDesignPipelineUseCases,
   type DesignRepository,
+  type ImageFoundOutcome,
 } from '@/modules/design';
 import { createDesignRepository } from '@/modules/design/backend';
 import { getAiProvidersConfig } from '@/modules/kernel/backend';
@@ -25,6 +26,7 @@ import {
   type RenderRepository,
   type ResultImages,
   type ResultOutputReferences,
+  type SourceImage,
 } from '@/modules/rendering';
 import {
   contentTypeForFormat,
@@ -80,6 +82,17 @@ const designPipeline = (kernel: InputsKernel, repository?: DesignRepository) =>
     logger: kernel.logger,
   });
 
+const toSourceImage = (
+  found: Pick<ImageFoundOutcome, 'image' | 'ownerId'>
+): SourceImage => ({
+  imageId: found.image.id,
+  designId: found.image.designId,
+  ownerId: found.ownerId,
+  workingKey: found.image.workingKey,
+  width: found.image.working.width,
+  height: found.image.working.height,
+});
+
 /** Read access to images (design), items (moodboard) and regions (segmentation). */
 export const createRenderInputs = (kernel: InputsKernel): RenderInputs => ({
   async sourceImage(imageId) {
@@ -88,16 +101,14 @@ export const createRenderInputs = (kernel: InputsKernel): RenderInputs => ({
     const outcome = found.get();
     if (outcome.type === 'image_not_found')
       return Result.Ok({ type: 'missing' });
+    return Result.Ok({ type: 'found', image: toSourceImage(outcome) });
+  },
+  async sourceImages(imageIds) {
+    const found = await designPipeline(kernel).findImages(imageIds);
+    if (found.isError()) return Result.Error(found.getError());
     return Result.Ok({
-      type: 'found',
-      image: {
-        imageId: outcome.image.id,
-        designId: outcome.image.designId,
-        ownerId: outcome.ownerId,
-        workingKey: outcome.image.workingKey,
-        width: outcome.image.working.width,
-        height: outcome.image.working.height,
-      },
+      type: 'source_images',
+      images: found.get().images.map(toSourceImage),
     });
   },
   async item(itemId) {

@@ -1,4 +1,5 @@
 import { Result } from '@bloodyowl/boxed';
+import { unique } from 'remeda';
 
 import {
   type BatchId,
@@ -534,53 +535,86 @@ export type RenderView = Omit<Render, 'results'> & {
   editMaskUrl: string | null;
 };
 
-const signedImage = async (
-  deps: RenderingUseCaseDeps,
-  imageId: ImageId
-): Promise<
-  RenderingResult<{
-    url: string;
-    size: { width: number; height: number };
-  } | null>
-> => {
-  const image = await deps.renderInputs.sourceImage(imageId);
-  if (image.isError()) return Result.Error(image.getError());
-  const outcome = image.get();
-  if (outcome.type !== 'found') return Result.Ok(null);
-  const signed = await deps.objectStorage.createSignedReadUrl({
-    objectKey: outcome.image.workingKey,
-    expiresInSeconds: SIGNED_VIEW_URL_SECONDS,
-  });
-  if (signed.isError()) return Result.Error(signed.getError());
-  return Result.Ok({
-    url: signed.get().url,
-    size: { width: outcome.image.width, height: outcome.image.height },
-  });
+type SignedImage = { url: string; size: { width: number; height: number } };
+
+type SignedRenderImages = {
+  /** Signed view of each image that still exists, by image id. */
+  images: ReadonlyMap<string, SignedImage>;
+  /** Signed URL of each edit mask, by object key. */
+  masks: ReadonlyMap<string, string>;
 };
 
-const toRenderView = async (
+/**
+ * Signed URLs for every image and mask that `renders` show: one image lookup
+ * for all of them, then signing in parallel. A design's history shows the
+ * same source image many times; each image is looked up and signed once.
+ */
+const signRenderImages = async (
   deps: RenderingUseCaseDeps,
-  render: Render
-): Promise<RenderingResult<RenderView>> => {
-  const results: RenderResultView[] = [];
+  renders: readonly Render[]
+): Promise<RenderingResult<SignedRenderImages>> => {
+  const imageIds = unique(
+    renders.flatMap((render) => [
+      render.renderSourceImageId,
+      ...render.results.flatMap((result) =>
+        result.outputImageId ? [result.outputImageId] : []
+      ),
+    ])
+  );
+  const maskKeys = unique(
+    renders.flatMap((render) =>
+      render.recipe.editMaskKey ? [render.recipe.editMaskKey] : []
+    )
+  );
+  const found = await deps.renderInputs.sourceImages(imageIds);
+  if (found.isError()) return Result.Error(found.getError());
+
+  const sign = (objectKey: string) =>
+    deps.objectStorage.createSignedReadUrl({
+      objectKey,
+      expiresInSeconds: SIGNED_VIEW_URL_SECONDS,
+    });
+  const [signedImages, signedMasks] = await Promise.all([
+    Promise.all(found.get().images.map((image) => sign(image.workingKey))),
+    Promise.all(maskKeys.map((maskKey) => sign(maskKey))),
+  ]);
+
+  const images = new Map<string, SignedImage>();
+  for (const [index, image] of found.get().images.entries()) {
+    const signed = signedImages[index];
+    if (!signed) continue;
+    if (signed.isError()) return Result.Error(signed.getError());
+    images.set(image.imageId, {
+      url: signed.get().url,
+      size: { width: image.width, height: image.height },
+    });
+  }
+  const masks = new Map<string, string>();
+  for (const [index, maskKey] of maskKeys.entries()) {
+    const signed = signedMasks[index];
+    if (!signed) continue;
+    if (signed.isError()) return Result.Error(signed.getError());
+    masks.set(maskKey, signed.get().url);
+  }
+  return Result.Ok({ images, masks });
+};
+
+const toRenderView = (
+  deps: RenderingUseCaseDeps,
+  render: Render,
+  signed: SignedRenderImages
+): RenderView => {
   const cutoff = renderRetryCutoff(deps.clock.now());
-  for (const result of render.results) {
-    let output: {
-      url: string;
-      size: { width: number; height: number };
-    } | null = null;
-    if (result.outputImageId) {
-      // oxlint-disable-next-line no-await-in-loop -- a handful of results.
-      const signed = await signedImage(deps, result.outputImageId);
-      if (signed.isError()) return Result.Error(signed.getError());
-      output = signed.get();
-    }
+  const results = render.results.map((result): RenderResultView => {
+    const output = result.outputImageId
+      ? signed.images.get(result.outputImageId)
+      : undefined;
     const {
       providerRequestId: _providerRequestId,
       errorMessage: _errorMessage,
       ...visible
     } = result;
-    results.push({
+    return {
       ...visible,
       retryable: isRenderRetryable(result, cutoff),
       failure:
@@ -594,26 +628,28 @@ const toRenderView = async (
             : { type: 'render_failure', message: result.errorMessage ?? '' },
       outputUrl: output?.url ?? null,
       outputSize: output?.size ?? null,
-    });
-  }
-  const source = await signedImage(deps, render.renderSourceImageId);
-  if (source.isError()) return Result.Error(source.getError());
-  let editMaskUrl: string | null = null;
-  if (render.recipe.editMaskKey) {
-    const mask = await deps.objectStorage.createSignedReadUrl({
-      objectKey: render.recipe.editMaskKey,
-      expiresInSeconds: SIGNED_VIEW_URL_SECONDS,
-    });
-    if (mask.isError()) return Result.Error(mask.getError());
-    editMaskUrl = mask.get().url;
-  }
-  return Result.Ok({
+    };
+  });
+  const source = signed.images.get(render.renderSourceImageId);
+  return {
     ...render,
     results,
-    sourceUrl: source.get()?.url ?? null,
-    sourceSize: source.get()?.size ?? null,
-    editMaskUrl,
-  });
+    sourceUrl: source?.url ?? null,
+    sourceSize: source?.size ?? null,
+    editMaskUrl: render.recipe.editMaskKey
+      ? (signed.masks.get(render.recipe.editMaskKey) ?? null)
+      : null,
+  };
+};
+
+/** One render with signed URLs for its images. */
+const viewOfRender = async (
+  deps: RenderingUseCaseDeps,
+  render: Render
+): Promise<RenderingResult<RenderView>> => {
+  const signed = await signRenderImages(deps, [render]);
+  if (signed.isError()) return Result.Error(signed.getError());
+  return Result.Ok(toRenderView(deps, render, signed.get()));
 };
 
 export type ListRendersOutcome =
@@ -634,14 +670,13 @@ export async function listRenders(
     ownedOutcome.source.designId
   );
   if (listed.isError()) return Result.Error(listed.getError());
-  const renders: RenderView[] = [];
-  for (const render of listed.get().renders) {
-    // oxlint-disable-next-line no-await-in-loop -- signing is local HMAC.
-    const view = await toRenderView(deps, render);
-    if (view.isError()) return Result.Error(view.getError());
-    renders.push(view.get());
-  }
-  return Result.Ok({ type: 'renders_listed', renders });
+  const { renders } = listed.get();
+  const signed = await signRenderImages(deps, renders);
+  if (signed.isError()) return Result.Error(signed.getError());
+  return Result.Ok({
+    type: 'renders_listed',
+    renders: renders.map((render) => toRenderView(deps, render, signed.get())),
+  });
 }
 
 type ResultMutationOutcome =
@@ -692,7 +727,7 @@ const reloadView = async (
   const renderOutcome = render.get();
   if (renderOutcome.type === 'render_not_found')
     return Result.Ok({ type: 'result_not_found' });
-  const view = await toRenderView(deps, renderOutcome.render);
+  const view = await viewOfRender(deps, renderOutcome.render);
   if (view.isError()) return Result.Error(view.getError());
   return Result.Ok({ type: 'render_updated', render: view.get() });
 };
@@ -797,7 +832,7 @@ export async function getRender(
     return Result.Ok({ type: 'render_not_found' });
   if (ownedOutcome.type === 'rendering_forbidden')
     return Result.Ok(ownedOutcome);
-  const view = await toRenderView(deps, outcome.render);
+  const view = await viewOfRender(deps, outcome.render);
   if (view.isError()) return Result.Error(view.getError());
   return Result.Ok({ type: 'render_found', render: view.get() });
 }
@@ -871,6 +906,21 @@ export async function draftFromOriginal(
   if (found.isError()) return Result.Error(found.getError());
   const start = found.get();
   if (start.type === 'render_not_found') return Result.Ok(start);
+
+  // Check the caller may edit this render's design before following its
+  // lineage: the walk below reads other renders and must not run for a
+  // render id that someone merely guessed.
+  const startOwned = await loadOwnedSource(deps, {
+    currentUserId: input.currentUserId,
+    imageId: start.render.renderSourceImageId,
+    action: 'update',
+  });
+  if (startOwned.isError()) return Result.Error(startOwned.getError());
+  const startOutcome = startOwned.get();
+  if (startOutcome.type === 'image_not_found')
+    return Result.Ok({ type: 'render_not_found' });
+  if (startOutcome.type === 'rendering_forbidden')
+    return Result.Ok(startOutcome);
 
   const chain: Render[] = [start.render];
   let baseImageId = start.render.renderSourceImageId;

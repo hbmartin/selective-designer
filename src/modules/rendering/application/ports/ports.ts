@@ -283,6 +283,15 @@ export interface RenderInputs {
       { type: 'found'; image: SourceImage } | { type: 'missing' }
     >
   >;
+  /**
+   * Several images in one lookup, in no particular order. Images that do not
+   * exist are left out.
+   */
+  sourceImages(
+    imageIds: readonly ImageId[]
+  ): Promise<
+    ApplicationResult<{ type: 'source_images'; images: SourceImage[] }>
+  >;
   item(
     itemId: string
   ): Promise<
