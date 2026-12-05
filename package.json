@@ -229,7 +229,7 @@
     "zustand": "5.1.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.29.0",
+    "@babel/core": "^8.1.5",
     "@electric-sql/pglite": "^0.6.0",
     "@electric-sql/pglite-socket": "0.3.0",
     "@eslint-react/eslint-plugin": "^5.30.6",
