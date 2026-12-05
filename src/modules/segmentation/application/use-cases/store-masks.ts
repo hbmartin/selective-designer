@@ -114,7 +114,8 @@ export async function storeSegmentedMasks(
       ? deps.objectStorage.copyNewObjectFromUrl({
           sourceUrl: mask.mask.url,
           objectKey,
-          acceptedContentTypes: ['image/png', 'image/webp'],
+          // PNG only: masks are stored and later decoded as PNG.
+          acceptedContentTypes: ['image/png'],
           maxBytes: MASK_MAX_BYTES,
           cacheControl: IMMUTABLE_OBJECT_CACHE_CONTROL,
         })
@@ -192,10 +193,11 @@ export async function storeSegmentedMasks(
         await discardUnpublishedMasks(deps, createdKeys);
         return Result.Ok({
           type: 'detection_mask_unavailable',
+          // A mask the source did deliver but that breaks the rules (wrong
+          // type, too large, insecure link) is a bad mask. Retrying cannot
+          // fix it; only a source that did not answer is "unavailable".
           reason:
-            outcome.type === 'copy_source_rejected' &&
-            (outcome.reason === 'insecure_url' ||
-              outcome.reason === 'too_large')
+            outcome.type === 'copy_source_rejected'
               ? 'invalid_mask'
               : 'mask_unavailable',
         });

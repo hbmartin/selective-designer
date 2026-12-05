@@ -1093,8 +1093,27 @@ describe('server config accessors', () => {
     expect(() => getHttpConfig()).toThrow(ConfigurationError);
   });
 
-  it('defaults telemetry proxy auth to disabled', async () => {
+  it('defaults telemetry proxy auth to disabled outside production', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
     vi.stubEnv('TELEMETRY_REQUIRE_AUTH', undefined);
+    const { getTelemetryConfig } =
+      await import('@/modules/kernel/infrastructure/config/telemetry');
+
+    expect(getTelemetryConfig().requireAuth).toBe(false);
+  });
+
+  it('requires a session for the telemetry proxies by default in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('TELEMETRY_REQUIRE_AUTH', undefined);
+    const { getTelemetryConfig } =
+      await import('@/modules/kernel/infrastructure/config/telemetry');
+
+    expect(getTelemetryConfig().requireAuth).toBe(true);
+  });
+
+  it('lets production opt out of telemetry proxy auth explicitly', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('TELEMETRY_REQUIRE_AUTH', 'false');
     const { getTelemetryConfig } =
       await import('@/modules/kernel/infrastructure/config/telemetry');
 

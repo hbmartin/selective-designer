@@ -17,4 +17,5 @@ export * from './domain/errors/domain-error';
 export * from './domain/errors/id-validation-error';
 export * from './domain/errors/upload-rejected-error';
 export * from './domain/ids';
+export * from './domain/png-header';
 export * from './domain/upload-policy';

@@ -3,6 +3,7 @@ import { decode, encode } from 'fast-png';
 
 import type { ObjectStoragePort } from '@/modules/kernel';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
+import { readPngHeader } from '@/modules/kernel/domain/png-header';
 import { IMMUTABLE_OBJECT_CACHE_CONTROL } from '@/modules/kernel/domain/upload-policy';
 import type { MaskCompositor } from '@/modules/rendering/application/ports/ports';
 
@@ -18,11 +19,70 @@ const maskError = (code: string, cause: unknown) =>
     cause,
   });
 
+/**
+ * Most pixels a mask may claim before it is decoded. Masks match a working
+ * image (at most 2048 px on its long edge); this leaves room for a provider
+ * that answers at twice that. A PNG of a few kilobytes can claim billions of
+ * pixels, and decoding allocates for all of them.
+ */
+export const MAX_MASK_PIXELS = 4096 * 4096;
+
+type DecodedPng = ReturnType<typeof decode>;
+
+/**
+ * One sample of a grayscale or palette image stored at `depth` bits. Below
+ * eight bits the decoder leaves samples packed, most significant first, with
+ * every row padded to a whole byte.
+ */
+const packedSample = (
+  data: DecodedPng['data'],
+  depth: number,
+  rowBytes: number,
+  x: number,
+  y: number
+) => {
+  const bit = x * depth;
+  const byte = data[y * rowBytes + (bit >> 3)] ?? 0;
+  return (byte >> (8 - depth - (bit & 7))) & ((1 << depth) - 1);
+};
+
 /** On/off per pixel from a decoded PNG: luminance and alpha above half. */
-export const toBinaryMask = (png: ReturnType<typeof decode>) => {
-  const { width, height, channels, data } = png;
-  const max = png.depth === 16 ? 65_535 : 255;
+export const toBinaryMask = (png: DecodedPng) => {
+  const { width, height, channels, data, depth } = png;
   const out = new Uint8Array(width * height);
+
+  if (png.palette) {
+    // Samples are palette indexes, not brightness.
+    const rowBytes = Math.ceil((width * depth) / 8);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index =
+          depth < 8
+            ? packedSample(data, depth, rowBytes, x, y)
+            : (data[y * width + x] ?? 0);
+        const [red = 0, green = 0, blue = 0, alpha = 255] =
+          png.palette[index] ?? [];
+        out[y * width + x] =
+          Math.max(red, green, blue) > 127 && alpha > 127 ? 1 : 0;
+      }
+    }
+    return { width, height, bits: out };
+  }
+
+  if (depth < 8) {
+    // Grayscale at 1, 2 or 4 bits (the only colour type allowed that shallow).
+    const max = (1 << depth) - 1;
+    const rowBytes = Math.ceil((width * depth) / 8);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        out[y * width + x] =
+          packedSample(data, depth, rowBytes, x, y) > max / 2 ? 1 : 0;
+      }
+    }
+    return { width, height, bits: out };
+  }
+
+  const max = depth === 16 ? 65_535 : 255;
   for (let index = 0; index < width * height; index += 1) {
     const offset = index * channels;
     const value =
@@ -159,6 +219,19 @@ export const createPngMaskCompositor = (deps: {
     if (found.type === 'object_not_found') {
       return Result.Error(maskError('MASK_NOT_FOUND', objectKey));
     }
+    // Read what the file claims before inflating it.
+    const header = readPngHeader(found.bytes);
+    if (header.type === 'not_png') {
+      return Result.Error(maskError('MASK_DECODE_FAILED', 'not a PNG'));
+    }
+    if (header.width * header.height > MAX_MASK_PIXELS) {
+      return Result.Error(
+        maskError('MASK_TOO_LARGE', {
+          width: header.width,
+          height: header.height,
+        })
+      );
+    }
     try {
       return Result.Ok(toBinaryMask(decode(found.bytes)));
     } catch (error) {
@@ -200,7 +273,10 @@ export const createPngMaskCompositor = (deps: {
     },
 
     async maskForModel(input) {
-      const existing = await deps.objectStorage.getObjectBytes(input.objectKey);
+      // Only whether it exists matters here; do not download it to find out.
+      const existing = await deps.objectStorage.getObjectMetadata(
+        input.objectKey
+      );
       if (existing.isError()) return Result.Error(existing.getError());
       if (existing.get().type === 'object_found') {
         return Result.Ok({

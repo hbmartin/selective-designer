@@ -233,6 +233,119 @@ describe('telemetry transport handlers', () => {
     );
   });
 
+  it('bounds every upstream forward with a timeout signal', async () => {
+    configMock.collectorUrl = 'https://collector.example';
+    configMock.browserDsn = 'https://public@o123.ingest.sentry.io/456';
+    vi.mocked(fetch).mockImplementation(
+      async () => new Response(null, { status: 200 })
+    );
+    const { handleOtlpProxyRequest, handleSentryTunnelRequest } =
+      await import('@/composition/telemetry/transport');
+
+    await handleOtlpProxyRequest(
+      request(
+        '/api/telemetry/otel/v1/traces',
+        'application/x-protobuf',
+        new Uint8Array([1])
+      ),
+      'traces'
+    );
+    await handleSentryTunnelRequest(
+      request(
+        '/api/telemetry/sentry-tunnel',
+        'application/x-sentry-envelope',
+        'envelope'
+      )
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(2);
+    for (const [, init] of vi.mocked(fetch).mock.calls) {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it.each([
+    ['an unreachable collector', new TypeError('fetch failed'), 'unreachable'],
+    [
+      'a collector that times out',
+      new DOMException('The operation timed out.', 'TimeoutError'),
+      'timeout',
+    ],
+  ])(
+    'answers 502 instead of throwing for %s',
+    async (_label, failure, reason) => {
+      configMock.collectorUrl = 'https://collector.example';
+      vi.mocked(fetch).mockRejectedValue(failure);
+      const { handleOtlpProxyRequest } =
+        await import('@/composition/telemetry/transport');
+
+      const response = await handleOtlpProxyRequest(
+        request(
+          '/api/telemetry/otel/v1/traces',
+          'application/x-protobuf',
+          new Uint8Array([1, 2])
+        ),
+        'traces'
+      );
+
+      expect(response.status).toBe(502);
+      expect(localSummaryMock).toHaveBeenCalledWith({
+        bytes: 2,
+        kind: 'otlp_proxy',
+        signal: 'traces',
+        statusCode: 502,
+        summary: { forwarded: false, reason: `collector_${reason}` },
+      });
+    }
+  );
+
+  it('answers 502 instead of throwing when Sentry cannot be reached', async () => {
+    configMock.browserDsn = 'https://public@o123.ingest.sentry.io/456';
+    vi.mocked(fetch).mockRejectedValue(new TypeError('fetch failed'));
+    const { handleSentryTunnelRequest } =
+      await import('@/composition/telemetry/transport');
+
+    const response = await handleSentryTunnelRequest(
+      request(
+        '/api/telemetry/sentry-tunnel',
+        'application/x-sentry-envelope',
+        'envelope'
+      )
+    );
+
+    expect(response.status).toBe(502);
+    expect(localSummaryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'sentry_tunnel',
+        statusCode: 502,
+        summary: { forwarded: false, reason: 'sentry_unreachable' },
+      })
+    );
+  });
+
+  it('reports an upstream error status as 502', async () => {
+    configMock.collectorUrl = 'https://collector.example';
+    vi.mocked(fetch).mockResolvedValue(new Response('nope', { status: 503 }));
+    const { handleOtlpProxyRequest } =
+      await import('@/composition/telemetry/transport');
+
+    const response = await handleOtlpProxyRequest(
+      request(
+        '/api/telemetry/otel/v1/traces',
+        'application/x-protobuf',
+        new Uint8Array([1])
+      ),
+      'traces'
+    );
+
+    expect(response.status).toBe(502);
+    expect(localSummaryMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        summary: { collectorStatus: 503, forwarded: true },
+      })
+    );
+  });
+
   it('sanitizes frontend logs, writes backend logs, emits OTel logs, and does NOT capture frontend errors as exceptions', async () => {
     const { handleFrontendLogsRequest } =
       await import('@/composition/telemetry/transport');

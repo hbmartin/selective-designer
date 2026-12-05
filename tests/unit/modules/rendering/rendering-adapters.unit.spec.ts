@@ -152,6 +152,79 @@ describe('FLUX 3 (BFL direct)', () => {
     });
   });
 
+  it.each([401, 403])(
+    'treats a refused API key (%i) as terminal on submit and on poll',
+    async (status) => {
+      const model = createBflFlux3Model({
+        apiKey: 'k',
+        fetch: async () => json(status, { detail: 'Not authenticated' }),
+      });
+
+      expect(okValue(await model.submit(request()))).toEqual({
+        type: 'model_rejected',
+        reason: `provider_rejected_${status}`,
+      });
+      expect(
+        okValue(await model.poll('https://api.bfl.ai/v1/get_result?id=task-1'))
+      ).toEqual({ type: 'model_failed', reason: 'flux_unauthorized' });
+    }
+  );
+
+  it.each([
+    'https://evil.example/v1/get_result?id=task-1',
+    'https://bfl.ai.evil.example/v1/get_result?id=task-1',
+    'https://notbfl.ai/v1/get_result?id=task-1',
+    'http://api.bfl.ai/v1/get_result?id=task-1',
+    'https://user:pass@api.bfl.ai/v1/get_result?id=task-1',
+    'https://api.bfl.ai@evil.example/v1/get_result?id=task-1',
+    'not a url',
+  ])('never sends the API key to %s', async (pollingUrl) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      json(200, { status: 'Ready', result: { sample: 'https://x.test/a.png' } })
+    );
+    const model = createBflFlux3Model({ apiKey: 'test-key', fetch: fetchMock });
+
+    expect(okValue(await model.poll(pollingUrl))).toEqual({
+      type: 'model_failed',
+      reason: 'flux_polling_url_untrusted',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://api.bfl.ai/v1/get_result?id=task-1',
+    'https://api.us1.bfl.ai/v1/get_result?id=task-1',
+    'https://bfl.ai/v1/get_result?id=task-1',
+  ])('polls %s with the API key', async (pollingUrl) => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      json(200, { status: 'Pending' })
+    );
+    const model = createBflFlux3Model({ apiKey: 'test-key', fetch: fetchMock });
+
+    expect(okValue(await model.poll(pollingUrl))).toEqual({
+      type: 'model_pending',
+    });
+    const [url, init] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBe(pollingUrl);
+    expect(new Headers(init?.headers).get('x-key')).toBe('test-key');
+  });
+
+  it('rejects a submission whose polling URL is not on the provider host', async () => {
+    const model = createBflFlux3Model({
+      apiKey: 'k',
+      fetch: async () =>
+        json(200, {
+          id: 'task-1',
+          polling_url: 'https://evil.example/v1/get_result?id=task-1',
+        }),
+    });
+
+    expect(okValue(await model.submit(request()))).toEqual({
+      type: 'model_rejected',
+      reason: 'provider_polling_url_untrusted',
+    });
+  });
+
   it('retries throttling as a rate limit', async () => {
     const model = createBflFlux3Model({
       apiKey: 'k',

@@ -5,6 +5,7 @@ import {
   createFakeUploadIntentStore,
 } from '@tests/support/fake-kernel-ports';
 import { okValue } from '@tests/support/result';
+import { encode } from 'fast-png';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AppError } from '@/modules/kernel';
@@ -367,6 +368,153 @@ describe('interactive segmentation', () => {
   );
 });
 
+describe('manual regions', () => {
+  // The fake image is 2048 x 1024 (see `setup`).
+  const maskPng = (width = 2048, height = 1024) =>
+    encode({
+      width,
+      height,
+      data: new Uint8Array(Math.ceil(width / 8) * height),
+      channels: 1,
+      depth: 1,
+    });
+
+  const upload = async (
+    ctx: ReturnType<typeof setup>,
+    body: Uint8Array | undefined,
+    name = 'drawn'
+  ) => {
+    const maskKey = unwrapParseResult(toObjectKey(`region-masks/${name}.png`));
+    await ctx.intents.store.remember({
+      objectKey: maskKey,
+      userId: ownerId,
+      purpose: 'region_mask',
+      contentType: 'image/png',
+      expiresAt: new Date(now.getTime() + 60_000),
+    });
+    if (body) {
+      await ctx.storage.storage.putObject({
+        objectKey: maskKey,
+        body,
+        contentType: 'image/png',
+      });
+    }
+    return maskKey;
+  };
+
+  const create = (
+    ctx: ReturnType<typeof setup>,
+    maskKey: Awaited<ReturnType<typeof upload>>
+  ) =>
+    ctx.useCases.createManual({
+      currentUserId: ownerId,
+      imageId: baseImageId,
+      source: 'brush',
+      label: 'Wall',
+      maskKey,
+      box: { x: 0.1, y: 0.1, width: 0.2, height: 0.2 },
+    });
+
+  it('saves a PNG mask that has exactly the image’s pixel size', async () => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, maskPng());
+
+    const outcome = okValue(await create(ctx, maskKey));
+
+    expect(outcome.type).toBe('regions_created');
+    expect(ctx.regions.rows).toHaveLength(1);
+    expect(ctx.regions.rows[0]).toMatchObject({
+      maskKey,
+      source: 'brush',
+      label: 'Wall',
+    });
+    expect(ctx.storage.objects.has(maskKey)).toBe(true);
+  });
+
+  it.each([
+    ['a different pixel size', () => maskPng(1024, 512)],
+    ['swapped width and height', () => maskPng(1024, 2048)],
+    [
+      'a header claiming a huge size',
+      () => {
+        const bytes = maskPng(8, 8).slice();
+        const view = new DataView(bytes.buffer);
+        view.setUint32(16, 60_000);
+        view.setUint32(20, 60_000);
+        return bytes;
+      },
+    ],
+    ['an SVG', () => new TextEncoder().encode('<svg onload="alert(1)"/>')],
+    [
+      'a JPEG',
+      () => {
+        const bytes = new Uint8Array(64);
+        bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+        return bytes;
+      },
+    ],
+    ['an empty file', () => new Uint8Array()],
+  ])('rejects %s and deletes the upload', async (_label, body) => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, body());
+
+    expect(okValue(await create(ctx, maskKey))).toEqual({
+      type: 'region_invalid',
+    });
+    expect(ctx.regions.rows).toHaveLength(0);
+    expect(ctx.storage.objects.has(maskKey)).toBe(false);
+  });
+
+  it('rejects an upload that never arrived', async () => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, undefined);
+
+    expect(okValue(await create(ctx, maskKey))).toEqual({
+      type: 'region_invalid',
+    });
+    expect(ctx.regions.rows).toHaveLength(0);
+  });
+
+  it('rejects an oversized object from its metadata, without downloading it', async () => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, maskPng());
+    vi.spyOn(ctx.storage.storage, 'getObjectMetadata').mockResolvedValue(
+      Result.Ok({
+        type: 'object_found',
+        contentType: 'image/png',
+        byteLength: 10 * 1024 * 1024 + 1,
+      })
+    );
+    const download = vi.spyOn(ctx.storage.storage, 'getObjectBytes');
+
+    expect(okValue(await create(ctx, maskKey))).toEqual({
+      type: 'region_invalid',
+    });
+    expect(download).not.toHaveBeenCalled();
+    expect(ctx.regions.rows).toHaveLength(0);
+  });
+
+  it('does not inspect a mask the caller never uploaded', async () => {
+    const ctx = setup();
+    const maskKey = unwrapParseResult(
+      toObjectKey('region-masks/someone-elses.png')
+    );
+    await ctx.storage.storage.putObject({
+      objectKey: maskKey,
+      body: maskPng(),
+      contentType: 'image/png',
+    });
+    const metadata = vi.spyOn(ctx.storage.storage, 'getObjectMetadata');
+
+    expect(okValue(await create(ctx, maskKey))).toEqual({
+      type: 'region_upload_unowned',
+    });
+    expect(metadata).not.toHaveBeenCalled();
+    // Not ours to delete.
+    expect(ctx.storage.objects.has(maskKey)).toBe(true);
+  });
+});
+
 describe('segmentation pipeline', () => {
   it('rejects a worker without a run ID before looking up or segmenting an image', async () => {
     const segment = vi.fn(createFakeSegmenter().segment);
@@ -431,18 +579,25 @@ describe('segmentation pipeline', () => {
       expected: { type: 'concept_omitted' },
       reason: 'prompt_rejected',
     },
-    {
-      rejection: 'invalid mask',
+    // A mask the provider delivered but that breaks the rules stays broken on
+    // retry, so the concept is omitted rather than tried again.
+    ...(
+      [
+        'too_large',
+        'content_type',
+        'declared_too_large',
+        'insecure_url',
+      ] as const
+    ).map((rejection) => ({
+      rejection,
       expected: { type: 'concept_omitted' },
       reason: 'invalid_mask',
+    })),
+    {
+      rejection: 'missing mask',
+      expected: { type: 'concept_failed', reason: 'mask_unavailable' },
+      reason: undefined,
     },
-    ...(['missing mask', 'content_type', 'declared_too_large'] as const).map(
-      (rejection) => ({
-        rejection,
-        expected: { type: 'concept_failed', reason: 'mask_unavailable' },
-        reason: undefined,
-      })
-    ),
   ] as const)(
     'handles $rejection without publishing a partial concept',
     async ({ rejection, expected, reason }) => {
@@ -480,10 +635,7 @@ describe('segmentation pipeline', () => {
       });
       if (rejection !== 'prompt' && rejection !== 'missing mask') {
         vi.spyOn(ctx.storage.storage, 'copyNewObjectFromUrl').mockResolvedValue(
-          Result.Ok({
-            type: 'copy_source_rejected',
-            reason: rejection === 'invalid mask' ? 'too_large' : rejection,
-          })
+          Result.Ok({ type: 'copy_source_rejected', reason: rejection })
         );
       }
       const omit = vi.spyOn(ctx.regions.repository, 'omitConcept');

@@ -21,6 +21,30 @@ const pollSchema = z.object({
 
 const PENDING = new Set(['Pending', 'Reasoning', 'Generating']);
 
+/**
+ * The polling URL comes back from the provider, is stored with the render and
+ * is later fetched with the API key attached. Only an https URL on bfl.ai or
+ * one of its subdomains may receive that key.
+ */
+const isBflPollingUrl = (value: string) => {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === 'https:' &&
+    url.username === '' &&
+    url.password === '' &&
+    (url.hostname === 'bfl.ai' || url.hostname.endsWith('.bfl.ai'))
+  );
+};
+
+/** A wrong or revoked key never starts working on retry. */
+const isCredentialRefusal = (status: number) =>
+  status === 401 || status === 403;
+
 const transient = (code: string, cause: unknown, status = 502) =>
   new AppError({
     code,
@@ -76,7 +100,8 @@ export const createBflFlux3Model = (config: {
         if (
           response.status === 400 ||
           response.status === 402 ||
-          response.status === 422
+          response.status === 422 ||
+          isCredentialRefusal(response.status)
         ) {
           return Result.Ok({
             type: 'model_rejected',
@@ -94,6 +119,14 @@ export const createBflFlux3Model = (config: {
         const parsed = submitSchema.safeParse(await response.json());
         if (!parsed.success)
           return Result.Error(transient('FLUX_SUBMIT_INVALID', parsed.error));
+        if (!isBflPollingUrl(parsed.data.polling_url)) {
+          // Terminal, not retried: the provider already accepted the job, so
+          // submitting again would only pay for it twice.
+          return Result.Ok({
+            type: 'model_rejected',
+            reason: 'provider_polling_url_untrusted',
+          });
+        }
         return Result.Ok({
           type: 'model_submitted',
           // The polling URL is what we need later; it embeds the task id.
@@ -110,8 +143,20 @@ export const createBflFlux3Model = (config: {
       }
     },
     async poll(pollingUrl) {
+      if (!isBflPollingUrl(pollingUrl)) {
+        return Result.Ok({
+          type: 'model_failed',
+          reason: 'flux_polling_url_untrusted',
+        });
+      }
       try {
         const response = await call(pollingUrl);
+        if (isCredentialRefusal(response.status)) {
+          return Result.Ok({
+            type: 'model_failed',
+            reason: 'flux_unauthorized',
+          });
+        }
         if (!response.ok && response.status !== 503) {
           return Result.Error(
             transient(

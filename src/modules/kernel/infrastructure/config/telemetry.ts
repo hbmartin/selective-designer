@@ -48,7 +48,7 @@ const proxyEnvSchema = baseEnvSchema.extend({
     .int()
     .positive()
     .optional(),
-  TELEMETRY_REQUIRE_AUTH: z.stringbool().default(false),
+  TELEMETRY_REQUIRE_AUTH: z.stringbool().optional(),
 });
 
 function readOtelConfig() {
@@ -125,7 +125,10 @@ function readTelemetryConfig() {
     proxyMaxBytes: env.TELEMETRY_PROXY_MAX_BYTES ?? 1_000_000,
     logMaxEvents: env.TELEMETRY_LOG_MAX_EVENTS ?? 50,
     rateLimitPerMinute: env.TELEMETRY_RATE_LIMIT_PER_MINUTE ?? 600,
-    requireAuth: env.TELEMETRY_REQUIRE_AUTH,
+    // Production forwards browser telemetry only for a signed-in user unless
+    // this is turned off explicitly: an open proxy lets anyone spend the
+    // collector and Sentry quota.
+    requireAuth: env.TELEMETRY_REQUIRE_AUTH ?? isProdRuntimeEnvironment(env),
   };
 }
 

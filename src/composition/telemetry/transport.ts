@@ -17,6 +17,8 @@ import { telemetrySignalUrl } from './collector-url';
 import { recordLocalTelemetrySummary } from './local-sqlite-sink';
 
 const RATE_LIMIT_WINDOW_MS = 60_000;
+/** Longest a browser's telemetry request waits on the collector or Sentry. */
+const UPSTREAM_TIMEOUT_MS = 5_000;
 
 type OtlpSignal = 'metrics' | 'traces';
 
@@ -164,11 +166,11 @@ const hasAuthenticatedSession = async (request: Request) => {
 };
 
 /**
- * Optional auth lock-down for the anonymous telemetry proxies. When
- * `TELEMETRY_REQUIRE_AUTH=true`, the OTLP and Sentry-tunnel proxies require an
- * authenticated session before forwarding (mirroring the always-on gate on
- * `/api/telemetry/logs`). Off by default so pre-login browser telemetry keeps
- * working.
+ * Sign-in requirement for the forwarding proxies. With
+ * `TELEMETRY_REQUIRE_AUTH` on, which is the production default, the OTLP and
+ * Sentry-tunnel proxies forward only for an authenticated session, like the
+ * always-on gate on `/api/telemetry/logs`. Elsewhere it is off so pre-login
+ * browser telemetry keeps working in development.
  */
 const enforceTelemetryAuth = async (request: Request) => {
   if (!getTelemetryConfig().requireAuth) return undefined;
@@ -220,6 +222,43 @@ const readBoundedBody = async (request: Request) => {
   return { ok: true as const, body: body.buffer };
 };
 
+/**
+ * Send one telemetry payload upstream. A slow or unreachable collector must
+ * not hold the browser's request open or surface as an unhandled error, so
+ * the call is bounded and every failure becomes an outcome.
+ */
+const forwardUpstream = async (
+  url: string,
+  init: { body: ArrayBuffer; headers: Record<string, string> }
+): Promise<
+  | { type: 'upstream_responded'; ok: boolean; status: number }
+  | { type: 'upstream_failed'; reason: 'timeout' | 'unreachable' }
+> => {
+  try {
+    const response = await fetch(url, {
+      body: init.body,
+      headers: init.headers,
+      method: 'POST',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    });
+    // Nothing reads the reply; release the connection.
+    await response.body?.cancel().catch(() => undefined);
+    return {
+      type: 'upstream_responded',
+      ok: response.ok,
+      status: response.status,
+    };
+  } catch (error) {
+    const timedOut =
+      error instanceof Error &&
+      (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return {
+      type: 'upstream_failed',
+      reason: timedOut ? 'timeout' : 'unreachable',
+    };
+  }
+};
+
 const forwardToCollector = async (
   signal: OtlpSignal,
   body: ArrayBuffer,
@@ -232,22 +271,22 @@ const forwardToCollector = async (
       ? { Authorization: `Bearer ${config.collectorBearerToken}` }
       : {}),
   };
-  const collectorResponse = await fetch(
+  const upstream = await forwardUpstream(
     telemetrySignalUrl(config.collectorUrl, signal),
-    {
-      body,
-      headers,
-      method: 'POST',
-    }
+    { body, headers }
   );
-  const status = collectorResponse.ok ? 202 : 502;
+  const status =
+    upstream.type === 'upstream_responded' && upstream.ok ? 202 : 502;
 
   recordLocalTelemetrySummary({
     bytes: body.byteLength,
     kind: 'otlp_proxy',
     signal,
     statusCode: status,
-    summary: { collectorStatus: collectorResponse.status, forwarded: true },
+    summary:
+      upstream.type === 'upstream_responded'
+        ? { collectorStatus: upstream.status, forwarded: true }
+        : { forwarded: false, reason: `collector_${upstream.reason}` },
   });
 
   return new Response(null, { status });
@@ -276,18 +315,21 @@ const forwardSentryEnvelope = async (body: ArrayBuffer) => {
     return noContent();
   }
 
-  const sentryResponse = await fetch(endpoint, {
+  const upstream = await forwardUpstream(endpoint, {
     body,
     headers: { 'Content-Type': 'application/x-sentry-envelope' },
-    method: 'POST',
   });
-  const status = sentryResponse.ok ? 202 : 502;
+  const status =
+    upstream.type === 'upstream_responded' && upstream.ok ? 202 : 502;
 
   recordLocalTelemetrySummary({
     bytes: body.byteLength,
     kind: 'sentry_tunnel',
     statusCode: status,
-    summary: { forwarded: true, sentryStatus: sentryResponse.status },
+    summary:
+      upstream.type === 'upstream_responded'
+        ? { forwarded: true, sentryStatus: upstream.status }
+        : { forwarded: false, reason: `sentry_${upstream.reason}` },
   });
 
   return new Response(null, { status });

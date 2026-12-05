@@ -26,7 +26,11 @@ export { renderOutputCleanup } from './infrastructure/drizzle/schema';
 export { renderResult as renderResultTable } from './infrastructure/drizzle/schema';
 export { renderOutputCleanupAcknowledgmentRequest } from './infrastructure/drizzle/schema';
 export { renderOutputCleanupRecovery } from './infrastructure/drizzle/schema';
-export { createPngMaskCompositor } from './infrastructure/masks/png-mask-compositor';
+export {
+  createPngMaskCompositor,
+  MAX_MASK_PIXELS,
+  toBinaryMask,
+} from './infrastructure/masks/png-mask-compositor';
 export { recordedSettings } from './infrastructure/providers/fal-image-models';
 export {
   addEdit,
