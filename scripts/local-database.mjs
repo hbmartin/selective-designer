@@ -61,11 +61,28 @@ const isProcessAlive = (pid) => {
   }
 };
 
+const lockOwner = () => {
+  try {
+    return Number(readFileSync(lockFile, 'utf8'));
+  } catch {
+    // Released between the failed create and this read.
+    return Number.NaN;
+  }
+};
+
 /** The folder can only be opened by one process; a second would corrupt it. */
 const takeLock = () => {
   mkdirSync(directory, { recursive: true });
-  if (existsSync(lockFile)) {
-    const owner = Number(readFileSync(lockFile, 'utf8'));
+  // Two tries: the second follows the removal of a lock nobody holds.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      // Creating fails when the file exists, so two starters cannot both win.
+      writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
+      return;
+    } catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+    }
+    const owner = lockOwner();
     if (
       Number.isInteger(owner) &&
       owner !== process.pid &&
@@ -75,8 +92,11 @@ const takeLock = () => {
         `The local database is already open in process ${owner}. Wait for it to finish starting, or stop it.`
       );
     }
+    rmSync(lockFile, { force: true });
   }
-  writeFileSync(lockFile, String(process.pid));
+  throw new Error(
+    'The local database lock kept reappearing. Another command is starting it; try again.'
+  );
 };
 
 const releaseLock = () => {

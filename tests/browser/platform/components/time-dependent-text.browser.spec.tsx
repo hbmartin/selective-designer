@@ -12,7 +12,9 @@ const hydrateLater = async (view: () => ReactNode) => {
   const html = renderToString(view());
   await new Promise((resolve) => setTimeout(resolve, 1100));
   const container = document.createElement('div');
-  container.innerHTML = html;
+  container.append(
+    ...new DOMParser().parseFromString(html, 'text/html').body.childNodes
+  );
   document.body.append(container);
   const recoverable = vi.fn();
   const root = hydrateRoot(container, view(), {
