@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -15,6 +16,7 @@ import { expect, it } from 'vitest';
 
 import {
   claimLocalDatabase,
+  LEASE_CLOSED,
   leaseLocalDatabase,
 } from '../../../scripts/lib/local-database-ownership.mjs';
 import { prepareLocalDatabaseSeed } from '../../../scripts/lib/local-database-seed.mjs';
@@ -45,6 +47,22 @@ it('holds ownership during startup and refuses a competing claim', async () => {
   } finally {
     owner.stopLeases();
     await owner.close();
+  }
+});
+
+it('marks an owner that closes before greeting with a stable error code', async () => {
+  const listener = createServer((socket) => socket.end());
+  listener.listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  try {
+    const address = listener.address();
+    if (!address || typeof address === 'string')
+      throw new Error('Missing fixture port');
+    await expect(
+      leaseLocalDatabase('owner', address.port)
+    ).rejects.toMatchObject({ code: LEASE_CLOSED });
+  } finally {
+    await new Promise<void>((done) => listener.close(() => done()));
   }
 });
 

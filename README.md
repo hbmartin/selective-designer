@@ -52,7 +52,7 @@ pnpm auth:password create person@example.com "Person" user   # Add an account
 
 Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `segmentation:cleanup`, `accounting:reconcile`) share an on-demand PGlite process for this checkout. The database stops after the last command or dev server releases its lease.
 
-The local database owner and its migration and seed commands write their output to `.local-database/owner.log`. The next owner moves that file to `.local-database/owner.log.1`. Startup failures report a short excerpt when available.
+The local database owner and its migration and seed commands write their output to `.local-database/owner.log`. The next owner moves that file to `.local-database/owner.log.1`. A start that fails before the owner takes over keeps its output in `.local-database/failed-start.log` instead. Startup failures name the log to read and report a short excerpt when available. A second stop signal ends an owner whose shutdown is stuck.
 
 The local database and its ownership listener bind to loopback ports `54330` and `54331`. A second checkout fails clearly while the first owns those ports. If first-time seeding was interrupted, the next start retries it. If an older, unmarked database has no seed accounts, run `pnpm db:seed`.
 

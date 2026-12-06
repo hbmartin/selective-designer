@@ -20,6 +20,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readSync,
   renameSync,
   rmSync,
@@ -31,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import {
   checkoutIdentity,
   claimLocalDatabase,
+  LEASE_CLOSED,
   leaseLocalDatabase,
   requireUnusedDatabasePort,
 } from './lib/local-database-ownership.mjs';
@@ -47,12 +49,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = path.join(root, LOCAL_DATABASE_DIRECTORY);
 const dataDirectory = path.join(directory, 'data');
 const ownerLog = path.join(directory, 'owner.log');
+// A start that fails before taking ownership keeps its output here.
+const failedStartLog = path.join(directory, 'failed-start.log');
+const STARTUP_LOG = /^owner-start-[a-f0-9-]+\.log$/u;
 const checkout = checkoutIdentity(root);
 const WAIT_TIMEOUT_MS = 120_000;
 const STARTUP_STDERR_LIMIT = 4 * 1024;
 
 const log = (message) => console.log(`[local-database] ${message}`);
-const withOwnerLog = (message) => `${message} See ${ownerLog}.`;
+const withLog = (message, file) => `${message} See ${file}.`;
+const withOwnerLog = (message) => withLog(message, ownerLog);
 const reportOwner = (message) => console.error(`[local-database] ${message}`);
 
 const runChild = (command, args, env, { lease, stdio = 'inherit' } = {}) =>
@@ -180,55 +186,78 @@ const startServer = async () => {
   };
 };
 
+/** Remove startup logs left by owners whose launchers stopped waiting. */
+const removeStaleStartupLogs = (current) => {
+  const cutoff = Date.now() - WAIT_TIMEOUT_MS;
+  for (const name of readdirSync(directory)) {
+    if (name === current || !STARTUP_LOG.test(name)) continue;
+    const file = path.join(directory, name);
+    const stats = lstatSync(file, { throwIfNoEntry: false });
+    if (stats?.isFile() && stats.mtimeMs < cutoff)
+      rmSync(file, { force: true });
+  }
+};
+
+/**
+ * The owner moves its startup log to owner.log once it owns the database. If
+ * it fails before then, the log stays for the launcher to keep.
+ */
 const own = async () => {
   const [candidate] = command;
-  if (!/^owner-start-[a-f0-9-]+\.log$/u.test(candidate ?? ''))
+  if (!STARTUP_LOG.test(candidate ?? ''))
     throw new Error('Missing local database startup log.');
   const startupLog = path.join(directory, candidate);
-  try {
-    const owner = await claimLocalDatabase(checkout, undefined, reportOwner);
-    if (!owner) return 0;
-    try {
-      // Reset can remove the candidate before it acquires ownership.
-      if (!lstatSync(startupLog, { throwIfNoEntry: false })) {
-        await owner.close();
-        return 0;
-      }
-      const previous = lstatSync(ownerLog, { throwIfNoEntry: false });
-      if (previous) {
-        if (!previous.isFile())
-          throw new Error(`Expected a file at ${ownerLog}.`);
-        renameSync(ownerLog, `${ownerLog}.1`);
-      }
-      // The owner and setup children keep writing to the same file descriptor.
-      renameSync(startupLog, ownerLog);
-      reportOwner('Starting.');
-      const stop = await startServer();
-      const shutdownFailed = (error) => {
-        reportOwner(error.message);
-        process.exitCode = 1;
-      };
-      let terminating = false;
-      const terminate = () => {
-        if (terminating) return;
-        terminating = true;
-        owner.stopLeases();
-        void stop()
-          .catch(shutdownFailed)
-          .finally(() => owner.close())
-          .catch(shutdownFailed);
-      };
-      process.on('SIGINT', terminate);
-      process.on('SIGTERM', terminate);
-      reportOwner('Ready.');
-      owner.ready(stop);
-    } catch (error) {
-      reportOwner(error.message);
-      await owner.close();
-      return 1;
-    }
-  } finally {
+  const owner = await claimLocalDatabase(checkout, undefined, reportOwner);
+  if (!owner) {
+    // Another owner is running: this start has nothing to report.
     rmSync(startupLog, { force: true });
+    return 0;
+  }
+  try {
+    // Reset can remove the candidate before it acquires ownership.
+    if (!lstatSync(startupLog, { throwIfNoEntry: false })) {
+      await owner.close();
+      return 0;
+    }
+    removeStaleStartupLogs(candidate);
+    const previous = lstatSync(ownerLog, { throwIfNoEntry: false });
+    if (previous) {
+      if (!previous.isFile())
+        throw new Error(`Expected a file at ${ownerLog}.`);
+      renameSync(ownerLog, `${ownerLog}.1`);
+    }
+    // The owner and setup children keep writing to the same file descriptor.
+    renameSync(startupLog, ownerLog);
+    reportOwner('Starting.');
+    const stop = await startServer();
+    const shutdownFailed = (error) => {
+      reportOwner(error.message);
+      process.exitCode = 1;
+    };
+    let terminating = false;
+    const terminate = (signal) => {
+      if (terminating) {
+        // A repeated signal means the graceful shutdown is stuck.
+        reportOwner(
+          `${signal} again during shutdown: exiting without finishing it.`
+        );
+        process.exit(1);
+      }
+      terminating = true;
+      owner.stopLeases();
+      void stop()
+        .catch(shutdownFailed)
+        .finally(() => owner.close())
+        .catch(shutdownFailed);
+    };
+    process.on('SIGINT', terminate);
+    process.on('SIGTERM', terminate);
+    reportOwner('Ready.');
+    owner.ready(stop);
+  } catch (error) {
+    reportOwner(error.message);
+    await owner.close();
+    return 1;
   }
 };
 
@@ -242,6 +271,21 @@ const startupExcerpt = (fd) => {
     return tail.toString('utf8', start, length).trim();
   } catch {
     return '';
+  }
+};
+
+/**
+ * Name the log that holds a failed owner's output. An owner that got as far
+ * as owning the database moved its startup log to owner.log. Otherwise the
+ * startup log becomes the one failed-start log, replacing an older one.
+ */
+const keepFailedStartLog = (startupLog) => {
+  if (!lstatSync(startupLog, { throwIfNoEntry: false })) return ownerLog;
+  try {
+    renameSync(startupLog, failedStartLog);
+    return failedStartLog;
+  } catch {
+    return startupLog;
   }
 };
 
@@ -284,15 +328,17 @@ function launchOwner() {
   child.once('close', (code, signal) => {
     exited = true;
     if (code === 0 || failure || fd === undefined) return;
-    const message = withOwnerLog(
-      `The local database owner exited during startup (${signal ?? code}).`
+    const message = withLog(
+      `The local database owner exited during startup (${signal ?? code}).`,
+      keepFailedStartLog(startupLog)
     );
     failure = new Error(
       [message, startupExcerpt(fd)].filter(Boolean).join('\n')
     );
   });
   child.once('error', (error) => {
-    failure = new Error(withOwnerLog(error.message), { cause: error });
+    // The owner never ran, so it wrote no log.
+    failure = new Error(error.message, { cause: error });
     dispose();
     rmSync(startupLog, { force: true });
   });
@@ -316,8 +362,7 @@ const openLocalDatabase = async (mayStart) => {
         // A failed owner can close the socket before sending its greeting.
         if (
           launch &&
-          (error.code === 'ECONNRESET' ||
-            error.message === 'The local database owner closed the lease.')
+          (error.code === 'ECONNRESET' || error.code === LEASE_CLOSED)
         )
           return { state: 'stopping' };
         throw error;

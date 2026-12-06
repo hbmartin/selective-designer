@@ -1768,21 +1768,28 @@ describe('atomic image and detection writes', () => {
         );
         expect(dryRun?.statement).toContain('count(');
         expect(batch?.statement).toContain('for update');
+        // EXPLAIN (GENERIC_PLAN) needs PostgreSQL 16. Older servers still
+        // check the plan for the actual statement and bindings.
+        const server = await client.query<{ version: number }>(
+          "select current_setting('server_version_num')::int as version"
+        );
+        const explainsGenericPlans = server.rows[0]!.version >= 160_000;
         for (const step of [dryRun!, batch!]) {
           // oxlint-disable-next-line no-await-in-loop -- this test uses a single native connection.
-          const generic = await client.query(
-            `EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${step.statement}`
-          );
+          const generic = await (explainsGenericPlans
+            ? client.query(
+                `EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${step.statement}`
+              )
+            : undefined);
           // oxlint-disable-next-line no-await-in-loop -- explain the actual repository statement and bindings.
           const actual = await client.query(
             `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${step.statement}`,
             step.parameters
           );
-          for (const plan of [
-            generic.rows[0]!['QUERY PLAN'][0].Plan,
-            actual.rows[0]!['QUERY PLAN'][0].Plan,
-          ]) {
-            const serialized = JSON.stringify(plan);
+          for (const result of generic ? [generic, actual] : [actual]) {
+            const serialized = JSON.stringify(
+              result.rows[0]!['QUERY PLAN'][0].Plan
+            );
             expect(serialized).toContain(
               'upload_intent_managed_region_expiry_idx'
             );

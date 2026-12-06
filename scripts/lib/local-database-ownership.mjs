@@ -8,6 +8,8 @@ import {
 } from './local-database-target.mjs';
 
 export const OWNERSHIP_PORT = 54331;
+/** The error code when the owner closes the socket before a reply. */
+export const LEASE_CLOSED = 'LEASE_CLOSED';
 const HANDSHAKE_TIMEOUT_MS = 3000;
 const INITIAL_LEASE_TIMEOUT_MS = 5000;
 const PROTOCOL_VERSION = 2;
@@ -138,7 +140,11 @@ function readLine(socket, handle) {
 function receiveLine(socket) {
   return new Promise((resolve, reject) => {
     const closed = () =>
-      reject(new Error('The local database owner closed the lease.'));
+      reject(
+        Object.assign(new Error('The local database owner closed the lease.'), {
+          code: LEASE_CLOSED,
+        })
+      );
     socket.once('close', closed);
     readLine(socket, (line) => {
       socket.off('close', closed);
