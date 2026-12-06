@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
-import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
+import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
 
 import { Button } from '@/platform/components/ui/button';
 import { Checkbox } from '@/platform/components/ui/checkbox';
@@ -194,7 +194,7 @@ export const RenderDialog = (props: {
   const renderButton = useRef<HTMLButtonElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
   const dialogContent = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useFocusAfterButtonRemoval(dialogTitle, {
+  const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(dialogTitle, {
     enabled: props.open,
     container: dialogContent,
   });

@@ -15,9 +15,10 @@ import {
 } from 'lucide-react';
 import { type RefCallback, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useMergeRefs } from 'react-merge-refs';
 import { toast } from 'sonner';
 
-import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
+import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { Badge } from '@/platform/components/ui/badge';
@@ -45,15 +46,16 @@ const CARD_SELECTOR = '[data-moodboard-card]';
 const ItemCard = ({
   item,
   designId,
-  removeButtonRef,
+  cardRemovalRef,
 }: {
   item: ItemView;
   designId: DesignId;
-  removeButtonRef: RefCallback<HTMLButtonElement>;
+  cardRemovalRef: RefCallback<HTMLLIElement>;
 }) => {
   const { t } = useTranslation(['moodboard']);
   const card = useRef<HTMLLIElement>(null);
-  const retryCutoutRef = useFocusAfterButtonRemoval(card, { enabled: true });
+  const cardRef = useMergeRefs([cardRemovalRef, card]);
+  const retryCutoutRef = useFocusAfterRemoval<HTMLButtonElement>(card);
   const queryClient = useQueryClient();
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: moodboardQueries.all() });
@@ -73,7 +75,7 @@ const ItemCard = ({
 
   return (
     <li
-      ref={card}
+      ref={cardRef}
       tabIndex={-1}
       className="flex flex-col gap-1.5 rounded-lg border bg-card p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       data-moodboard-card
@@ -154,7 +156,6 @@ const ItemCard = ({
           aria-label={t('moodboard:panel.remove')}
           focusableWhenDisabled
           loading={remove.isPending}
-          ref={removeButtonRef}
           onClick={() => remove.mutate({ itemId: item.id })}
         >
           <Trash2Icon />
@@ -193,19 +194,17 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   const itemsQueryKey = hashKey(itemsOptions.queryKey);
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  const retryItemsRef = useFocusAfterButtonRemoval(heading, {
-    enabled: items !== undefined,
-  });
-  const findNeighbourCard = useCallback((button: HTMLButtonElement) => {
+  const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(heading);
+  const findCardTargets = useCallback((removedCard: HTMLLIElement) => {
     const cards = [
-      ...(panel.current?.querySelectorAll<HTMLElement>(CARD_SELECTOR) ?? []),
+      ...(panel.current?.querySelectorAll<HTMLLIElement>(CARD_SELECTOR) ?? []),
     ];
-    const index = cards.findIndex((card) => card.contains(button));
-    return index < 0 ? null : (cards[index + 1] ?? cards[index - 1] ?? null);
+    const index = cards.indexOf(removedCard);
+    if (index < 0) return [];
+    return [...cards.slice(index + 1), ...cards.slice(0, index).reverse()];
   }, []);
-  const removeItemRef = useFocusAfterButtonRemoval(heading, {
-    enabled: items !== undefined,
-    findTarget: findNeighbourCard,
+  const cardRemovalRef = useFocusAfterRemoval(heading, {
+    findTargets: findCardTargets,
   });
   const groups = groupByCategory(items ?? []);
 
@@ -293,7 +292,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
                 key={item.id}
                 item={item}
                 designId={props.designId}
-                removeButtonRef={removeItemRef}
+                cardRemovalRef={cardRemovalRef}
               />
             ))}
           </ul>

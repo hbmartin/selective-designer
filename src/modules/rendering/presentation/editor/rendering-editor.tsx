@@ -24,7 +24,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
-import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
+import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
@@ -368,12 +368,12 @@ const EditorBody = (
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useFocusAfterButtonRemoval(moveTool, {
+  const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
     enabled: !renderOpen,
   });
   const itemsHeading = useRef<HTMLHeadingElement>(null);
-  const retryItemsRef = useFocusAfterButtonRemoval(itemsHeading, {
-    enabled: !itemsUnavailable && !renderOpen,
+  const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
+    enabled: !renderOpen,
   });
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(

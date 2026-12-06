@@ -3,7 +3,7 @@ import { Suspense, use, useRef } from 'react';
 import { expect, it, onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-react';
 
-import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
+import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
 
 const Wait = (props: { promise: Promise<void> }) => {
   use(props.promise);
@@ -12,7 +12,7 @@ const Wait = (props: { promise: Promise<void> }) => {
 
 const Owner = (props: { buttons: string[]; pending?: Promise<void> }) => {
   const fallback = useRef<HTMLHeadingElement>(null);
-  const buttonRef = useFocusAfterButtonRemoval(fallback, { enabled: true });
+  const buttonRef = useFocusAfterRemoval<HTMLButtonElement>(fallback);
   return (
     <section>
       <h2 ref={fallback} tabIndex={-1}>
