@@ -216,7 +216,8 @@ const mountEditor = async ({
   const onSubmitted = vi.fn();
   const editor = (
     itemIds: string[],
-    itemsUnavailable?: RenderingEditorProps['itemsUnavailable']
+    itemsUnavailable?: RenderingEditorProps['itemsUnavailable'],
+    itemsQueryKey = 'items-for-design'
   ) => (
     <QueryClientProvider client={client}>
       {wrapEditor(
@@ -236,6 +237,7 @@ const mountEditor = async ({
             ready: true,
           }))}
           itemsUnavailable={itemsUnavailable}
+          itemsQueryKey={itemsQueryKey}
           regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
           onSegmentAt={vi.fn()}
           createRegionAction={createRegionAction}
@@ -281,47 +283,99 @@ const mountEditor = async ({
     unmount: view.unmount,
     changeItems: (
       itemIds: string[],
-      itemsUnavailable?: RenderingEditorProps['itemsUnavailable']
-    ) => view.rerender(editor(itemIds, itemsUnavailable)),
+      itemsUnavailable?: RenderingEditorProps['itemsUnavailable'],
+      itemsQueryKey?: string
+    ) => view.rerender(editor(itemIds, itemsUnavailable, itemsQueryKey)),
   };
 };
 
-it('announces an initial item-load failure in the same status region through Retry', async () => {
-  const editor = await mountEditor({
-    initialItemsUnavailable: { type: 'loading' },
-  });
-  const editPanel = page.getByRole('complementary', { name: 'Edits' });
-  await expect
-    .element(editPanel.getByRole('group', { name: 'Loading mood board items' }))
-    .toBeVisible();
-  const status = editPanel.getByRole('status');
-  const originalStatus = status.element();
-  expect(originalStatus).toBeEmptyDOMElement();
+it.each([
+  { result: 'populated', items: ['chair-a'], nextButton: 'Place chair-a' },
+  { result: 'empty', items: [], nextButton: 'Door' },
+])(
+  'announces an item-load failure and restores panel focus after a $result Retry result',
+  async ({ items, nextButton }) => {
+    const editor = await mountEditor({
+      initialItemsUnavailable: { type: 'loading' },
+    });
+    const editPanel = page.getByRole('complementary', { name: 'Edits' });
+    await expect
+      .element(
+        editPanel.getByRole('group', { name: 'Loading mood board items' })
+      )
+      .toBeVisible();
+    const status = editPanel.getByRole('status');
+    const originalStatus = status.element();
+    expect(originalStatus).toBeEmptyDOMElement();
 
-  const move = page.getByRole('button', { name: 'Move', exact: true });
-  (move.element() as HTMLButtonElement).focus();
-  await editor.changeItems([], {
-    type: 'error',
-    errorUpdateCount: 1,
-    retryAction: () => editor.changeItems(['chair-a']),
-    retrying: false,
-  });
-  await expect
-    .element(status)
-    .toHaveTextContent('Mood board items couldn’t be loaded.');
-  expect(status.element()).toBe(originalStatus);
-  await expect.element(move).toHaveFocus();
+    const move = page.getByRole('button', { name: 'Move', exact: true });
+    (move.element() as HTMLButtonElement).focus();
+    await editor.changeItems([], {
+      type: 'error',
+      errorUpdateCount: 1,
+      retryAction: () => editor.changeItems(items),
+      retrying: false,
+    });
+    await expect
+      .element(status)
+      .toHaveTextContent('Mood board items couldn’t be loaded.');
+    expect(status.element()).toBe(originalStatus);
+    await expect.element(move).toHaveFocus();
 
-  const retry = editPanel.getByRole('button', { name: 'Retry' });
-  expect(originalStatus.contains(retry.element())).toBe(false);
-  (retry.element() as HTMLButtonElement).focus();
-  await setupUser().keyboard('{Enter}');
-  await expect
-    .element(editPanel.getByRole('button', { name: 'Place chair-a' }))
-    .toBeVisible();
-  expect(status.element()).toBe(originalStatus);
-  expect(originalStatus).toBeEmptyDOMElement();
-});
+    const retry = editPanel.getByRole('button', { name: 'Retry' });
+    expect(originalStatus.contains(retry.element())).toBe(false);
+    (retry.element() as HTMLButtonElement).focus();
+    const user = setupUser();
+    await user.keyboard('{Enter}');
+    const heading = editPanel.getByRole('heading', { name: 'Mood board' });
+    await expect.element(heading).toHaveFocus();
+    const recoveredContent = items.length
+      ? editPanel.getByRole('button', { name: nextButton })
+      : editPanel.getByText('Add items to the mood board first.');
+    await expect.element(recoveredContent).toBeVisible();
+    await user.tab();
+    await expect
+      .element(editPanel.getByRole('button', { name: nextButton }))
+      .toHaveFocus();
+    expect(status.element()).toBe(originalStatus);
+    expect(originalStatus).toBeEmptyDOMElement();
+  }
+);
+
+it.each(['focus moved', 'query changed'] as const)(
+  'keeps the current focus when an editor Retry completes after %s',
+  async (action) => {
+    const failure = {
+      type: 'error',
+      errorUpdateCount: 1,
+      retryAction: vi.fn(async () => {}),
+      retrying: false,
+    } as const;
+    const editor = await mountEditor({ initialItemsUnavailable: failure });
+    const panel = page.getByRole('complementary', { name: 'Edits' });
+    const retry = panel.getByRole('button', { name: 'Retry' });
+    await expect.element(retry).toBeEnabled();
+    (retry.element() as HTMLButtonElement).focus();
+    await setupUser().keyboard('{Enter}');
+    expect(failure.retryAction).toHaveBeenCalledOnce();
+    await editor.changeItems([], { ...failure, retrying: true });
+    await expect.element(retry).toHaveFocus();
+    const move = page.getByRole('button', { name: 'Move', exact: true });
+    if (action === 'focus moved') (move.element() as HTMLButtonElement).focus();
+    await editor.changeItems(
+      ['chair-a'],
+      undefined,
+      action === 'query changed' ? 'items-for-another-design' : undefined
+    );
+
+    await expect
+      .element(panel.getByRole('button', { name: 'Place chair-a' }))
+      .toBeVisible();
+    const expectedFocus =
+      action === 'focus moved' ? move.element() : document.body;
+    await expect.poll(() => document.activeElement).toBe(expectedFocus);
+  }
+);
 
 it('reannounces cached item failures and keeps the same focused Retry while fetching', async () => {
   const retryAction = vi.fn(async () => {});
@@ -437,7 +491,7 @@ it('keeps brush recovery available after switching tools and retries the same ma
   reply.resolve({ type: 'region_saved' });
   await expect.element(retry).not.toBeInTheDocument();
   await expect.element(lasso).toHaveFocus();
-  expect(status).toHaveTextContent('Selection saved.');
+  await expect.element(selectionStatus).toHaveTextContent('Selection saved.');
   await page.getByRole('button', { name: 'Brush', exact: true }).click();
   await expect
     .element(page.getByRole('button', { name: 'Save brushed region' }))

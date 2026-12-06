@@ -1411,17 +1411,19 @@ describe('atomic image and detection writes', () => {
   });
 
   it.each(
-    (
-      ['rejected stage', 'failed stage read', 'failed publish'] as const
-    ).flatMap((failure) =>
+    [
+      { failure: 'rejected stage', trigger: 'staged_rejected' },
+      { failure: 'failed stage read', trigger: 'staged_read' },
+      { failure: 'failed publish', trigger: 'publish' },
+    ].flatMap((scenario) =>
       (['reservation', 'retained record'] as const).map((lookup) => ({
-        failure,
+        ...scenario,
         lookup,
       }))
     )
   )(
     'preserves a committed Region when a $failure meets a failed $lookup lookup',
-    async ({ failure, lookup }) => {
+    async ({ failure, lookup, trigger }) => {
       const ctx = await managedMask();
       const lostReply = new AppError({
         code: 'LOST_REPLY',
@@ -1482,6 +1484,22 @@ describe('atomic image and detection writes', () => {
       if (result.isOk())
         throw new Error(`Unexpected save outcome: ${result.get().type}`);
       expect(result.getError()).toBe(lookupError);
+      expect(ctx.kernel.logger.warn).toHaveBeenCalledExactlyOnceWith({
+        event: 'segmentation.mask.publication_confirmation_failed',
+        details: {
+          trigger,
+          confirmation: {
+            errorNames: ['AppError'],
+            errorCodes: ['MANUAL_MASK_PERSISTENCE_FAILED'],
+          },
+          ...(failure !== 'rejected stage' && {
+            original: {
+              errorNames: ['AppError'],
+              errorCodes: ['LOST_REPLY'],
+            },
+          }),
+        },
+      });
       expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
         'regions_created'
       );

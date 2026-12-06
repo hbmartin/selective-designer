@@ -24,6 +24,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
+import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
@@ -66,7 +67,6 @@ import {
   type DraftSubmissionSnapshot,
   useDraftAutosave,
 } from './use-draft-autosave';
-import { useDraftReloadFocus } from './use-draft-reload-focus';
 import { renderingQueries } from '../wired-queries';
 import type { RenderSourceView } from '../../application/use-cases/renders';
 import {
@@ -368,7 +368,14 @@ const EditorBody = (
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
+  const reloadButtonRef = useFocusAfterButtonRemoval(moveTool, {
+    enabled: !renderOpen,
+  });
+  const itemsHeading = useRef<HTMLHeadingElement>(null);
+  const retryItemsRef = useFocusAfterButtonRemoval(itemsHeading, {
+    enabled: !itemsUnavailable && !renderOpen,
+    scopeKey: props.itemsQueryKey,
+  });
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
     (draft, origin) => {
@@ -872,7 +879,11 @@ const EditorBody = (
         aria-label={t('rendering:edits.title')}
       >
         <section className="flex flex-col gap-2">
-          <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+          <h2
+            ref={itemsHeading}
+            tabIndex={-1}
+            className="rounded-sm text-xs font-semibold tracking-wide text-muted-foreground uppercase focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+          >
             {t('rendering:items.title')}
           </h2>
           {itemsUnavailable?.type === 'loading' && (
@@ -909,6 +920,7 @@ const EditorBody = (
                 variant="secondary"
                 focusableWhenDisabled
                 loading={itemLoadFailure.retrying}
+                ref={retryItemsRef}
                 onClick={() => void itemLoadFailure.retryAction()}
               >
                 {t('rendering:items.retry')}
