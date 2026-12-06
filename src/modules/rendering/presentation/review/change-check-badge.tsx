@@ -1,5 +1,5 @@
 import { AlertTriangleIcon, CheckCircle2Icon } from 'lucide-react';
-import { useTransition } from 'react';
+import { useState, useTransition } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Badge } from '@/platform/components/ui/badge';
@@ -10,11 +10,12 @@ import type { ChangeCheck } from './change-check';
 
 export const ChangeCheckBadge = (props: {
   check: ChangeCheck | undefined;
-  retryAction: () => Promise<void>;
+  retryAction: () => Promise<'checked' | 'unavailable'>;
 }) => {
   const { t } = useTranslation(['rendering']);
   const { check } = props;
   const [retrying, retry] = useTransition();
+  const [refreshFailed, setRefreshFailed] = useState(false);
   if (!check) {
     return (
       <span className="flex items-center gap-1 text-xs text-muted-foreground">
@@ -35,12 +36,23 @@ export const ChangeCheckBadge = (props: {
             size="xs"
             variant="ghost"
             loading={retrying}
-            onClick={() =>
-              retry(() => props.retryAction().catch(() => undefined))
-            }
+            onClick={() => {
+              setRefreshFailed(false);
+              retry(async () => {
+                const outcome = await props
+                  .retryAction()
+                  .catch(() => 'unavailable');
+                setRefreshFailed(outcome === 'unavailable');
+              });
+            }}
           >
             {t('rendering:check.retry')}
           </Button>
+        )}
+        {refreshFailed && check.reason === 'image_unreadable' && (
+          <span className="block" role="status">
+            {t('rendering:check.retryFailed')}
+          </span>
         )}
       </span>
     );

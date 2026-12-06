@@ -80,13 +80,13 @@ export const useChangeCheck = (
 
   return {
     data: data?.check,
-    retryAction: async () => {
+    retryAction: async (): Promise<'checked' | 'unavailable'> => {
       const render = await client.fetchQuery({
         ...renderingQueries.render({ renderId: input.renderId, scopeKey }),
         staleTime: 0,
       });
       const result = render.results.find((item) => item.id === input.resultId);
-      if (!render.sourceUrl || !result?.outputUrl) return;
+      if (!render.sourceUrl || !result?.outputUrl) return 'unavailable';
       await client.fetchQuery({
         ...changeCheckQuery(scopeKey, {
           resultId: input.resultId,
@@ -97,6 +97,7 @@ export const useChangeCheck = (
         }),
         staleTime: 0,
       });
+      return 'checked';
     },
   };
 };

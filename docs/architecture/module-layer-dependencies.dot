@@ -216,6 +216,7 @@ digraph ModuleLayerDependencies {
   "rendering/infrastructure" -> "rendering/application" [style="solid"];
   "rendering/infrastructure" -> "rendering/domain" [style="solid"];
   "rendering/presentation" -> "auth/public" [style="solid"];
+  "rendering/presentation" -> "kernel/transport" [style="solid"];
   "rendering/presentation" -> "rendering/domain" [style="solid"];
   "rendering/presentation" -> "rendering/public" [style="solid"];
   "rendering/public" -> "rendering/application" [style="solid"];
@@ -249,6 +250,7 @@ digraph ModuleLayerDependencies {
   "segmentation/public" -> "segmentation/transport" [style="dotted"];
   "segmentation/transport" -> "auth/public" [style="dashed"];
   "segmentation/transport" -> "kernel/domain" [style="solid"];
+  "segmentation/transport" -> "kernel/public" [style="solid"];
   "segmentation/transport" -> "kernel/transport" [style="solid"];
   "segmentation/transport" -> "segmentation/domain" [style="solid"];
   "user/application" -> "user/domain" [style="solid"];

@@ -12,12 +12,18 @@ import {
 import { readPngHeader } from '@/modules/kernel/domain/png-header';
 import {
   IMMUTABLE_OBJECT_CACHE_CONTROL,
+  REGION_MASK_STAGING_PREFIX,
   uploadPurposePolicies,
 } from '@/modules/kernel/domain/upload-policy';
 
+import { publishManualMask } from './publish-manual-mask';
 import { loadOwnedImage, type RegionView, toRegionView } from './regions';
 import type { SegmentationResultOf, SegmentationUseCaseDeps } from './types';
 import type { RegionRepository, SegmentableImage } from '../ports/ports';
+import {
+  MANUAL_MASK_PREFIX,
+  manualMaskKeyId,
+} from '../../domain/manual-mask-keys';
 import {
   type FractionalBox,
   isValidFractionalBox,
@@ -53,7 +59,7 @@ const inspectMask = async (
     return Result.Ok({ type: 'mask_rejected' });
   }
 
-  const object = await deps.objectStorage.getObjectBytes(key);
+  const object = await deps.objectStorage.getObjectBytes(key, maxBytes);
   if (object.isError()) return Result.Error(object.getError());
   const found = object.get();
   if (found.type !== 'object_found' || found.bytes.byteLength > maxBytes) {
@@ -110,9 +116,12 @@ export async function createManualRegion(
   const access = owned.get();
   if (access.type !== 'ok') return Result.Ok(access);
 
-  const uploadId = /^region-masks\/([A-Za-z0-9_-]+)\.png$/u.exec(
+  const managedUploadId = manualMaskKeyId(
+    REGION_MASK_STAGING_PREFIX,
     input.maskKey
-  )?.[1];
+  );
+  const uploadId =
+    managedUploadId ?? manualMaskKeyId('region-masks/', input.maskKey);
   if (!uploadId || !isValidFractionalBox(input.box)) {
     return Result.Ok({ type: 'region_invalid' });
   }
@@ -145,6 +154,39 @@ export async function createManualRegion(
   if (intent.isError()) return Result.Error(intent.getError());
   if (intent.get().type === 'upload_intent_unowned') {
     return Result.Ok({ type: 'region_upload_unowned' });
+  }
+  if (managedUploadId) {
+    const key = toObjectKey(`${MANUAL_MASK_PREFIX}${managedUploadId}.png`);
+    if (key.isError()) return Result.Error(key.getError());
+    const label =
+      input.label.trim().slice(0, REGION_LABEL_MAX_LENGTH) || input.source;
+    const outcome = await publishManualMask(
+      deps,
+      {
+        uploadKey: input.maskKey,
+        userId: input.currentUserId,
+        imageId: input.imageId,
+        source: input.source,
+        label,
+        box: input.box,
+      },
+      {
+        id: regionId,
+        designId: access.image.designId,
+        imageId: access.image.imageId,
+        source: input.source,
+        label,
+        maskKey: key.get(),
+        box: input.box,
+        score: null,
+        isSuggestion: false,
+        carriedFromRegionId: null,
+      },
+      () => inspectMask(deps, input.maskKey, access.image)
+    );
+    if (outcome.isError()) return Result.Error(outcome.getError());
+    const { type } = outcome.get();
+    return type === 'mask_published' ? replay() : Result.Ok({ type });
   }
   if (intent.get().type === 'upload_intent_spent') return replay();
 

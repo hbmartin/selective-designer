@@ -1,19 +1,17 @@
 import { readFile } from 'node:fs/promises';
 import { Client } from 'pg';
 
-import { createObjectStorage, getStorageMode } from '@/modules/kernel/backend';
+import { FilesystemObjectStorage } from '@/modules/kernel/infrastructure/storage/filesystem-object-storage';
 
 import { resolveE2EDatabase } from './e2e-database-config';
+import { resolveE2EStorageDirectory } from './e2e-storage-config';
 
 export const seedEditorDesign = async (ownerEmail: string) => {
-  if (getStorageMode() !== 'filesystem') {
-    throw new Error(
-      'The editor fixture requires the local filesystem object store'
-    );
-  }
   const designId = crypto.randomUUID();
   const key = `e2e-fixtures/editor/${designId}.png`;
-  const storage = createObjectStorage();
+  const storage = new FilesystemObjectStorage({
+    directory: await resolveE2EStorageDirectory(),
+  });
   const uploaded = await storage.putObject({
     objectKey: key,
     body: await readFile('public/web-app-manifest-512x512.png'),
@@ -53,7 +51,9 @@ export const readBrushMasks = async (designId: string) => {
       `select id, "maskKey" from region where "designId" = $1 and source = 'brush'`,
       [designId]
     );
-    const storage = createObjectStorage();
+    const storage = new FilesystemObjectStorage({
+      directory: await resolveE2EStorageDirectory(),
+    });
     return await Promise.all(
       rows.map(async (row) => {
         const object = await storage.getObjectBytes(row.maskKey);

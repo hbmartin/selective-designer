@@ -554,7 +554,10 @@ const EditorBody = (
             : [{ kind: 'polygon', points: selection.points }];
         const mask =
           preparedRegion.current ?? (await rasterizeMask(shapes, size));
-        if (!mask) return;
+        if (!mask) {
+          if (selection.source === 'lasso') clearPendingSelection(selection);
+          return;
+        }
         preparedRegion.current = mask;
         const outcome = await props.createRegionAction({
           mask: mask.blob,

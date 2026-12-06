@@ -119,9 +119,9 @@ async function startOwnedWebserver(
   commandTerminal?: ReturnType<typeof createE2ETerminal>
 ) {
   const config = configureE2EDatabase();
-  const storage = configureE2EStorage();
+  const storageRunId = configureE2EStorage();
   const terminal = commandTerminal ?? createE2ETerminal();
-  let releaseStorage: (() => void) | undefined;
+  let releaseStorage: (() => Promise<void>) | undefined;
   let database: PGlite | undefined;
   let socket: PGLiteSocketServer | undefined;
   let vite: ViteDevServer | undefined;
@@ -238,11 +238,7 @@ async function startOwnedWebserver(
       try {
         await socket?.stop();
       } finally {
-        try {
-          await database?.close();
-        } finally {
-          releaseStorage?.();
-        }
+        await database?.close();
       }
     })();
     return databaseCleanup;
@@ -620,6 +616,15 @@ async function startOwnedWebserver(
       } catch (error) {
         failures.push(error);
       }
+      // If retirement is uncertain, keep the guard alive until this process
+      // exits. The Playwright runner can then safely remove the store.
+      if (failures.length === 0) {
+        try {
+          await releaseStorage?.();
+        } catch (error) {
+          failures.push(error);
+        }
+      }
       // Settled historical failures do not require the configuration bridge.
       try {
         await configuration?.remove();
@@ -835,7 +840,10 @@ async function startOwnedWebserver(
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
   try {
-    releaseStorage = claimE2EStorage(storage.directory);
+    await acquire(claimE2EStorage(storageRunId), (storage) => {
+      process.env.LOCAL_STORAGE_DIR = storage.directory;
+      releaseStorage = storage.release;
+    });
     database = new PGlite('memory://');
     await acquire(database.waitReady, () => {});
     socket = new PGLiteSocketServer({

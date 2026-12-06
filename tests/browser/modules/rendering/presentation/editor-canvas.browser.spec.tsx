@@ -296,3 +296,41 @@ describe('editor canvas', () => {
     });
   });
 });
+
+it('ignores straight and repeated samples and immediately accepts a drawable lasso', async () => {
+  const { mouse, onLasso } = await setup({ tool: 'lasso' });
+  const draw = ([first, ...rest]: [number, number][]) => {
+    if (!first) throw new Error('No start point');
+    mouse('mousedown', ...first);
+    for (const point of rest) mouse('mousemove', ...point);
+    mouse('mouseup', ...(rest.at(-1) ?? first));
+  };
+  draw([
+    [30, 60],
+    [60, 60],
+    [90, 60],
+  ]);
+  draw([
+    [30, 60],
+    [30, 90],
+    [30, 120],
+  ]);
+  draw([
+    [30, 60],
+    [60, 90],
+    [90, 120],
+  ]);
+  draw([
+    [30, 60],
+    [30, 60],
+    [60, 90],
+  ]);
+  expect(onLasso).not.toHaveBeenCalled();
+  draw([
+    [30, 30],
+    [90, 90],
+    [30, 90],
+    [90, 30],
+  ]);
+  expect(onLasso).toHaveBeenCalledTimes(1);
+});

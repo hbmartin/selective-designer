@@ -2,11 +2,15 @@ import { Result } from '@bloodyowl/boxed';
 import { makeUserRow } from '@tests/server/db-fixtures';
 import { createPgliteTestDatabase } from '@tests/server/pglite';
 import { runBlockedSubmissions } from '@tests/support/blocked-submissions';
-import { createFakeObjectStorage } from '@tests/support/fake-kernel-ports';
+import {
+  createFakeObjectStorage,
+  createFakeProviderCallLog,
+} from '@tests/support/fake-kernel-ports';
 import { makeProviderReceipt } from '@tests/support/provider-receipt';
 import { updateRenderResultFixture } from '@tests/support/render-result-fixture';
 import { okValue } from '@tests/support/result';
 import { getTableName } from 'drizzle-orm';
+import { encode } from 'fast-png';
 import {
   afterAll,
   beforeAll,
@@ -77,7 +81,12 @@ import {
   createSegmentationUseCases,
   RegionWriteError,
 } from '@/modules/segmentation';
-import { createManualRegionWriter } from '@/modules/segmentation/backend';
+import {
+  createManualMaskCleanup,
+  createManualMaskReservations,
+  createManualRegionWriter,
+  runManualMaskSweep,
+} from '@/modules/segmentation/backend';
 import { createRegionRepository } from '@/modules/segmentation/testing';
 
 import { createRecoveryTestDatabase } from '../../server/recovery-database';
@@ -1205,6 +1214,332 @@ describe('atomic image and detection writes', () => {
     15_000
   );
 
+  const managedMask = async () => {
+    const ctx = setup();
+    okValue(await writeImageWithDetection(ctx.kernel, ctx.input));
+    const objectStorage = createFakeObjectStorage();
+    const now = ctx.kernel.clock.now();
+    const expiresAt = new Date(now.getTime() + 1000);
+    const staged = okValue(toObjectKey('region-masks/staged-v2/staged.png'));
+    const finalKey = okValue(toObjectKey('region-masks/manual-v2/staged.png'));
+    const bytes = encode({
+      width: 100,
+      height: 100,
+      data: new Uint8Array(10_000).fill(255),
+      channels: 1,
+      depth: 8,
+    });
+    const stored = { bytes, contentType: 'image/png' };
+    objectStorage.objects.set(staged, stored);
+    const grant = createUploadIntentStore({ db: database.db });
+    okValue(
+      await grant.remember({
+        objectKey: staged,
+        userId: ownerId,
+        purpose: 'region_mask',
+        expiresAt,
+        contentType: 'image/png',
+      })
+    );
+    const transactionRunner = createTransactionRunner(database.db);
+    const repository = createRegionRepository({ db: database.db });
+    const reservations = createManualMaskReservations(
+      database.db,
+      transactionRunner
+    );
+    const region = {
+      id: okValue(toRegionId('manual-staged')),
+      designId,
+      imageId: image().id,
+      source: 'brush' as const,
+      label: 'Wall',
+      box: { x: 0, y: 0, width: 0.2, height: 0.2 },
+      maskKey: finalKey,
+      score: null,
+      isSuggestion: false,
+      carriedFromRegionId: null,
+    };
+    const request = {
+      currentUserId: ownerId,
+      imageId: region.imageId,
+      label: region.label,
+      source: region.source,
+      maskKey: staged,
+      box: region.box,
+    };
+    const reserve = () =>
+      reservations.reserve(
+        {
+          uploadKey: staged,
+          imageId: request.imageId,
+          userId: ownerId,
+          source: request.source,
+          label: request.label,
+          box: request.box,
+          finalKey,
+          sha256: 'a'.repeat(64),
+          byteLength: bytes.byteLength,
+        },
+        now
+      );
+    const useCases = createSegmentationUseCases({
+      ...ctx.kernel,
+      objectStorage: objectStorage.storage,
+      providerAccounting: createFakeProviderCallLog().accounting,
+      regionRepository: repository,
+      imageAccess: {
+        find: async () =>
+          Result.Ok({
+            type: 'image_found',
+            image: {
+              imageId: region.imageId,
+              designId,
+              ownerId,
+              workingKey: image().workingKey,
+              width: 100,
+              height: 100,
+            },
+          }),
+      },
+      permissionChecker: {
+        hasPermission: async () => Result.Ok({ type: 'permission_granted' }),
+      },
+      uploadIntentStore: grant,
+      manualMasks: reservations,
+      writeManualRegion: createManualRegionWriter(transactionRunner),
+      detectionRetry: { retry: vi.fn() },
+      segmenter: { segment: vi.fn() },
+    });
+    return {
+      ...ctx,
+      reserve,
+      region,
+      request,
+      grant,
+      objectStorage,
+      stored,
+      reservations,
+      now,
+      expiresAt,
+      staged,
+      finalKey,
+      useCases,
+      repository,
+    };
+  };
+
+  it('reuses a verified mask after an uncertain object write and recovers a lost commit reply', async () => {
+    const ctx = await managedMask();
+    const lost = new AppError({
+      code: 'LOST_REPLY',
+      category: 'system',
+      status: 502,
+    });
+    const create = ctx.objectStorage.storage.createObject;
+    const read = ctx.objectStorage.storage.getObjectBytes;
+    vi.spyOn(ctx.objectStorage.storage, 'createObject').mockImplementationOnce(
+      async (input) => {
+        okValue(await create(input));
+        return Result.Error(lost);
+      }
+    );
+    vi.spyOn(ctx.objectStorage.storage, 'getObjectBytes').mockImplementation(
+      async (key, limit) =>
+        key === ctx.finalKey ? Result.Error(lost) : read(key, limit)
+    );
+    expect((await ctx.useCases.createManual(ctx.request)).isError()).toBe(true);
+    expect(Array.from(ctx.objectStorage.objects.keys())).toEqual([
+      ctx.staged,
+      ctx.finalKey,
+    ]);
+    vi.mocked(ctx.objectStorage.storage.getObjectBytes).mockRestore();
+
+    expect(
+      okValue(
+        await ctx.useCases.createManual({ ...ctx.request, label: 'Different' })
+      ).type
+    ).toBe('region_invalid');
+    ctx.objectStorage.objects.set(ctx.finalKey, {
+      ...ctx.stored,
+      bytes: new Uint8Array(ctx.stored.bytes.byteLength),
+    });
+    expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+      'region_invalid'
+    );
+    ctx.objectStorage.objects.set(ctx.finalKey, ctx.stored);
+    const publish = ctx.reservations.publish;
+    vi.spyOn(ctx.reservations, 'publish').mockImplementationOnce(
+      async (...input) => {
+        okValue(await publish(...input));
+        return Result.Error(lost);
+      }
+    );
+    expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+      'regions_created'
+    );
+    expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+      'regions_created'
+    );
+    expect(
+      okValue(await ctx.repository.listByImage(ctx.region.imageId)).regions
+    ).toHaveLength(1);
+    okValue(await ctx.repository.remove(ctx.region.id));
+    expect(
+      okValue(
+        await ctx.reservations.retire({
+          key: ctx.finalKey,
+          before: ctx.expiresAt.getTime(),
+          dryRun: false,
+        })
+      ).type
+    ).toBe('mask_protected');
+  });
+
+  it('rescans late masks and only deletes from managed prefixes with durable eligibility', async () => {
+    const ctx = await managedMask();
+    okValue(await ctx.reserve());
+    const { objects, storage } = ctx.objectStorage;
+    const old = 'region-masks/manual/manual-staged/old.png';
+    const unknown = 'region-masks/manual-v2/unknown.png';
+    objects.set(old, ctx.stored);
+    objects.set(unknown, ctx.stored);
+    objects.set(ctx.finalKey, ctx.stored);
+    for (const index of Array.from({ length: 100 }, (_, index) => index))
+      objects.set(`region-masks/staged-v2/unknown-${index}.png`, ctx.stored);
+    const cleanup = createManualMaskCleanup({
+      reservations: ctx.reservations,
+      objectStorage: storage,
+      clock: { now: () => ctx.expiresAt },
+      logger: ctx.kernel.logger,
+    });
+    const run = (dryRun: boolean) =>
+      runManualMaskSweep(
+        {
+          cutoff: async () => cleanup.cutoff(),
+          page: async (input) => okValue(await cleanup.page(input)),
+        },
+        dryRun
+      );
+    expect(await run(true)).toMatchObject({
+      completed: 2,
+      unknown: 101,
+      failed: 0,
+    });
+    expect(objects.has(ctx.finalKey)).toBe(true);
+    expect(okValue(await ctx.reservations.find(ctx.staged))).toMatchObject({
+      reservation: { state: 'reserved' },
+    });
+
+    vi.spyOn(storage, 'deleteObject').mockResolvedValueOnce(
+      Result.Error(
+        new AppError({
+          code: 'DELETE_UNAVAILABLE',
+          category: 'system',
+          status: 502,
+        })
+      )
+    );
+    expect(await run(false)).toMatchObject({ completed: 1, failed: 1 });
+    expect(await run(false)).toMatchObject({ completed: 1, failed: 0 });
+    expect(objects.has(ctx.staged)).toBe(false);
+    expect(objects.has(ctx.finalKey)).toBe(false);
+
+    objects.set(ctx.finalKey, ctx.stored);
+    objects.set(ctx.staged, ctx.stored);
+    expect(await run(false)).toMatchObject({ completed: 2, failed: 0 });
+    expect(objects.has(old)).toBe(true);
+    expect(objects.has(unknown)).toBe(true);
+    const retired = okValue(await ctx.reservations.find(ctx.staged));
+    expect(retired).toMatchObject({ reservation: { state: 'retired' } });
+    if (retired.type !== 'reservation_found')
+      throw new Error('Expected a reservation');
+    expect(
+      okValue(
+        await ctx.reservations.publish(retired.reservation, ctx.region, ctx.now)
+      ).type
+    ).toBe('reservation_missing');
+  });
+
+  it.skipIf(!nativeUrl).each(['publish', 'retire'] as const)(
+    'serializes a competing reservation decision when %s locks the grant first',
+    async (first) => {
+      const ctx = await managedMask();
+      const reserved = okValue(await ctx.reserve());
+      if (reserved.type !== 'reservation_found')
+        throw new Error('Expected a signed grant');
+      const { reservation } = reserved;
+      const retirement = {
+        key: ctx.finalKey,
+        before: ctx.expiresAt.getTime(),
+        dryRun: false,
+      };
+      const other = createDbClient({ driver: 'node-pg', url: nativeUrl });
+      try {
+        const leadingTransactions = createTransactionRunner(database.db);
+        const following = createManualMaskReservations(
+          other,
+          createTransactionRunner(other)
+        );
+        const [waiting] = await runBlockedSubmissions({
+          block: async (announceLock, release) => {
+            const leading = createManualMaskReservations(database.db, {
+              run: (work, options) =>
+                leadingTransactions.run(async (tx) => {
+                  const result = await work(tx);
+                  announceLock();
+                  await release;
+                  return result;
+                }, options),
+            });
+            if (first === 'publish')
+              expect(
+                okValue(await leading.publish(reservation, ctx.region, ctx.now))
+                  .type
+              ).toBe('mask_published');
+            else
+              expect(okValue(await leading.retire(retirement)).type).toBe(
+                'mask_eligible'
+              );
+          },
+          submissions: [
+            async () =>
+              first === 'publish'
+                ? okValue(await following.retire(retirement)).type
+                : okValue(
+                    await following.publish(reservation, ctx.region, ctx.now)
+                  ).type,
+          ],
+          observe: async () => {
+            await expect
+              .poll(
+                async () => {
+                  const { rows } = await database.db.$client.query<{
+                    count: number;
+                  }>(
+                    `select count(*)::int as count from pg_stat_activity
+                 where datname = current_database() and wait_event_type = 'Lock'
+                   and query ilike '%from "upload_intent"%for update%'`
+                  );
+                  return rows[0]?.count;
+                },
+                { timeout: 5_000 }
+              )
+              .toBe(1);
+          },
+        });
+        expect(waiting).toBe(
+          first === 'publish' ? 'mask_protected' : 'reservation_missing'
+        );
+        expect(okValue(await ctx.repository.findById(ctx.region.id)).type).toBe(
+          first === 'publish' ? 'region_found' : 'region_not_found'
+        );
+      } finally {
+        await other.$close();
+      }
+    },
+    15_000
+  );
+
   it('rejects a mismatched saved image before committing its intent', async () => {
     const ctx = setup();
     const original = designBackend.createDesignRepository;
@@ -1270,6 +1605,13 @@ describe('atomic image and detection writes', () => {
           consume: vi.fn(),
           inspect: vi.fn(),
           remember: vi.fn(),
+        },
+        manualMasks: {
+          find: vi.fn(),
+          reserve: vi.fn(),
+          publish: vi.fn(),
+          expiredStage: vi.fn(),
+          retire: vi.fn(),
         },
         writeManualRegion: vi.fn(),
         detectionRetry: { retry: vi.fn() },

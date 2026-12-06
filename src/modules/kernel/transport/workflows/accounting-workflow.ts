@@ -1,7 +1,8 @@
+import { runWorkerPage } from '@/platform/lib/async/worker-page';
+
 import { lazyModule } from '@/modules/kernel/transport/workflow/lazy-module';
 
 import { unwrapStepResult } from '../workflow/step-result-mapper';
-import { runWorkerPage } from '../workflow/worker-page';
 import { toProviderCallId } from '../../domain/ids';
 
 const loadModule = lazyModule(

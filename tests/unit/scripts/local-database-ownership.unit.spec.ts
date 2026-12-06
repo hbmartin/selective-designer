@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -20,6 +21,7 @@ import { prepareLocalDatabaseSeed } from '../../../scripts/lib/local-database-se
 import {
   claimE2EStorage,
   configureE2EStorage,
+  removeStoppedE2EStores,
 } from '../../server/e2e-storage-config';
 
 it('holds ownership during startup and refuses a competing claim', async () => {
@@ -77,25 +79,28 @@ it('releases the local database lease when another process crashes', async () =>
   }
 });
 
-it('never clears another E2E run’s claimed store', () => {
+it('recovers only stopped, managed E2E stores', async () => {
   const first = configureE2EStorage({});
   const other = configureE2EStorage({});
-  expect(first.directory).not.toBe(other.directory);
+  expect(first).not.toBe(other);
   const parent = mkdtempSync(
     resolve(tmpdir(), 'selective-designer-e2e-store-')
   );
+  const root = resolve(parent, '.local-storage', 'e2e', 'managed-v2');
+  const owned = await claimE2EStorage(first, root);
   try {
-    const owned = resolve(parent, first.runId);
-    const release = claimE2EStorage(owned);
-    const object = resolve(owned, 'uploaded-mask.png');
+    const staleGuard = await claimLocalDatabase('stale store', 0);
+    if (!staleGuard) throw new Error('Could not reserve a port');
+    const stale = resolve(root, `${other}-${staleGuard.port}`);
+    mkdirSync(stale);
+    await staleGuard.close();
+    const object = resolve(owned.directory, 'uploaded-mask.png');
     writeFileSync(object, 'first run');
-    expect(() => claimE2EStorage(owned)).toThrow();
-    claimE2EStorage(resolve(parent, other.runId))();
-    expect(() => claimE2EStorage(owned)).toThrow();
+    await removeStoppedE2EStores(undefined, root);
+    expect(existsSync(stale)).toBe(false);
     expect(readFileSync(object, 'utf8')).toBe('first run');
-    release();
-    claimE2EStorage(owned)();
   } finally {
+    await owned.release();
     rmSync(parent, { recursive: true, force: true });
   }
 });

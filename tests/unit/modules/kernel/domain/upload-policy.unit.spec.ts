@@ -33,7 +33,7 @@ describe('upload policy', () => {
           fileType: ' IMAGE/PNG ',
         })
       )
-    ).toBe('region-masks/cuid123.png');
+    ).toBe('region-masks/staged-v2/cuid123.png');
   });
 
   it('rejects types outside the purpose allowlist', () => {

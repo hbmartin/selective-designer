@@ -35,6 +35,13 @@ vi.mock('vite', async (importOriginal) => ({
   ...(await importOriginal<typeof import('vite')>()),
   createServer: mocks.create,
 }));
+vi.mock('@tests/server/e2e-storage-config', () => ({
+  configureE2EStorage: () => 'unit-run',
+  claimE2EStorage: async () => ({
+    directory: '.local-storage/e2e/unit-run',
+    release: async () => {},
+  }),
+}));
 vi.mock('@tests/server/vite-owned-config', () => ({
   createOwnedViteConfig: async (
     inline: { plugins?: unknown[] },
@@ -94,6 +101,7 @@ beforeEach(() => {
     'DATABASE_DRIVER',
     'DATABASE_MIGRATION_URL',
     'DATABASE_MIGRATION_DRIVER',
+    'LOCAL_STORAGE_DIR',
   ])
     vi.stubEnv(key, process.env[key]);
   vi.stubEnv('E2E_DATABASE_URL', '');
