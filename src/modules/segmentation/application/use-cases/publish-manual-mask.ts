@@ -88,6 +88,9 @@ export async function publishManualMask(
       deps.logger.warn({
         event: 'segmentation.mask.publication_confirmation_failed',
         details: {
+          imageId: selection.imageId,
+          source: selection.source,
+          uploadKey: selection.uploadKey,
           trigger,
           confirmation: safeErrorDiagnostics(error),
           ...(fallback.isError() && {

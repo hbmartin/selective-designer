@@ -1411,11 +1411,13 @@ describe('atomic image and detection writes', () => {
   });
 
   it.each(
-    [
-      { failure: 'rejected stage', trigger: 'staged_rejected' },
-      { failure: 'failed stage read', trigger: 'staged_read' },
-      { failure: 'failed publish', trigger: 'publish' },
-    ].flatMap((scenario) =>
+    (
+      [
+        { failure: 'rejected stage', trigger: 'staged_rejected' },
+        { failure: 'failed stage read', trigger: 'staged_read' },
+        { failure: 'failed publish', trigger: 'publish' },
+      ] as const
+    ).flatMap((scenario) =>
       (['reservation', 'retained record'] as const).map((lookup) => ({
         ...scenario,
         lookup,
@@ -1487,6 +1489,9 @@ describe('atomic image and detection writes', () => {
       expect(ctx.kernel.logger.warn).toHaveBeenCalledExactlyOnceWith({
         event: 'segmentation.mask.publication_confirmation_failed',
         details: {
+          imageId: ctx.request.imageId,
+          source: ctx.request.source,
+          uploadKey: ctx.staged,
           trigger,
           confirmation: {
             errorNames: ['AppError'],

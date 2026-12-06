@@ -374,7 +374,6 @@ const EditorBody = (
   const itemsHeading = useRef<HTMLHeadingElement>(null);
   const retryItemsRef = useFocusAfterButtonRemoval(itemsHeading, {
     enabled: !itemsUnavailable && !renderOpen,
-    scopeKey: props.itemsQueryKey,
   });
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(

@@ -19,6 +19,8 @@ import { type ItemView, toItemCategory, toItemName } from '@/modules/moodboard';
 import { MoodboardPanel } from '@/modules/moodboard/presentation';
 
 const listItems = vi.hoisted(() => vi.fn());
+const removeItem = vi.hoisted(() => vi.fn());
+const retryCutout = vi.hoisted(() => vi.fn());
 const designId = okValue(toDesignId('design'));
 const itemsKey = (id: DesignId) => ['moodboard-items', id];
 const itemId = okValue(toItemId('chair'));
@@ -54,6 +56,25 @@ const item: ItemView = {
   createdAt: timestamp,
   updatedAt: timestamp,
 };
+const itemNamed = (
+  name: string,
+  category: string,
+  overrides: Partial<ItemView> = {}
+): ItemView => {
+  const id = okValue(toItemId(name.toLowerCase().replaceAll(' ', '-')));
+  return {
+    ...item,
+    id,
+    name: okValue(toItemName(name)),
+    category: okValue(toItemCategory(category)),
+    currentVersion: {
+      ...item.currentVersion,
+      id: okValue(toItemVersionId(`${id}-photo`)),
+      itemId: id,
+    },
+    ...overrides,
+  };
+};
 
 vi.mock('@/modules/auth/client', () => ({
   useCurrentScopeKey: () => okValue(toScopeKey('owner')),
@@ -66,12 +87,13 @@ vi.mock('@/modules/moodboard/presentation/source-photos', () => ({
 }));
 vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
   moodboardQueries: {
+    all: () => ['moodboard-items'],
     byDesign: ({ designId }: { designId: DesignId }) => ({
       queryKey: itemsKey(designId),
       queryFn: listItems,
     }),
-    removeItem: () => ({}),
-    retryCutout: () => ({}),
+    removeItem: () => ({ mutationFn: removeItem }),
+    retryCutout: () => ({ mutationFn: retryCutout }),
   },
 }));
 
@@ -134,7 +156,7 @@ it.each([
 );
 
 it.each(['focus moved', 'design changed'] as const)(
-  'keeps the current focus when an item-load Retry completes after %s',
+  'puts focus in the right place when an item-load Retry completes after %s',
   async (action) => {
     await i18n.changeLanguage('en');
     const pending = Promise.withResolvers<[]>();
@@ -173,10 +195,116 @@ it.each(['focus moved', 'design changed'] as const)(
       .element(panel.getByText('Your mood board is empty'))
       .toBeVisible();
     const expectedFocus =
-      action === 'focus moved' ? addItem.element() : document.body;
-    await expect.poll(() => document.activeElement).toBe(expectedFocus);
+      action === 'focus moved'
+        ? addItem
+        : panel.getByRole('heading', { name: 'Mood board' });
+    await expect.element(expectedFocus).toHaveFocus();
   }
 );
+
+const mountItems = async () => {
+  await i18n.changeLanguage('en');
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  onTestFinished(() => client.clear());
+  await render(
+    <QueryClientProvider client={client}>
+      <MoodboardPanel designId={designId} />
+    </QueryClientProvider>
+  );
+  const panel = page.getByRole('complementary', { name: 'Mood board' });
+  await expect
+    .element(panel.getByTestId('moodboard-item').first())
+    .toBeVisible();
+  const card = (name: string) =>
+    panel.getByTestId('moodboard-item').filter({ hasText: name });
+  return { panel, card };
+};
+
+it.each([
+  { removed: 'Oak finish', focus: 'Linen weave' },
+  { removed: 'Linen weave', focus: 'Brass lamp' },
+  { removed: 'Brass lamp', focus: 'Linen weave' },
+])(
+  'focuses the neighbouring card after removing $removed',
+  async ({ removed, focus }) => {
+    const items = [
+      itemNamed('Oak finish', 'Materials'),
+      itemNamed('Linen weave', 'Materials'),
+      itemNamed('Brass lamp', 'Lighting'),
+    ];
+    const removal = Promise.withResolvers<void>();
+    onTestFinished(() => removal.resolve());
+    removeItem.mockReset().mockReturnValueOnce(removal.promise);
+    listItems
+      .mockReset()
+      .mockResolvedValueOnce(items)
+      .mockResolvedValue(items.filter((entry) => entry.name !== removed));
+    const { panel, card } = await mountItems();
+
+    const remove = card(removed).getByRole('button', { name: 'Remove' });
+    (remove.element() as HTMLButtonElement).focus();
+    await setupUser().keyboard('{Enter}');
+    await expect.element(remove).toHaveAttribute('aria-busy', 'true');
+    await expect.element(remove).toHaveFocus();
+    removal.resolve();
+
+    await expect.element(panel.getByText(removed)).not.toBeInTheDocument();
+    await expect.element(card(focus)).toHaveFocus();
+  }
+);
+
+it('focuses the panel heading after removing the only card', async () => {
+  removeItem.mockReset().mockResolvedValueOnce(undefined);
+  listItems.mockReset().mockResolvedValueOnce([item]).mockResolvedValue([]);
+  const { panel, card } = await mountItems();
+
+  const remove = card('Oak finish').getByRole('button', { name: 'Remove' });
+  (remove.element() as HTMLButtonElement).focus();
+  await setupUser().keyboard('{Enter}');
+
+  await expect
+    .element(panel.getByText('Your mood board is empty'))
+    .toBeVisible();
+  await expect
+    .element(panel.getByRole('heading', { name: 'Mood board' }))
+    .toHaveFocus();
+});
+
+it('focuses the card when its cut-out Retry is no longer offered', async () => {
+  const chair = itemNamed('Velvet chair', 'Seating', { kind: 'product' });
+  const failed = {
+    ...chair,
+    cutoutRetryable: true,
+    currentVersion: { ...chair.currentVersion, cutoutStatus: 'failed' },
+  } satisfies ItemView;
+  const retried = {
+    ...failed,
+    cutoutRetryable: false,
+    currentVersion: { ...failed.currentVersion, cutoutStatus: 'pending' },
+  } satisfies ItemView;
+  const retry = Promise.withResolvers<void>();
+  onTestFinished(() => retry.resolve());
+  retryCutout.mockReset().mockReturnValueOnce(retry.promise);
+  listItems
+    .mockReset()
+    .mockResolvedValueOnce([failed])
+    .mockResolvedValue([retried]);
+  const { panel, card } = await mountItems();
+
+  const retryButton = card('Velvet chair').getByRole('button', {
+    name: 'Retry',
+  });
+  (retryButton.element() as HTMLButtonElement).focus();
+  await setupUser().keyboard('{Enter}');
+  await expect.element(retryButton).toHaveAttribute('aria-busy', 'true');
+  await expect.element(retryButton).toHaveFocus();
+  retry.resolve();
+
+  await expect.element(panel.getByText('Removing background…')).toBeVisible();
+  await expect.element(card('Velvet chair')).toHaveFocus();
+});
 
 it('announces a cached error and repeated failures without moving Retry focus', async () => {
   await i18n.changeLanguage('en');
