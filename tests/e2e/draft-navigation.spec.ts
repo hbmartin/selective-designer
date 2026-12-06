@@ -1,7 +1,7 @@
 import { expect, type Page, test } from '@tests/e2e/utils';
 import { installConsoleErrorGuard } from '@tests/e2e/utils/console-error-guard';
 import { USER_EMAIL, USER_FILE } from '@tests/e2e/utils/constants';
-import { seedDraftNavigationDesign } from '@tests/server/draft-navigation-fixture';
+import { seedEditorDesign } from '@tests/server/editor-design-fixture';
 
 test.use({ storageState: USER_FILE });
 
@@ -9,7 +9,7 @@ test('saves the draft before leaving and restores it on a new visit', async ({
   page,
   context,
 }, testInfo) => {
-  const designId = await seedDraftNavigationDesign(USER_EMAIL);
+  const designId = await seedEditorDesign(USER_EMAIL);
   const designPath = `/app/designs/${designId}`;
   const editorPath = `${designPath}/edit`;
   const edit = page.getByRole('button', { name: 'Edit', exact: true }).first();

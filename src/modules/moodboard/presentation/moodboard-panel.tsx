@@ -11,6 +11,8 @@ import {
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
+import { useHydrated } from '@/platform/hooks/use-hydrated';
+
 import { Badge } from '@/platform/components/ui/badge';
 import { Button } from '@/platform/components/ui/button';
 import { EmptyState } from '@/platform/components/ui/empty-state';
@@ -151,7 +153,10 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
         : POLL_MS;
     },
   });
-  const groups = groupByCategory(itemsQuery.data ?? []);
+  // The secondary prefetch can reach the browser after the server rendered
+  // the panel. Keep that data out of the initial hydration render.
+  const items = useHydrated() ? itemsQuery.data : undefined;
+  const groups = groupByCategory(items ?? []);
 
   return (
     <aside
@@ -169,7 +174,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           </Button>
         </ItemFormDialog>
       </div>
-      {itemsQuery.status === 'success' && groups.length === 0 && (
+      {items && itemsQuery.isSuccess && groups.length === 0 && (
         <EmptyState
           size="sm"
           icon={<PackageIcon />}

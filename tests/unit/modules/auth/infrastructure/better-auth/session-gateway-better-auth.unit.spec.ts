@@ -78,6 +78,7 @@ const makeAppUser = (
 const makeDb = (
   input: {
     identityUserId?: string;
+    insertConflict?: { linkedUserId?: string };
     appUser?: {
       id: string;
       email: string;
@@ -89,7 +90,9 @@ const makeDb = (
     } | null;
   } = {}
 ) => {
-  const returning = vi.fn(async () => [{ userId: 'user-1' }]);
+  const returning = vi.fn(async () =>
+    input.insertConflict ? [] : [{ userId: 'user-1' }]
+  );
   const onConflictDoNothing = vi.fn(() => ({ returning }));
   const values = vi.fn(() => ({ onConflictDoNothing }));
   const insert = vi.fn(() => ({ values }));
@@ -110,6 +113,14 @@ const makeDb = (
     select: vi.fn(() => chain),
     __profileLookup: lookup,
     insert,
+    query: {
+      authIdentity: {
+        findFirst: vi.fn(async () => {
+          const userId = input.insertConflict?.linkedUserId;
+          return userId ? { userId } : undefined;
+        }),
+      },
+    },
     __insertValues: values,
     __onConflictDoNothing: onConflictDoNothing,
   } as unknown as Database & {
@@ -187,6 +198,50 @@ describe('SessionGatewayBetterAuth', () => {
         type: 'auth_session_found',
         session: { user: { role: 'user' } },
       },
+    });
+  });
+
+  it('accepts a same-ID identity created by another sign-in', async () => {
+    const { SessionGatewayBetterAuth } = await loadGateway();
+    const db = makeDb({ insertConflict: { linkedUserId: 'user-1' } });
+    const gateway = new SessionGatewayBetterAuth(
+      makeAuth('user'),
+      db,
+      undefined,
+      telemetry
+    );
+
+    const result = await gateway.getSession({ headers: new Headers() });
+
+    expect(db.query.authIdentity.findFirst).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      tag: 'Ok',
+      value: {
+        type: 'auth_session_found',
+        session: { user: { id: 'user-1' }, session: { userId: 'user-1' } },
+      },
+    });
+  });
+
+  it.each([
+    ['the provider ID links to another user', 'other-user'],
+    ['the app user already has a different provider ID', undefined],
+  ])('rejects the same-ID fallback when %s', async (_case, linkedUserId) => {
+    const { SessionGatewayBetterAuth } = await loadGateway();
+    const db = makeDb({ insertConflict: { linkedUserId } });
+    const gateway = new SessionGatewayBetterAuth(
+      makeAuth('user'),
+      db,
+      undefined,
+      telemetry
+    );
+
+    const result = await gateway.getSession({ headers: new Headers() });
+
+    expect(db.query.authIdentity.findFirst).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({
+      tag: 'Ok',
+      value: { type: 'auth_session_missing' },
     });
   });
 

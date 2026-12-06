@@ -34,7 +34,10 @@ import { Sonner } from '@/platform/components/ui/sonner';
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
 import { type Draft, modelIds } from '@/modules/rendering';
 import { zEditSet } from '@/modules/rendering/domain/edit-set';
-import { RenderingEditor } from '@/modules/rendering/presentation';
+import {
+  RenderingEditor,
+  type RenderingEditorProps,
+} from '@/modules/rendering/presentation';
 import { createDraftStore } from '@/modules/rendering/presentation/editor/draft-store';
 import type { DraftReloadOutcome } from '@/modules/rendering/presentation/editor/editor-types';
 import { RenderDialog } from '@/modules/rendering/presentation/editor/render-dialog';
@@ -197,6 +200,16 @@ const mountEditor = async ({
   wrapEditor = (editor: ReactNode) => editor,
   allowOfflineLoopback = false,
   guardNavigation = false,
+  createRegionAction = async () => ({ type: 'region_saved' }),
+  onDiscardRegion,
+}: {
+  showNotifications?: boolean;
+  client?: QueryClient;
+  wrapEditor?: (editor: ReactNode) => ReactNode;
+  allowOfflineLoopback?: boolean;
+  guardNavigation?: boolean;
+  createRegionAction?: RenderingEditorProps['createRegionAction'];
+  onDiscardRegion?: RenderingEditorProps['onDiscardRegion'];
 } = {}) => {
   const onSubmitted = vi.fn();
   const editor = (itemIds: string[]) => (
@@ -219,9 +232,8 @@ const mountEditor = async ({
           }))}
           regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
           onSegmentAt={vi.fn()}
-          createRegionAction={vi.fn(async () => ({
-            type: 'region_saved' as const,
-          }))}
+          createRegionAction={createRegionAction}
+          onDiscardRegion={onDiscardRegion}
           onSubmitted={onSubmitted}
         />
       )}
@@ -261,6 +273,74 @@ const mountEditor = async ({
     changeItems: (itemIds: string[]) => view.rerender(editor(itemIds)),
   };
 };
+
+const drawBrushDot = async () => {
+  await page.getByRole('button', { name: 'Brush', exact: true }).click();
+  const canvas = page.getByRole('application', { name: 'Image editor' });
+  await expect
+    .poll(() => canvas.query()?.querySelector('.konvajs-content'))
+    .toBeInstanceOf(HTMLElement);
+  await page
+    .elementLocator(canvas.element().querySelector('.konvajs-content')!)
+    .click();
+};
+
+it('keeps brush recovery available after switching tools and retries the same mask', async () => {
+  const reply = Promise.withResolvers<{ type: 'region_saved' }>();
+  onTestFinished(() => reply.resolve({ type: 'region_saved' }));
+  const createRegionAction = vi
+    .fn<RenderingEditorProps['createRegionAction']>()
+    .mockResolvedValueOnce({ type: 'region_save_failed' })
+    .mockReturnValueOnce(reply.promise);
+  await mountEditor({ createRegionAction });
+  await drawBrushDot();
+  await page.getByRole('button', { name: 'Save brushed region' }).click();
+  await page.getByRole('button', { name: 'Lasso', exact: true }).click();
+
+  const retry = page.getByRole('button', { name: 'Retry saving selection' });
+  const discard = page.getByRole('button', { name: 'Discard selection' });
+  await expect.element(retry).toBeEnabled();
+  await expect
+    .element(
+      page.getByText('Retry or discard this selection before drawing another.')
+    )
+    .toBeVisible();
+  await retry.click();
+  await expect.element(retry).toBeDisabled();
+  await expect.element(discard).toBeDisabled();
+  await expect.poll(() => createRegionAction.mock.calls.length).toBe(2);
+  expect(createRegionAction.mock.calls[1]?.[0].mask).toBe(
+    createRegionAction.mock.calls[0]?.[0].mask
+  );
+
+  reply.resolve({ type: 'region_saved' });
+  await expect.element(retry).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Brush', exact: true }).click();
+  await expect
+    .element(page.getByRole('button', { name: 'Save brushed region' }))
+    .toBeDisabled();
+});
+
+it('discards a failed selection and releases its staged upload', async () => {
+  const createRegionAction = vi
+    .fn<RenderingEditorProps['createRegionAction']>()
+    .mockResolvedValue({ type: 'region_save_failed' });
+  const onDiscardRegion = vi.fn();
+  await mountEditor({ createRegionAction, onDiscardRegion });
+  await drawBrushDot();
+  await page.getByRole('button', { name: 'Save brushed region' }).click();
+  await page.getByRole('button', { name: 'Move', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard selection' }).click();
+
+  expect(onDiscardRegion).toHaveBeenCalledOnce();
+  await expect
+    .element(page.getByRole('button', { name: 'Retry saving selection' }))
+    .not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Brush', exact: true }).click();
+  await expect
+    .element(page.getByRole('button', { name: 'Save brushed region' }))
+    .toBeDisabled();
+});
 
 const openRender = page.getByTestId('open-render');
 const dialog = page.getByTestId('render-dialog');
