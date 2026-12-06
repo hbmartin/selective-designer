@@ -38,6 +38,15 @@ type Preparation = SegmentationResultOf<
   { type: 'mask_rejected' } | { type: 'mask_accepted'; bytes: Uint8Array }
 >;
 
+type PublicationConfirmation = SegmentationResultOf<{
+  type: 'publication_confirmed' | 'publication_unconfirmed';
+}>;
+
+const confirmation = (confirmed: boolean): PublicationConfirmation =>
+  Result.Ok({
+    type: confirmed ? 'publication_confirmed' : 'publication_unconfirmed',
+  });
+
 export async function publishManualMask(
   deps: SegmentationUseCaseDeps,
   selection: ManualMaskSelection,
@@ -54,19 +63,28 @@ export async function publishManualMask(
     reservation.finalKey === region.maskKey &&
     (reservation.expiresAt <= deps.clock.now() ||
       sameSelection(reservation, selection));
-  const publicationConfirmed = async () => {
+  const publicationConfirmed = async (): Promise<PublicationConfirmation> => {
     const latest = await store.find(selection.uploadKey);
-    if (latest.isError()) return false;
+    if (latest.isError()) return Result.Error(latest.getError());
     const outcome = latest.get();
     if (outcome.type === 'reservation_found')
-      return canReplay(outcome.reservation);
+      return confirmation(canReplay(outcome.reservation));
     const retained = await store.findRetainedPublication(selection.uploadKey);
-    if (retained.isError()) return false;
+    if (retained.isError()) return Result.Error(retained.getError());
     const publication = retained.get();
-    return (
+    return confirmation(
       publication.type === 'publication_retained' &&
-      publication.finalKey === region.maskKey
+        publication.finalKey === region.maskKey
     );
+  };
+  const reconcile = async (
+    fallback: SegmentationResultOf<{ type: 'region_invalid' }>
+  ) => {
+    const confirmed = await publicationConfirmed();
+    if (confirmed.isError()) return Result.Error(confirmed.getError());
+    return confirmed.get().type === 'publication_confirmed'
+      ? published()
+      : fallback;
   };
   const current = await store.find(selection.uploadKey);
   if (current.isError()) return Result.Error(current.getError());
@@ -78,13 +96,9 @@ export async function publishManualMask(
   }
 
   const staged = await inspect();
-  if (staged.isError())
-    return (await publicationConfirmed())
-      ? published()
-      : Result.Error(staged.getError());
+  if (staged.isError()) return reconcile(Result.Error(staged.getError()));
   const mask = staged.get();
-  if (mask.type === 'mask_rejected')
-    return (await publicationConfirmed()) ? published() : invalid();
+  if (mask.type === 'mask_rejected') return reconcile(invalid());
   const digest = await sha256(mask.bytes);
   const reserved =
     initial.type === 'reservation_found'
@@ -148,9 +162,6 @@ export async function publishManualMask(
     { ...region, maskKey: reservation.finalKey },
     deps.clock.now()
   );
-  if (saved.isError()) {
-    if (await publicationConfirmed()) return published();
-    return Result.Error(saved.getError());
-  }
+  if (saved.isError()) return reconcile(Result.Error(saved.getError()));
   return saved.get().type === 'mask_published' ? published() : unowned();
 }

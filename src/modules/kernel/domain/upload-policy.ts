@@ -25,6 +25,7 @@ const ALPHA_IMAGE_TYPES = ['image/png', 'image/webp'] as const;
 const MASK_TYPES = ['image/png'] as const;
 
 export const REGION_MASK_STAGING_PREFIX = 'region-masks/staged-v2/';
+export const REGION_MASK_FILENAME_PATTERN = '([A-Za-z0-9_-]+)[.]png';
 
 const MB = 1024 * 1024;
 

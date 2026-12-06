@@ -10,7 +10,9 @@ import { makeProviderReceipt } from '@tests/support/provider-receipt';
 import { updateRenderResultFixture } from '@tests/support/render-result-fixture';
 import { okValue } from '@tests/support/result';
 import { getTableName } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { encode } from 'fast-png';
+import { Client } from 'pg';
 import {
   afterAll,
   beforeAll,
@@ -69,6 +71,7 @@ import {
   uploadIntent,
   user as userTable,
 } from '@/modules/kernel/infrastructure/db/schema';
+import * as schema from '@/modules/kernel/infrastructure/db/schema';
 import {
   type BackgroundRemover,
   createMoodboardPipelineUseCases,
@@ -95,6 +98,7 @@ import {
 import { createRegionRepository } from '@/modules/segmentation/testing';
 
 import { createRecoveryTestDatabase } from '../../server/recovery-database';
+import { resolveNativeTestDatabaseUrl } from '../../server/native-test-database';
 
 const ownerId = okValue(toUserId('owner'));
 const designId = okValue(toDesignId('design'));
@@ -1406,6 +1410,88 @@ describe('atomic image and detection writes', () => {
     ).toBe('mask_protected');
   });
 
+  it.each(
+    (
+      ['rejected stage', 'failed stage read', 'failed publish'] as const
+    ).flatMap((failure) =>
+      (['reservation', 'retained record'] as const).map((lookup) => ({
+        failure,
+        lookup,
+      }))
+    )
+  )(
+    'preserves a committed Region when a $failure meets a failed $lookup lookup',
+    async ({ failure, lookup }) => {
+      const ctx = await managedMask();
+      const lostReply = new AppError({
+        code: 'LOST_REPLY',
+        category: 'system',
+        status: 502,
+      });
+      const lookupError = new AppError({
+        code: 'MANUAL_MASK_PERSISTENCE_FAILED',
+        category: 'system',
+        status: 500,
+      });
+      const failConfirmation = async () => {
+        if (lookup === 'retained record') {
+          ctx.expire();
+          okValue(
+            await ctx.reservations.compactExpired({
+              before: ctx.expiresAt.getTime(),
+              dryRun: false,
+            })
+          );
+          vi.spyOn(
+            ctx.reservations,
+            'findRetainedPublication'
+          ).mockResolvedValueOnce(Result.Error(lookupError));
+        } else {
+          vi.spyOn(ctx.reservations, 'find').mockResolvedValueOnce(
+            Result.Error(lookupError)
+          );
+        }
+      };
+      if (failure === 'failed publish') {
+        const publish = ctx.reservations.publish;
+        vi.spyOn(ctx.reservations, 'publish').mockImplementationOnce(
+          async (...input) => {
+            okValue(await publish(...input));
+            await failConfirmation();
+            return Result.Error(lostReply);
+          }
+        );
+      } else {
+        const storage = ctx.objectStorage.storage;
+        const read = storage.getObjectMetadata;
+        vi.spyOn(storage, 'getObjectMetadata').mockImplementationOnce(
+          async (key) => {
+            expect(
+              okValue(await ctx.useCases.createManual(ctx.request)).type
+            ).toBe('regions_created');
+            expect(ctx.objectStorage.objects.has(ctx.staged)).toBe(false);
+            await failConfirmation();
+            return failure === 'rejected stage'
+              ? read(key)
+              : Result.Error(lostReply);
+          }
+        );
+      }
+
+      const result = await ctx.useCases.createManual(ctx.request);
+      if (result.isOk())
+        throw new Error(`Unexpected save outcome: ${result.get().type}`);
+      expect(result.getError()).toBe(lookupError);
+      expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+        'regions_created'
+      );
+      const { regions } = okValue(
+        await ctx.repository.listByImage(ctx.region.imageId)
+      );
+      expect(regions.map((region) => region.id)).toEqual([ctx.region.id]);
+    }
+  );
+
   it('replays a saved Region after its owner and selection metadata expire', async () => {
     const ctx = await managedMask();
     const { storage, objects } = ctx.objectStorage;
@@ -1512,6 +1598,30 @@ describe('atomic image and detection writes', () => {
         })
       );
     }
+    const excluded = [
+      {
+        objectKey: 'region-masks/staged-v2/nested/valid.png',
+        purpose: 'region_mask',
+        expiresAt: ctx.expiresAt,
+      },
+      {
+        objectKey: 'region-masks/staged-v2/other-purpose.png',
+        purpose: 'base_image',
+        expiresAt: ctx.expiresAt,
+      },
+      {
+        objectKey: 'region-masks/staged-v2/future.png',
+        purpose: 'region_mask',
+        expiresAt: new Date(ctx.expiresAt.getTime() + 1_000),
+      },
+    ];
+    await database.db.insert(uploadIntent).values(
+      excluded.map((grant) => ({
+        ...grant,
+        userId: ownerId,
+        contentType: 'image/png',
+      }))
+    );
     await database.db.insert(uploadIntent).values(
       Array.from({ length: 100 }, (_, index) => ({
         objectKey: `region-masks/staged-v2/expired-grant-${index}.png`,
@@ -1586,11 +1696,15 @@ describe('atomic image and detection writes', () => {
     expect(okValue(await ctx.reservations.find(ctx.staged)).type).toBe(
       'reservation_missing'
     );
-    expect(
-      await database.db
-        .select({ objectKey: uploadIntent.objectKey })
-        .from(uploadIntent)
-    ).toEqual([{ objectKey: 'region-masks/legacy.png' }]);
+    const remaining = await database.db
+      .select({ objectKey: uploadIntent.objectKey })
+      .from(uploadIntent);
+    expect(remaining.map(({ objectKey }) => objectKey).sort()).toEqual(
+      [
+        'region-masks/legacy.png',
+        ...excluded.map(({ objectKey }) => objectKey),
+      ].sort()
+    );
     expect(
       okValue(
         await ctx.reservations.publish(
@@ -1601,6 +1715,91 @@ describe('atomic image and detection writes', () => {
       ).type
     ).toBe('reservation_missing');
   });
+
+  it.skipIf(!nativeUrl)(
+    'uses the managed expiry index for generic compaction plans',
+    async () => {
+      const client = new Client({
+        connectionString: resolveNativeTestDatabaseUrl(),
+      });
+      await client.connect();
+      try {
+        await client.query(`
+        insert into upload_intent ("objectKey", "userId", purpose, "contentType", "expiresAt")
+        select
+          case g % 3
+            when 0 then 'region-masks/staged-v2/nested/' || g || '.png'
+            when 1 then 'region-masks/legacy-' || g || '.png'
+            else 'region-masks/staged-v2/other-' || g || '.png'
+          end, 'owner', case when g % 3 = 2 then 'base_image' else 'region_mask' end,
+          'image/png', timestamp '2026-01-01'
+        from generate_series(1, 60000) g;
+        insert into upload_intent ("objectKey", "userId", purpose, "contentType", "expiresAt")
+        select 'region-masks/staged-v2/managed-' || g || '.png', 'owner', 'region_mask',
+          'image/png', timestamp '2026-02-01'
+        from generate_series(1, 205) g;
+        analyze upload_intent;
+      `);
+        const queries: { statement: string; parameters: unknown[] }[] = [];
+        const db = drizzle({
+          client,
+          schema,
+          logger: {
+            logQuery: (statement, parameters) =>
+              queries.push({ statement, parameters }),
+          },
+        });
+        const manager = createManualMaskReservations(db, {
+          run: (work) => db.transaction(work),
+        });
+        const before = Date.parse('2026-02-01T00:00:00Z');
+        expect(
+          okValue(await manager.compactExpired({ before, dryRun: true }))
+        ).toEqual({ count: 205, hasMore: false });
+        expect(
+          okValue(await manager.compactExpired({ before, dryRun: false }))
+        ).toEqual({ count: 100, hasMore: true });
+        // Account for the visibility map an aged grant table has after autovacuum.
+        await client.query('vacuum analyze upload_intent');
+        const [dryRun, batch] = queries.filter(
+          ({ statement }) =>
+            statement.startsWith('select') &&
+            statement.includes('from "upload_intent"')
+        );
+        expect(dryRun?.statement).toContain('count(');
+        expect(batch?.statement).toContain('for update');
+        for (const step of [dryRun!, batch!]) {
+          // oxlint-disable-next-line no-await-in-loop -- this test uses a single native connection.
+          const generic = await client.query(
+            `EXPLAIN (GENERIC_PLAN, FORMAT JSON) ${step.statement}`
+          );
+          // oxlint-disable-next-line no-await-in-loop -- explain the actual repository statement and bindings.
+          const actual = await client.query(
+            `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${step.statement}`,
+            step.parameters
+          );
+          for (const plan of [
+            generic.rows[0]!['QUERY PLAN'][0].Plan,
+            actual.rows[0]!['QUERY PLAN'][0].Plan,
+          ]) {
+            const serialized = JSON.stringify(plan);
+            expect(serialized).toContain(
+              'upload_intent_managed_region_expiry_idx'
+            );
+            expect(serialized).not.toMatch(
+              /"Node Type":"(?:Incremental )?Sort"/u
+            );
+          }
+          if (step === batch)
+            expect(actual.rows[0]!['QUERY PLAN'][0].Plan['Actual Rows']).toBe(
+              100
+            );
+        }
+      } finally {
+        await client.end();
+      }
+    }
+  );
 
   it.skipIf(!nativeUrl).each(['publish', 'retire', 'compact'] as const)(
     'serializes a competing reservation decision when %s locks the grant first',

@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { ArrowLeftIcon } from 'lucide-react';
 import { useRef } from 'react';
@@ -47,9 +52,11 @@ export const DesignEditor = (props: {
   const design = useQuery(
     designQueries.getById({ scopeKey, id: props.designId })
   );
-  const items = useQuery(
-    moodboardQueries.byDesign({ scopeKey, designId: props.designId })
-  );
+  const itemsOptions = moodboardQueries.byDesign({
+    scopeKey,
+    designId: props.designId,
+  });
+  const items = useQuery(itemsOptions);
   const regionsOptions = segmentationQueries.regions(
     { scopeKey, imageId: props.sourceImageId },
     { refreshIdleOnMount: false }
@@ -145,12 +152,14 @@ export const DesignEditor = (props: {
           allowOfflineLoopback={props.allowOfflineLoopback}
           guardNavigation={{ baseImageId: props.baseImageId }}
           items={editorItems}
+          itemsQueryKey={hashKey(itemsOptions.queryKey)}
           itemsUnavailable={
             itemData
               ? undefined
-              : hydrated && items.isError
+              : hydrated && items.errorUpdateCount > 0
                 ? {
                     type: 'error',
+                    errorUpdateCount: items.errorUpdateCount,
                     retryAction: () => items.refetch(),
                     retrying: items.isFetching,
                   }

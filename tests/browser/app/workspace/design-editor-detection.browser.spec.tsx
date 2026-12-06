@@ -89,7 +89,20 @@ vi.mock('@/modules/rendering/presentation', () => ({
   }: RenderingEditorProps) => (
     <section>
       {header}
-      <ul data-testid="item-palette" data-unavailable={itemsUnavailable?.type}>
+      <ul
+        data-testid="item-palette"
+        data-unavailable={itemsUnavailable?.type}
+        data-error-revision={
+          itemsUnavailable?.type === 'error'
+            ? itemsUnavailable.errorUpdateCount
+            : undefined
+        }
+        data-retrying={
+          itemsUnavailable?.type === 'error'
+            ? itemsUnavailable.retrying
+            : undefined
+        }
+      >
         {items.map(({ id, name }) => (
           <li key={id}>{name}</li>
         ))}
@@ -217,12 +230,22 @@ it('offers a local retry after an initial mood board read fails', async () => {
     regions: [],
     detection: { type: 'idle', omissions: [] },
   });
+  const failedRetry = Promise.withResolvers<(typeof seededItem)[]>();
   rpc.items
     .mockRejectedValueOnce(new Error('Items unavailable'))
+    .mockReturnValueOnce(failedRetry.promise)
     .mockResolvedValueOnce([seededItem]);
   mountEditor(client);
   const retry = page.getByRole('button', { name: 'Retry mood board' });
   await expect.element(retry).toBeVisible();
+  const items = page.getByTestId('item-palette');
+  await expect.element(items).toHaveAttribute('data-error-revision', '1');
+  await retry.click();
+  await expect.element(items).toHaveAttribute('data-retrying', 'true');
+  await expect.element(items).toHaveAttribute('data-error-revision', '1');
+  await expect.element(retry).toBeVisible();
+  failedRetry.reject(new Error('Items unavailable'));
+  await expect.element(items).toHaveAttribute('data-error-revision', '2');
   await retry.click();
   await expect
     .element(page.getByTestId('item-palette'))
