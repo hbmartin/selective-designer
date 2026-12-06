@@ -82,6 +82,8 @@ it('keeps the database through a temporary command and shuts down on final relea
   ];
   const ownerLog = path.join(fixture, '.local-database', 'owner.log');
   const migrationRelease = path.join(fixture, 'continue-migration');
+  const ownerOutput = path.join(fixture, 'write-owner-output');
+  const ownerPreload = path.join(fixture, 'owner-output.cjs');
   try {
     const lib = path.join(fixture, 'scripts', 'lib');
     await mkdir(lib, { recursive: true });
@@ -101,11 +103,37 @@ it('keeps the database through a temporary command and shuts down on final relea
         path.join(lib, 'pglite-one-connection-at-a-time.mjs')
       ),
       writeFile(
+        ownerPreload,
+        `if (process.argv[2] === 'own') {
+          const { existsSync, writeFileSync } = require('node:fs');
+          if (process.env.FIXTURE_SHUTDOWN_FAIL === '1') {
+            import('@electric-sql/pglite').then(({ PGlite }) => {
+              const close = PGlite.prototype.close;
+              PGlite.prototype.close = async function () {
+                await close.call(this);
+                throw new Error('fixture shutdown failure');
+              };
+              writeFileSync('owner-pid', String(process.pid));
+            });
+          }
+          const poll = setInterval(() => {
+            if (!existsSync('write-owner-output')) return;
+            clearInterval(poll);
+            process.stdout.write('owner stdout after launcher exit\\n');
+            process.stderr.write('owner stderr after launcher exit\\n');
+          }, 20);
+          poll.unref();
+        }`
+      ),
+      writeFile(
         path.join(fixture, 'run-jiti.js'),
         `if (process.argv[2].endsWith('migrate-cli.ts')) {
           console.error('fixture migration started');
           if (process.env.FIXTURE_MIGRATION_FAIL === '1') {
-            console.error('fixture SQL error');
+            const detail = '\\nfixture SQL error\\n';
+            const ownerMessage = '[local-database] ' + process.argv[2].slice(process.cwd().length + 1) + ' failed (exit 7)\\n';
+            // Cut the 4 KiB startup excerpt inside the first character.
+            process.stderr.write('🙂' + 'x'.repeat(4095 - Buffer.byteLength(detail + ownerMessage)) + detail);
             process.exit(7);
           }
           if (process.env.FIXTURE_HOLD_MIGRATION === '1') {
@@ -138,6 +166,7 @@ it('keeps the database through a temporary command and shuts down on final relea
 
     const interrupted = spawnCli(['run', ...hold], url, {
       FIXTURE_HOLD_MIGRATION: '1',
+      NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
     });
     await expect
       .poll(() => readFile(ownerLog, 'utf8').catch(() => ''), {
@@ -156,6 +185,13 @@ it('keeps the database through a temporary command and shuts down on final relea
     const app = spawnCli(['run-ready', ...hold]);
     await expect.poll(dev.output).toContain('Ready on');
     await expect.poll(app.output).toContain('lease child ready');
+    await writeFile(ownerOutput, '');
+    await expect
+      .poll(() => readFile(ownerLog, 'utf8'))
+      .toContain('owner stdout after launcher exit');
+    await expect
+      .poll(() => readFile(ownerLog, 'utf8'))
+      .toContain('owner stderr after launcher exit');
     expect(
       (await readFile(ownerLog, 'utf8')).match(/fixture migration started/gu)
     ).toHaveLength(1);
@@ -178,11 +214,34 @@ it('keeps the database through a temporary command and shuts down on final relea
     const broken = spawnCli(['serve'], url, { FIXTURE_MIGRATION_FAIL: '1' });
     expect(await broken.finished).toMatchObject({ code: 1 });
     expect(broken.output()).toContain(ownerLog);
+    expect(broken.output()).toContain('migrate-cli.ts failed (exit 7)');
+    expect(broken.output()).not.toContain('�');
     expect(await readFile(ownerLog, 'utf8')).toContain('fixture SQL error');
     expect(await readFile(ownerLog + '.1', 'utf8')).toContain('Ready.');
+    expect(await readFile(ownerLog + '.1', 'utf8')).toContain(
+      'owner stderr after launcher exit'
+    );
     await expect(
       requireUnusedDatabasePort(ownership.port)
     ).resolves.toBeUndefined();
+
+    const stopping = spawnCli(['serve'], url, {
+      FIXTURE_SHUTDOWN_FAIL: '1',
+      NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
+    });
+    await expect.poll(stopping.output).toContain('Ready on');
+    const pid = Number(await readFile(path.join(fixture, 'owner-pid'), 'utf8'));
+    process.kill(pid, 'SIGTERM');
+    expect(await stopping.finished).toMatchObject({ code: 1 });
+    const successor = spawnCli(['run', '--', process.execPath, '-e', '']);
+    expect(await successor.finished).toMatchObject({ code: 0 });
+    expect(await readFile(ownerLog + '.1', 'utf8')).toContain(
+      'fixture shutdown failure'
+    );
+    expect(await readFile(ownerLog, 'utf8')).not.toContain(
+      'fixture shutdown failure'
+    );
+
     expect(await spawnCli(['reset']).finished).toMatchObject({ code: 0 });
     await expect(
       requireUnusedDatabasePort(database.port)

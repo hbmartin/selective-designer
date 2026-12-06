@@ -52,7 +52,7 @@ pnpm auth:password create person@example.com "Person" user   # Add an account
 
 Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `segmentation:cleanup`, `accounting:reconcile`) share an on-demand PGlite process for this checkout. The database stops after the last command or dev server releases its lease.
 
-Database startup, migration, seed, and shutdown failures are recorded in `.local-database/owner.log`. The next owner moves that file to `.local-database/owner.log.1`.
+The local database owner and its migration and seed commands write their output to `.local-database/owner.log`. The next owner moves that file to `.local-database/owner.log.1`. Startup failures report a short excerpt when available.
 
 The local database and its ownership listener bind to loopback ports `54330` and `54331`. A second checkout fails clearly while the first owns those ports. If first-time seeding was interrupted, the next start retries it. If an older, unmarked database has no seed accounts, run `pnpm db:seed`.
 
@@ -238,7 +238,7 @@ Before deploying anywhere:
 
 ### Manual Region mask cleanup
 
-`pnpm segmentation:cleanup --dry-run` reports expired managed grants, eligible, protected, unknown, and failed objects, and malformed header encounters. Filesystem storage scans separately for staged and final masks, so an unreadable header can count once in each scan. Omit `--dry-run` to replace expired grants and reservations with records containing their keys, expiry, and publication state, and to delete eligible objects. The scheduled sweep runs daily at 08:00 UTC through the existing `CRON_SECRET` authorization. A save attempts to remove its staged copy once publication is confirmed. The sweep can collect late writes and staged copies the save could not delete. Published masks stay available to previous render recipes.
+`pnpm segmentation:cleanup --dry-run` reports expired managed grants, eligible, protected, unknown, and failed objects, and malformed header encounters. The filesystem adapter scans the entire store for each of the two mask prefixes. Each unreadable header encountered anywhere in the store, including under unrelated keys, counts once per prefix scan. Omit `--dry-run` to replace expired grants and reservations with records containing their keys, expiry, and publication state, and to delete eligible objects. The scheduled sweep runs daily at 08:00 UTC through the existing `CRON_SECRET` authorization. A save attempts to remove its staged copy once publication is confirmed. The sweep can collect late writes and staged copies the save could not delete. Published masks stay available to previous render recipes.
 
 Before deploying the additive migration, exercise the S3 storage contract on a designated bucket. The runtime credential needs `s3:ListBucket` scoped to the `region-masks/staged-v2/` and `region-masks/manual-v2/` prefixes and object access for those prefixes. On a versioned bucket, use a noncurrent-version expiration rule for those prefixes when you need to reclaim the underlying bytes. Automatic cleanup covers the new prefixes only. During a rollback to PR #154, saved Regions are still readable and an in-progress upload can be retried with a fresh grant.
 

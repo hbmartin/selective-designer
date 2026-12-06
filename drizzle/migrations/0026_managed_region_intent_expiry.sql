@@ -1,0 +1,1 @@
+CREATE INDEX "upload_intent_managed_region_expiry_idx" ON "upload_intent" USING btree ("expiresAt","objectKey") WHERE "upload_intent"."purpose" = 'region_mask' AND "upload_intent"."objectKey" ~ '^region-masks/staged-v2/([A-Za-z0-9_-]+)[.]png$';

@@ -302,6 +302,7 @@ it('announces an initial item-load failure in the same status region through Ret
   (move.element() as HTMLButtonElement).focus();
   await editor.changeItems([], {
     type: 'error',
+    errorUpdateCount: 1,
     retryAction: () => editor.changeItems(['chair-a']),
     retrying: false,
   });
@@ -317,6 +318,63 @@ it('announces an initial item-load failure in the same status region through Ret
   await setupUser().keyboard('{Enter}');
   await expect
     .element(editPanel.getByRole('button', { name: 'Place chair-a' }))
+    .toBeVisible();
+  expect(status.element()).toBe(originalStatus);
+  expect(originalStatus).toBeEmptyDOMElement();
+});
+
+it('reannounces cached item failures and keeps the same focused Retry while fetching', async () => {
+  const retryAction = vi.fn(async () => {});
+  const failure = {
+    type: 'error',
+    errorUpdateCount: 1,
+    retryAction,
+    retrying: false,
+  } as const;
+  const observations: string[] = [];
+  const observer = new MutationObserver(() => {
+    const status = document.querySelector(
+      'aside[aria-label="Edits"] [role="status"]'
+    );
+    const value = status?.textContent;
+    if (value !== undefined && value !== null && value !== observations.at(-1))
+      observations.push(value);
+  });
+  observer.observe(document.body, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  onTestFinished(() => observer.disconnect());
+  const editor = await mountEditor({ initialItemsUnavailable: failure });
+  const panel = page.getByRole('complementary', { name: 'Edits' });
+  const status = panel.getByRole('status');
+  const message = 'Mood board items couldn’t be loaded.';
+  await expect.poll(() => observations).toEqual(['', message]);
+  const originalStatus = status.element();
+
+  const retry = panel.getByRole('button', { name: 'Retry' });
+  const button = retry.element() as HTMLButtonElement;
+  button.focus();
+  await editor.changeItems([], { ...failure, retrying: true });
+  await expect.element(retry).toHaveAttribute('aria-busy', 'true');
+  await expect.element(retry).toHaveFocus();
+  await setupUser().keyboard('{Enter}');
+  expect(retryAction).not.toHaveBeenCalled();
+
+  await editor.changeItems([], { ...failure, errorUpdateCount: 2 });
+  await expect.poll(() => observations).toEqual(['', message, '', message]);
+  await expect.element(retry).toHaveFocus();
+  await editor.changeItems([], { ...failure, errorUpdateCount: 3 });
+  await expect
+    .poll(() => observations)
+    .toEqual(['', message, '', message, '', message]);
+  expect(retry.element()).toBe(button);
+  await expect.element(retry).toHaveFocus();
+
+  await editor.changeItems(['chair-a']);
+  await expect
+    .element(panel.getByRole('button', { name: 'Place chair-a' }))
     .toBeVisible();
   expect(status.element()).toBe(originalStatus);
   expect(originalStatus).toBeEmptyDOMElement();

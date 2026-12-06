@@ -29,6 +29,7 @@ import { useHydrated } from '@/platform/hooks/use-hydrated';
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
 import { Button } from '@/platform/components/ui/button';
 import { Input } from '@/platform/components/ui/input';
+import { LiveStatus } from '@/platform/components/ui/live-status';
 import { Skeleton } from '@/platform/components/ui/skeleton';
 import { Textarea } from '@/platform/components/ui/textarea';
 
@@ -90,7 +91,13 @@ export type RenderingEditorProps = {
   items: readonly EditorItem[];
   itemsUnavailable?:
     | { type: 'loading' }
-    | { type: 'error'; retryAction: () => Promise<unknown>; retrying: boolean };
+    | {
+        type: 'error';
+        errorUpdateCount: number;
+        retryAction: () => Promise<unknown>;
+        retrying: boolean;
+      };
+  itemsQueryKey?: string;
   regions: readonly EditorRegion[];
   /** Create a region by clicking an object (segmentation). */
   onSegmentAt: (point: FractionalPoint) => Promise<void>;
@@ -887,29 +894,27 @@ const EditorBody = (
               ))}
             </div>
           )}
-          <div
-            className={
-              itemLoadFailure ? 'flex flex-wrap items-center gap-2' : 'sr-only'
-            }
-          >
-            <p
-              role="status"
-              aria-atomic="true"
-              className="text-xs text-muted-foreground"
-            >
-              {itemLoadFailure ? t('rendering:items.loadFailed') : ''}
-            </p>
-            {itemLoadFailure && (
+          <LiveStatus
+            key={props.itemsQueryKey}
+            message={t('rendering:items.loadFailed')}
+            revision={itemLoadFailure?.errorUpdateCount}
+          />
+          {itemLoadFailure && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p aria-hidden="true" className="text-xs text-muted-foreground">
+                {t('rendering:items.loadFailed')}
+              </p>
               <Button
                 size="xs"
                 variant="secondary"
+                focusableWhenDisabled
                 loading={itemLoadFailure.retrying}
                 onClick={() => void itemLoadFailure.retryAction()}
               >
                 {t('rendering:items.retry')}
               </Button>
-            )}
-          </div>
+            </div>
+          )}
           {!itemsUnavailable && props.items.length === 0 && (
             <p className="text-xs text-muted-foreground">
               {t('rendering:items.empty')}

@@ -1,5 +1,5 @@
 import { Result } from '@bloodyowl/boxed';
-import { and, count, eq, inArray, lte, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, lte } from 'drizzle-orm';
 
 import {
   AppError,
@@ -10,7 +10,10 @@ import {
 } from '@/modules/kernel';
 import { createUploadIntentStore } from '@/modules/kernel/backend';
 import { REGION_MASK_STAGING_PREFIX } from '@/modules/kernel/domain/upload-policy';
-import { uploadIntent } from '@/modules/kernel/infrastructure/db/schema/upload-intent';
+import {
+  managedRegionMaskIntent,
+  uploadIntent,
+} from '@/modules/kernel/infrastructure/db/schema/upload-intent';
 import type {
   DbLike,
   DbTransaction,
@@ -26,10 +29,7 @@ import type {
   ManualMaskReservations,
   MaskCleanupEligibility,
 } from '../../application/ports/manual-mask-reservations';
-import {
-  MANUAL_MASK_FILENAME,
-  MANUAL_MASK_PREFIX,
-} from '../../domain/manual-mask-keys';
+import { MANUAL_MASK_PREFIX } from '../../domain/manual-mask-keys';
 
 const COMPACTION_BATCH_SIZE = 100;
 
@@ -85,9 +85,8 @@ const lockGrant = async (db: DbTransaction, key: string) => {
 
 const expiredManagedGrants = (before: number) =>
   and(
-    eq(uploadIntent.purpose, 'region_mask'),
-    lte(uploadIntent.expiresAt, new Date(before)),
-    sql<boolean>`${uploadIntent.objectKey} ~ ${`^${REGION_MASK_STAGING_PREFIX}${MANUAL_MASK_FILENAME}$`}`
+    managedRegionMaskIntent(uploadIntent),
+    lte(uploadIntent.expiresAt, new Date(before))
   );
 
 const retainedRecord = (

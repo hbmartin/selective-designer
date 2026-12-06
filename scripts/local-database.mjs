@@ -13,11 +13,14 @@
  * database: `serve` returns at once and `run` just runs the command.
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import {
-  appendFileSync,
   closeSync,
+  fstatSync,
+  lstatSync,
   mkdirSync,
   openSync,
+  readSync,
   renameSync,
   rmSync,
 } from 'node:fs';
@@ -50,13 +53,7 @@ const STARTUP_STDERR_LIMIT = 4 * 1024;
 
 const log = (message) => console.log(`[local-database] ${message}`);
 const withOwnerLog = (message) => `${message} See ${ownerLog}.`;
-const reportOwner = (message) => {
-  try {
-    appendFileSync(ownerLog, `[local-database] ${message}\n`, { mode: 0o600 });
-  } catch (error) {
-    console.error('[local-database] Could not write owner log:', error.message);
-  }
-};
+const reportOwner = (message) => console.error(`[local-database] ${message}`);
 
 const runChild = (command, args, env, { lease, stdio = 'inherit' } = {}) =>
   new Promise((resolve, reject) => {
@@ -98,21 +95,16 @@ const runChild = (command, args, env, { lease, stdio = 'inherit' } = {}) =>
   });
 
 const runSetupScript = async (script, env) => {
-  const output = openSync(ownerLog, 'a', 0o600);
-  try {
-    const { code, signal } = await runChild(
-      process.execPath,
-      [path.join(root, 'run-jiti.js'), path.join(root, script)],
-      env,
-      { stdio: ['ignore', output, output] }
+  const { code, signal } = await runChild(
+    process.execPath,
+    [path.join(root, 'run-jiti.js'), path.join(root, script)],
+    env,
+    { stdio: ['ignore', 1, 2] }
+  );
+  if (code !== 0) {
+    throw new Error(
+      `${script} failed (${signal ? `signal ${signal}` : `exit ${code}`})`
     );
-    if (code !== 0) {
-      throw new Error(
-        `${script} failed (${signal ? `signal ${signal}` : `exit ${code}`})`
-      );
-    }
-  } finally {
-    closeSync(output);
   }
 };
 
@@ -189,72 +181,120 @@ const startServer = async () => {
 };
 
 const own = async () => {
-  const owner = await claimLocalDatabase(checkout, undefined, reportOwner);
-  if (!owner) return 0;
+  const [candidate] = command;
+  if (!/^owner-start-[a-f0-9-]+\.log$/u.test(candidate ?? ''))
+    throw new Error('Missing local database startup log.');
+  const startupLog = path.join(directory, candidate);
   try {
-    mkdirSync(directory, { recursive: true });
+    const owner = await claimLocalDatabase(checkout, undefined, reportOwner);
+    if (!owner) return 0;
     try {
-      renameSync(ownerLog, `${ownerLog}.1`);
+      // Reset can remove the candidate before it acquires ownership.
+      if (!lstatSync(startupLog, { throwIfNoEntry: false })) {
+        await owner.close();
+        return 0;
+      }
+      const previous = lstatSync(ownerLog, { throwIfNoEntry: false });
+      if (previous) {
+        if (!previous.isFile())
+          throw new Error(`Expected a file at ${ownerLog}.`);
+        renameSync(ownerLog, `${ownerLog}.1`);
+      }
+      // The owner and setup children keep writing to the same file descriptor.
+      renameSync(startupLog, ownerLog);
+      reportOwner('Starting.');
+      const stop = await startServer();
+      const shutdownFailed = (error) => {
+        reportOwner(error.message);
+        process.exitCode = 1;
+      };
+      let terminating = false;
+      const terminate = () => {
+        if (terminating) return;
+        terminating = true;
+        owner.stopLeases();
+        void stop()
+          .catch(shutdownFailed)
+          .finally(() => owner.close())
+          .catch(shutdownFailed);
+      };
+      process.on('SIGINT', terminate);
+      process.on('SIGTERM', terminate);
+      reportOwner('Ready.');
+      owner.ready(stop);
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      reportOwner(error.message);
+      await owner.close();
+      return 1;
     }
-    appendFileSync(ownerLog, '[local-database] Starting.\n', { mode: 0o600 });
-    const stop = await startServer();
-    const terminate = () => {
-      owner.stopLeases();
-      void stop()
-        .finally(() => owner.close())
-        .catch((error) => {
-          reportOwner(error.message);
-          process.exitCode = 1;
-        });
-    };
-    process.once('SIGINT', terminate);
-    process.once('SIGTERM', terminate);
-    reportOwner('Ready.');
-    owner.ready(stop);
-    return;
-  } catch (error) {
-    reportOwner(error.message);
-    await owner.close();
-    throw error;
+  } finally {
+    rmSync(startupLog, { force: true });
+  }
+};
+
+const startupExcerpt = (fd) => {
+  try {
+    const { size } = fstatSync(fd);
+    const tail = Buffer.alloc(Math.min(size, STARTUP_STDERR_LIMIT));
+    const length = readSync(fd, tail, 0, tail.length, size - tail.length);
+    let start = 0;
+    while (start < length && (tail[start] & 0xc0) === 0x80) start += 1;
+    return tail.toString('utf8', start, length).trim();
+  } catch {
+    return '';
   }
 };
 
 function launchOwner() {
-  const child = spawn(
-    process.execPath,
-    [fileURLToPath(import.meta.url), 'own'],
-    {
-      detached: true,
-      stdio: ['ignore', 'ignore', 'pipe'],
-      windowsHide: true,
-    }
-  );
-  const stderr = child.stderr;
-  let stderrTail = Buffer.alloc(0);
-  stderr?.on('data', (chunk) => {
-    stderrTail = Buffer.concat([
-      stderrTail,
-      chunk.subarray(-STARTUP_STDERR_LIMIT),
-    ]).subarray(-STARTUP_STDERR_LIMIT);
-  });
-  stderr?.unref();
+  const candidate = `owner-start-${randomUUID()}.log`;
+  const startupLog = path.join(directory, candidate);
+  let fd;
+  try {
+    mkdirSync(directory, { recursive: true });
+    fd = openSync(startupLog, 'ax+', 0o600);
+  } catch (error) {
+    throw new Error(
+      withOwnerLog(`Could not write owner log: ${error.message}`),
+      { cause: error }
+    );
+  }
+  const dispose = () => {
+    if (fd === undefined) return;
+    closeSync(fd);
+    fd = undefined;
+  };
+  let child;
+  try {
+    child = spawn(
+      process.execPath,
+      [fileURLToPath(import.meta.url), 'own', candidate],
+      {
+        detached: true,
+        stdio: ['ignore', fd, fd],
+        windowsHide: true,
+      }
+    );
+  } catch (error) {
+    dispose();
+    rmSync(startupLog, { force: true });
+    throw error;
+  }
   let failure;
   let exited = false;
-  // Wait for stderr to drain before reporting the startup error.
   child.once('close', (code, signal) => {
     exited = true;
-    if (code === 0 || failure) return;
+    if (code === 0 || failure || fd === undefined) return;
     const message = withOwnerLog(
       `The local database owner exited during startup (${signal ?? code}).`
     );
     failure = new Error(
-      [message, stderrTail.toString('utf8').trim()].filter(Boolean).join('\n')
+      [message, startupExcerpt(fd)].filter(Boolean).join('\n')
     );
   });
   child.once('error', (error) => {
     failure = new Error(withOwnerLog(error.message), { cause: error });
+    dispose();
+    rmSync(startupLog, { force: true });
   });
   child.unref();
   return {
@@ -262,7 +302,7 @@ function launchOwner() {
       if (failure) throw failure;
       return exited;
     },
-    closeDiagnostics: () => stderr?.destroy(),
+    dispose,
   };
 }
 
@@ -272,9 +312,21 @@ const openLocalDatabase = async (mayStart) => {
   try {
     while (Date.now() < deadline) {
       // oxlint-disable-next-line no-await-in-loop -- serial ownership handshake.
-      const existing = await leaseLocalDatabase(checkout);
+      const existing = await leaseLocalDatabase(checkout).catch((error) => {
+        // A failed owner can close the socket before sending its greeting.
+        if (
+          launch &&
+          (error.code === 'ECONNRESET' ||
+            error.message === 'The local database owner closed the lease.')
+        )
+          return { state: 'stopping' };
+        throw error;
+      });
       if (existing.state === 'ready') return existing;
-      if (launch?.hasExited()) launch = undefined;
+      if (launch?.hasExited()) {
+        launch.dispose();
+        launch = undefined;
+      }
       if (existing.state === 'absent' && !mayStart) {
         // oxlint-disable-next-line no-await-in-loop -- fail clearly on a foreign listener.
         await requireUnusedDatabasePort();
@@ -285,7 +337,7 @@ const openLocalDatabase = async (mayStart) => {
     }
     throw new Error(withOwnerLog('The local database did not start in time.'));
   } finally {
-    launch?.closeDiagnostics();
+    launch?.dispose();
   }
 };
 

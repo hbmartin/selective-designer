@@ -1,4 +1,9 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  hashKey,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import {
   AlertTriangleIcon,
   PackageIcon,
@@ -16,6 +21,7 @@ import { useHydrated } from '@/platform/hooks/use-hydrated';
 import { Badge } from '@/platform/components/ui/badge';
 import { Button } from '@/platform/components/ui/button';
 import { EmptyState } from '@/platform/components/ui/empty-state';
+import { LiveStatus } from '@/platform/components/ui/live-status';
 import { Skeleton } from '@/platform/components/ui/skeleton';
 import { Spinner } from '@/platform/components/ui/spinner';
 
@@ -142,8 +148,12 @@ const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
 export const MoodboardPanel = (props: { designId: DesignId }) => {
   const { t } = useTranslation(['moodboard']);
   const scopeKey = useCurrentScopeKey();
+  const itemsOptions = moodboardQueries.byDesign({
+    scopeKey,
+    designId: props.designId,
+  });
   const itemsQuery = useQuery({
-    ...moodboardQueries.byDesign({ scopeKey, designId: props.designId }),
+    ...itemsOptions,
     refetchInterval: (query) => {
       const pending = query.state.data?.filter(
         (item) => item.currentVersion.cutoutStatus === 'pending'
@@ -158,7 +168,8 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   // the panel. Keep that data out of the initial hydration render.
   const hydrated = useHydrated();
   const items = hydrated ? itemsQuery.data : undefined;
-  const loadFailed = hydrated && !items && itemsQuery.isError;
+  const loadFailed = hydrated && !items && itemsQuery.errorUpdateCount > 0;
+  const loadFailureMessage = t('moodboard:panel.loadFailed');
   const groups = groupByCategory(items ?? []);
 
   return (
@@ -199,27 +210,27 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           </div>
         </div>
       )}
-      <div
-        className={loadFailed ? 'flex flex-wrap items-center gap-2' : 'sr-only'}
-      >
-        <p
-          role="status"
-          aria-atomic="true"
-          className="text-sm text-muted-foreground"
-        >
-          {loadFailed ? t('moodboard:panel.loadFailed') : ''}
-        </p>
-        {loadFailed && (
+      <LiveStatus
+        key={hashKey(itemsOptions.queryKey)}
+        message={loadFailureMessage}
+        revision={loadFailed ? itemsQuery.errorUpdateCount : undefined}
+      />
+      {loadFailed && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p aria-hidden="true" className="text-sm text-muted-foreground">
+            {loadFailureMessage}
+          </p>
           <Button
             size="sm"
             variant="secondary"
+            focusableWhenDisabled
             loading={itemsQuery.isFetching}
             onClick={() => void itemsQuery.refetch()}
           >
             {t('moodboard:panel.retry')}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
       {items && groups.length === 0 && (
         <EmptyState
           size="sm"
