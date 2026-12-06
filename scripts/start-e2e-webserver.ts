@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createConnection } from 'node:net';
 
 import { runE2EWebserverCommand } from '../tests/server/e2e-webserver';
 
-await runE2EWebserverCommand({
+const command = runE2EWebserverCommand({
   viteConfig: {
     plugins: [
       {
@@ -40,3 +41,13 @@ await runE2EWebserverCommand({
     ],
   },
 });
+
+// The runner may die before Playwright can retire its detached webserver.
+const runnerPort = Number(process.env.E2E_RUNNER_PORT);
+if (Number.isInteger(runnerPort) && runnerPort > 0 && runnerPort <= 65535) {
+  const runner = createConnection({ host: '127.0.0.1', port: runnerPort });
+  runner.unref();
+  runner.on('error', () => runner.destroy());
+  runner.once('close', () => process.emit('SIGTERM'));
+}
+await command;

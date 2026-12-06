@@ -13,6 +13,7 @@ import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId, RenderId } from '@/modules/kernel/domain/ids';
+import { isServerFnError } from '@/modules/kernel/transport/tanstack/server-fn-error';
 
 import { ChangeCheckBadge } from './change-check-badge';
 import { useChangeCheck } from './use-change-check';
@@ -288,7 +289,11 @@ export const RenderResults = (props: {
     },
   });
   const render = renderQuery.data;
-  if (renderQuery.isError)
+  const error = renderQuery.error;
+  const renderUnavailable =
+    isServerFnError(error) &&
+    ['UNAUTHORIZED', 'FORBIDDEN', 'NOT_FOUND'].includes(error.code);
+  if (renderQuery.isError && (!render || renderUnavailable))
     return (
       <p className="text-sm text-muted-foreground">
         {t('rendering:review.notFound')}

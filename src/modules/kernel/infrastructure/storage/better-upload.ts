@@ -5,7 +5,11 @@ import {
   type Router,
 } from '@better-upload/server';
 import { custom } from '@better-upload/server/clients';
-import { getObjectBlob, putObject } from '@better-upload/server/helpers';
+import {
+  getObjectBlob,
+  listObjectsV2,
+  putObject,
+} from '@better-upload/server/helpers';
 import { Result } from '@bloodyowl/boxed';
 import { mapValues } from 'remeda';
 
@@ -16,6 +20,7 @@ import type {
   ObjectCopyOutcome,
   ObjectCreateOutcome,
   ObjectDeleteOutcome,
+  ObjectKeyPage,
   ObjectMetadataOutcome,
   ObjectStoragePort,
   ObjectStoredOutcome,
@@ -31,7 +36,11 @@ import { ConfigurationError } from '@/modules/kernel/domain/errors/configuration
 import { getS3StorageConfig } from '@/modules/kernel/infrastructure/config/storage';
 
 import { OBJECT_COPY_TIMEOUT_MS, readCopySource } from './copy-source';
-import { discardResponseBody } from './limited-response-body';
+import {
+  discardResponseBody,
+  hasOversizedResponseBody,
+  readLimitedBody,
+} from './limited-response-body';
 
 const OBJECT_DELETE_TIMEOUT_MS = 5_000;
 const OBJECT_METADATA_TIMEOUT_MS = 5_000;
@@ -107,6 +116,46 @@ const toBetterUploadRoute = (definition: ObjectUploadRouteDefinition) =>
  * This adapter is the ONLY place allowed to import `@better-upload/server`.
  */
 export class BetterUploadObjectStorage implements ObjectStoragePort {
+  async listObjectKeys(
+    input: Parameters<ObjectStoragePort['listObjectKeys']>[0]
+  ): Promise<ApplicationResult<ObjectKeyPage>> {
+    try {
+      const client = createUploadClient();
+      const fetch = client.s3.fetch.bind(client.s3);
+      const signal = AbortSignal.timeout(OBJECT_METADATA_TIMEOUT_MS);
+      client.s3.fetch = (request, init) => fetch(request, { ...init, signal });
+      const response = await listObjectsV2(client, {
+        bucket: getS3StorageConfig().bucketName,
+        prefix: input.prefix,
+        continuationToken: input.cursor,
+        maxKeys: input.limit,
+      });
+      const nextCursor = response.nextContinuationToken;
+      if (
+        (String(response.isTruncated) === 'true' && !nextCursor) ||
+        (nextCursor && nextCursor === input.cursor)
+      )
+        return Result.Error(
+          storageError(
+            'OBJECT_STORAGE_LIST_FAILED',
+            'The provider did not advance the listing cursor'
+          )
+        );
+      return Result.Ok({
+        keys: response.contents.map((object) => object.key),
+        nextCursor,
+      });
+    } catch (error) {
+      return Result.Error(
+        storageError(
+          'OBJECT_STORAGE_LIST_FAILED',
+          'Object storage listing failed',
+          error
+        )
+      );
+    }
+  }
+
   async getObjectMetadata(
     objectKey: string
   ): Promise<ApplicationResult<ObjectMetadataOutcome>> {
@@ -249,9 +298,44 @@ export class BetterUploadObjectStorage implements ObjectStoragePort {
   }
 
   async getObjectBytes(
-    objectKey: string
+    objectKey: string,
+    maxBytes?: number
   ): Promise<ApplicationResult<ObjectBytesOutcome>> {
     try {
+      if (maxBytes !== undefined) {
+        const client = createUploadClient();
+        const response = await client.s3.fetch(
+          `${client.buildBucketUrl(getS3StorageConfig().bucketName)}/${objectKey}`,
+          { signal: AbortSignal.timeout(OBJECT_COPY_TIMEOUT_MS) }
+        );
+        if (response.status === 404) {
+          await discardResponseBody(response);
+          return Result.Ok({ type: 'object_not_found' });
+        }
+        if (!response.ok || hasOversizedResponseBody(response, maxBytes)) {
+          await discardResponseBody(response);
+          return Result.Error(
+            storageError(
+              'OBJECT_STORAGE_GET_FAILED',
+              'Bounded object read was rejected'
+            )
+          );
+        }
+        const bytes = await readLimitedBody(response, maxBytes);
+        if (!bytes)
+          return Result.Error(
+            storageError(
+              'OBJECT_STORAGE_READ_LIMIT',
+              'Stored object exceeds read limit'
+            )
+          );
+        return Result.Ok({
+          type: 'object_found',
+          bytes,
+          contentType: response.headers.get('content-type') ?? undefined,
+        });
+      }
+
       const object = await getObjectBlob(createUploadClient(), {
         bucket: getS3StorageConfig().bucketName,
         key: objectKey,

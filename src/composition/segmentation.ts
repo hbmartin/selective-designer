@@ -5,6 +5,7 @@ import {
   type Segmenter,
 } from '@/modules/segmentation';
 import {
+  createManualMaskReservations,
   createManualRegionWriter,
   createRegionRepository,
 } from '@/modules/segmentation/backend';
@@ -33,6 +34,10 @@ const build = (overrides?: SegmentationOverrides) => {
     objectStorage: kernel.objectStorage,
     providerAccounting: kernel.providerAccounting,
     uploadIntentStore: kernel.uploadIntentStore,
+    manualMasks: createManualMaskReservations(
+      kernel.db,
+      kernel.transactionRunner
+    ),
     writeManualRegion: createManualRegionWriter(kernel.transactionRunner),
     permissionChecker: kernel.permissionChecker,
     idGenerator: kernel.idGenerator,

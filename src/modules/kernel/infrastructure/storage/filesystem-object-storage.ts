@@ -4,6 +4,7 @@ import {
   link,
   mkdir,
   open,
+  readdir,
   readFile,
   rename,
   unlink,
@@ -19,6 +20,7 @@ import type {
   ObjectCopyOutcome,
   ObjectCreateOutcome,
   ObjectDeleteOutcome,
+  ObjectKeyPage,
   ObjectMetadataOutcome,
   ObjectStoragePort,
   ObjectStoredOutcome,
@@ -184,7 +186,11 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
     return temporaryPath;
   }
 
-  private async readHeader(objectKey: string): Promise<
+  private readHeader(objectKey: string) {
+    return this.readHeaderFile(this.objectPath(objectKey));
+  }
+
+  private async readHeaderFile(filename: string): Promise<
     | {
         header: ObjectHeader;
         headerBytes: number;
@@ -194,7 +200,7 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
   > {
     let handle;
     try {
-      handle = await open(this.objectPath(objectKey), 'r');
+      handle = await open(filename, 'r');
     } catch (error) {
       if (hasErrorCode(error, 'ENOENT')) return undefined;
       throw error;
@@ -216,6 +222,63 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
       };
     } finally {
       await handle.close();
+    }
+  }
+
+  async listObjectKeys(
+    input: Parameters<ObjectStoragePort['listObjectKeys']>[0]
+  ): Promise<ApplicationResult<ObjectKeyPage>> {
+    const entries = async (directory: string) =>
+      readdir(directory, { withFileTypes: true }).catch((error: unknown) => {
+        if (hasErrorCode(error, 'ENOENT')) return [];
+        throw error;
+      });
+    try {
+      const root = path.join(this.root(), 'objects');
+      const shards = (await entries(root))
+        .filter(
+          (entry) => entry.isDirectory() && /^[a-f0-9]{2}$/u.test(entry.name)
+        )
+        .map((entry) => entry.name)
+        .sort();
+      const keys: string[] = [];
+      let visited = 0;
+      for (const shard of shards) {
+        if (input.cursor && shard < input.cursor.slice(0, 2)) continue;
+        const directory = path.join(root, shard);
+        // oxlint-disable-next-line no-await-in-loop -- only open one shard per traversal step.
+        const files = (await entries(directory))
+          .filter(
+            (entry) => entry.isFile() && /^[a-f0-9]{64}$/u.test(entry.name)
+          )
+          .map((entry) => entry.name)
+          .sort();
+        for (const file of files) {
+          const cursor = `${shard}/${file}`;
+          if (input.cursor && cursor <= input.cursor) continue;
+          const filename = path.join(directory, file);
+          // oxlint-disable-next-line no-await-in-loop -- keep the bounded header scan sequential.
+          const stored = await this.readHeaderFile(filename);
+          const key = stored?.header.key;
+          if (
+            key?.startsWith(input.prefix) &&
+            this.objectPath(key) === filename
+          )
+            keys.push(key);
+          visited += 1;
+          if (visited >= input.limit)
+            return Result.Ok({ keys, nextCursor: cursor });
+        }
+      }
+      return Result.Ok({ keys });
+    } catch (error) {
+      return Result.Error(
+        storageError(
+          'OBJECT_STORAGE_LIST_FAILED',
+          'Object storage listing failed',
+          error
+        )
+      );
     }
   }
 
@@ -246,17 +309,40 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
 
   /** The whole object, or `undefined` when the key is not stored. */
   private async readObject(
-    objectKey: string
+    objectKey: string,
+    maxBytes?: number
   ): Promise<{ header: ObjectHeader; bytes: Uint8Array } | undefined> {
     let file: Buffer;
     try {
-      file = await readFile(this.objectPath(objectKey));
+      const filename = this.objectPath(objectKey);
+      if (maxBytes === undefined) {
+        file = await readFile(filename);
+      } else {
+        const handle = await open(filename, 'r');
+        try {
+          // The file handle pins the current immutable version through replacement.
+          if ((await handle.stat()).size > maxBytes + MAX_HEADER_BYTES) {
+            throw storageError(
+              'OBJECT_STORAGE_READ_LIMIT',
+              'Stored object exceeds read limit'
+            );
+          }
+          file = await handle.readFile();
+        } finally {
+          await handle.close();
+        }
+      }
     } catch (error) {
       if (hasErrorCode(error, 'ENOENT')) return undefined;
       throw error;
     }
     const end = file.subarray(0, MAX_HEADER_BYTES).indexOf(NEWLINE);
     if (end === -1) throw malformedObject();
+    if (maxBytes !== undefined && file.byteLength - end - 1 > maxBytes)
+      throw storageError(
+        'OBJECT_STORAGE_READ_LIMIT',
+        'Stored object exceeds read limit'
+      );
     return {
       header: objectHeaderSchema.parse(
         JSON.parse(file.subarray(0, end).toString('utf8'))
@@ -267,13 +353,14 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
   }
 
   async getObjectBytes(
-    objectKey: string
+    objectKey: string,
+    maxBytes?: number
   ): Promise<ApplicationResult<ObjectBytesOutcome>> {
     if (!isValidObjectKey(objectKey)) {
       return Result.Ok({ type: 'object_not_found' });
     }
     try {
-      const object = await this.readObject(objectKey);
+      const object = await this.readObject(objectKey, maxBytes);
       if (!object) return Result.Ok({ type: 'object_not_found' });
       return Result.Ok({
         type: 'object_found',

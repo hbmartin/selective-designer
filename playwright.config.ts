@@ -6,8 +6,7 @@ import { configureE2EDatabase } from './tests/server/e2e-database-config';
 import { configureE2EStorage } from './tests/server/e2e-storage-config';
 
 configureE2EDatabase();
-const storage = configureE2EStorage();
-process.env.E2E_STORAGE_RUN_ID = storage.runId;
+configureE2EStorage();
 
 const shouldRunVisualTests = process.env.VITE_VISUAL_TEST === 'true';
 
@@ -74,7 +73,12 @@ export default defineConfig({
 
   /* Run your local dev server before starting the tests */
   webServer: {
-    command: 'pnpm e2e:webserver',
+    command:
+      process.platform === 'win32'
+        ? 'node ./run-jiti ./scripts/start-e2e-webserver.ts'
+        : 'exec node ./run-jiti ./scripts/start-e2e-webserver.ts',
+    env: { VITE_ENV_NAME: 'tests', EMAIL_DELIVERY_DISABLED: 'true' },
+    gracefulShutdown: { signal: 'SIGTERM', timeout: 12_000 },
     url: process.env.VITE_BASE_URL,
     reuseExistingServer: false,
   },

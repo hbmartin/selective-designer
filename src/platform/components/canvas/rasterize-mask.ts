@@ -14,6 +14,25 @@ export const isBrushDot = (points: readonly number[]) =>
   points.length >= 2 &&
   points.every((coordinate, index) => coordinate === points[index % 2]);
 
+/** Find a third point off the line through the first two distinct samples. */
+export const hasPolygonArea = (points: readonly number[]) => {
+  const [originX, originY] = points;
+  if (originX === undefined || originY === undefined) return false;
+  const tolerance = 1e-6;
+  let direction: { x: number; y: number } | undefined;
+  for (let index = 2; index + 1 < points.length; index += 2) {
+    const x = points[index]! - originX;
+    const y = points[index + 1]! - originY;
+    if (direction) {
+      if (Math.abs(direction.x * y - direction.y * x) > tolerance) return true;
+    } else {
+      const length = Math.hypot(x, y);
+      if (length > tolerance) direction = { x: x / length, y: y / length };
+    }
+  }
+  return false;
+};
+
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
 /** Bounding box of the shapes (strokes padded by half their width). */
@@ -55,7 +74,10 @@ export const rasterizeMask = async (
   shapes: readonly MaskShape[],
   size: { width: number; height: number }
 ): Promise<{ blob: Blob; box: FractionalBox } | null> => {
-  const box = shapesBox(shapes, size);
+  const drawable = shapes.filter(
+    (shape) => shape.kind === 'stroke' || hasPolygonArea(shape.points)
+  );
+  const box = shapesBox(drawable, size);
   if (!box) return null;
   const canvas = document.createElement('canvas');
   canvas.width = size.width;
@@ -68,7 +90,7 @@ export const rasterizeMask = async (
   context.strokeStyle = 'white';
   context.lineCap = 'round';
   context.lineJoin = 'round';
-  for (const shape of shapes) {
+  for (const shape of drawable) {
     context.beginPath();
     if (shape.kind === 'stroke' && isBrushDot(shape.points)) {
       context.arc(

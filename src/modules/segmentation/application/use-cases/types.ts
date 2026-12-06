@@ -9,6 +9,7 @@ import type {
   UploadIntentStore,
 } from '@/modules/kernel';
 
+import type { ManualMaskReservations } from '../ports/manual-mask-reservations';
 import type {
   ConceptSource,
   DetectionRetry,
@@ -37,6 +38,7 @@ export type SegmentationUseCaseDeps = Omit<
   detectionRetry: DetectionRetry;
   uploadIntentStore: UploadIntentStore;
   writeManualRegion: ManualRegionWriter;
+  manualMasks: ManualMaskReservations;
   permissionChecker: PermissionChecker;
 };
 

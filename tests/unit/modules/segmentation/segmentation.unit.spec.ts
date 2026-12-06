@@ -190,6 +190,13 @@ const setup = (segmenter: Segmenter = createFakeSegmenter()) => {
   const useCases = createSegmentationUseCases({
     ...common,
     uploadIntentStore: intents.store,
+    manualMasks: {
+      find: vi.fn(),
+      reserve: vi.fn(),
+      publish: vi.fn(),
+      expiredStage: vi.fn(),
+      retire: vi.fn(),
+    },
     writeManualRegion: async (upload, region) => {
       const consumed = await intents.store.consume(upload);
       if (consumed.isError()) return Result.Error(consumed.getError());

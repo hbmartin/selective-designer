@@ -1,4 +1,4 @@
-import { runWorkerPage } from '@/modules/kernel/transport/workflow/worker-page';
+import { runWorkerPage } from '@/platform/lib/async/worker-page';
 
 import type {
   CleanupCursor,

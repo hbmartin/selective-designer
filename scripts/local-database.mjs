@@ -96,7 +96,7 @@ const runSetupScript = async (script, env) => {
  * public port, so an open port always means a ready database. Setup runs
  * against a private port first.
  */
-const startServer = async (ownership) => {
+const startServer = async () => {
   await requireUnusedDatabasePort();
   const [{ PGlite }, { PGLiteSocketServer }] = await Promise.all([
     import('@electric-sql/pglite'),
@@ -150,42 +150,93 @@ const startServer = async (ownership) => {
     throw error;
   }
 
-  ownership.ready();
   let stopping;
-  const stop = () => {
+  return () => {
     stopping ??= (async () => {
-      ownership.stopLeases();
-      await server.stop().catch(() => {});
-      await database.close().catch(() => {});
-      await ownership.close();
+      try {
+        await server.stop();
+      } finally {
+        await database.close();
+      }
     })();
     return stopping;
   };
-  return { stop };
 };
+
+const own = async () => {
+  const owner = await claimLocalDatabase(checkout);
+  if (!owner) return 0;
+  try {
+    const stop = await startServer();
+    const terminate = () => {
+      owner.stopLeases();
+      void stop()
+        .finally(() => owner.close())
+        .catch((error) => {
+          console.error('[local-database]', error.message);
+          process.exitCode = 1;
+        });
+    };
+    process.once('SIGINT', terminate);
+    process.once('SIGTERM', terminate);
+    owner.ready(stop);
+    process.send?.({ type: 'ready' });
+    if (process.connected) process.disconnect();
+    return;
+  } catch (error) {
+    await owner.close();
+    if (process.connected)
+      process.send({ type: 'failed', message: error.message });
+    throw error;
+  }
+};
+
+function launchOwner() {
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(import.meta.url), 'own'],
+    {
+      detached: true,
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    }
+  );
+  let failure;
+  let exited = false;
+  child.on('exit', (code, signal) => {
+    exited = true;
+    if (code !== 0 && !failure)
+      failure = new Error(
+        `The local database owner exited during startup (${signal ?? code}).`
+      );
+  });
+  child.on('error', (error) => {
+    failure = error;
+  });
+  child.on('message', (message) => {
+    if (message.type === 'failed') failure = new Error(message.message);
+  });
+  child.unref();
+  child.channel?.unref();
+  return () => {
+    if (failure) throw failure;
+    return exited;
+  };
+}
 
 const openLocalDatabase = async (mayStart) => {
   const deadline = Date.now() + WAIT_TIMEOUT_MS;
+  let checkLaunch;
   while (Date.now() < deadline) {
+    if (checkLaunch?.()) checkLaunch = undefined;
     // oxlint-disable-next-line no-await-in-loop -- serial ownership handshake.
     const existing = await leaseLocalDatabase(checkout);
-    if (existing.state === 'ready') return { socket: existing.socket };
-    if (existing.state === 'absent' && mayStart) {
-      // oxlint-disable-next-line no-await-in-loop -- another process may win the claim.
-      const owner = await claimLocalDatabase(checkout);
-      if (owner) {
-        try {
-          return { server: await startServer(owner) };
-        } catch (error) {
-          await owner.close();
-          throw error;
-        }
-      }
-    } else if (existing.state === 'absent') {
+    if (existing.state === 'ready') return existing;
+    if (existing.state === 'absent' && !mayStart) {
       // oxlint-disable-next-line no-await-in-loop -- fail clearly on a foreign listener.
       await requireUnusedDatabasePort();
     }
-    // oxlint-disable-next-line no-await-in-loop -- waiting for owner to publish readiness.
+    if (existing.state === 'absent' && mayStart) checkLaunch ??= launchOwner();
+    // oxlint-disable-next-line no-await-in-loop -- wait for the owner to publish readiness.
     await delay(250);
   }
   throw new Error('The local database did not start in time.');
@@ -193,26 +244,25 @@ const openLocalDatabase = async (mayStart) => {
 
 const serve = async () => {
   if (!usesLocalDatabase(process.env)) return 0;
-  const { server, socket } = await openLocalDatabase(true);
-  if (!server) {
-    socket.destroy();
-    log('Already running for this checkout.');
-    return 0;
-  }
+  const lease = await openLocalDatabase(true);
   log(
     `Ready on ${LOCAL_DATABASE_HOST}:${LOCAL_DATABASE_PORT} (data in ${LOCAL_DATABASE_DIRECTORY}/).`
   );
   let stop;
+  let lost;
   try {
-    await new Promise((resolve) => {
+    await new Promise((resolve, reject) => {
       stop = resolve;
+      lost = () => reject(new Error('The local database owner exited.'));
+      lease.socket.once('close', lost);
       process.once('SIGINT', stop);
       process.once('SIGTERM', stop);
     });
   } finally {
+    lease.socket.off('close', lost);
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
-    await server.stop();
+    await lease.release();
   }
   return 0;
 };
@@ -223,23 +273,31 @@ const run = async (command, mayStart) => {
     console.error('Expected a command after --.');
     return 2;
   }
-  const { server, socket } = usesLocalDatabase(process.env)
+  const lease = usesLocalDatabase(process.env)
     ? await openLocalDatabase(mayStart)
-    : {};
+    : undefined;
+  let status = 1;
+  let releaseFailure;
   try {
     const { code, signal } = await runChild(
       executable,
       args,
       process.env,
-      socket
+      lease?.socket
     );
-    return signal
+    status = signal
       ? 128 + (signal === 'SIGINT' ? 2 : signal === 'SIGKILL' ? 9 : 15)
       : (code ?? 1);
   } finally {
-    socket?.destroy();
-    await server?.stop();
+    try {
+      await lease?.release();
+    } catch (error) {
+      releaseFailure = error;
+      if (status !== 0) log(error.message);
+    }
   }
+  if (status === 0 && releaseFailure) throw releaseFailure;
+  return status;
 };
 
 const reset = async () => {
@@ -262,6 +320,7 @@ const [subcommand, ...rest] = process.argv.slice(2);
 const command = rest[0] === '--' ? rest.slice(1) : rest;
 const commands = {
   serve,
+  own,
   run: () => run(command, true),
   'run-ready': () => run(command, false),
   reset,
@@ -273,10 +332,11 @@ if (!Object.hasOwn(commands, subcommand ?? '')) {
 }
 
 try {
-  process.exit(await commands[subcommand]());
+  const status = await commands[subcommand]();
+  if (status !== undefined) process.exitCode = status;
 } catch (error) {
   console.error(
     `[local-database] ${error instanceof Error ? error.message : String(error)}`
   );
-  process.exit(1);
+  process.exitCode = 1;
 }

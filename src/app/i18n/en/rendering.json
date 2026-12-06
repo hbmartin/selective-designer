@@ -209,6 +209,7 @@
     "heatmap": "Show heatmap",
     "hideHeatmap": "Hide heatmap",
     "retry": "Retry change check",
+    "retryFailed": "Couldn’t refresh the images. Try again.",
     "unavailable": {
       "framing_changed": "Unavailable: the framing changed",
       "no_edit_mask": "Unavailable: no edit area",

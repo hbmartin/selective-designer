@@ -16,6 +16,16 @@ export const createFakeObjectStorage = () => {
   const objects = new Map<string, StoredObject>();
   const remoteSources = new Map<string, StoredObject>();
   const storage: ObjectStoragePort = {
+    async listObjectKeys({ prefix, cursor, limit }) {
+      const keys = [...objects.keys()]
+        .filter((key) => key.startsWith(prefix) && (!cursor || key > cursor))
+        .sort()
+        .slice(0, limit);
+      return Result.Ok({
+        keys,
+        nextCursor: keys.length === limit ? keys.at(-1) : undefined,
+      });
+    },
     createUploadRequestHandler: () => async () =>
       new Response(null, { status: 501 }),
     async deleteObject(objectKey) {
@@ -79,8 +89,20 @@ export const createFakeObjectStorage = () => {
           : { type: 'object_not_found' }
       );
     },
-    async getObjectBytes(objectKey) {
+    async getObjectBytes(objectKey, maxBytes) {
       const object = objects.get(objectKey);
+      if (
+        object &&
+        maxBytes !== undefined &&
+        object.bytes.byteLength > maxBytes
+      )
+        return Result.Error(
+          new AppError({
+            code: 'OBJECT_STORAGE_READ_LIMIT',
+            category: 'system',
+            status: 502,
+          })
+        );
       return Result.Ok(
         object
           ? {

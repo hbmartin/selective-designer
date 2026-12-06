@@ -105,7 +105,18 @@ export type ObjectCopyNewOutcome =
   | Exclude<ObjectCopyOutcome, { type: 'object_copied' }>
   | ObjectCreateOutcome;
 
+export type ObjectKeyPage = {
+  keys: string[];
+  /** Opaque cursor. A page with no matching keys can still advance. */
+  nextCursor?: string;
+};
+
 export type ObjectStoragePort = {
+  listObjectKeys: (input: {
+    prefix: string;
+    cursor?: string;
+    limit: number;
+  }) => Promise<ApplicationResult<ObjectKeyPage>>;
   /** Existence and metadata only; never downloads the object's body. */
   getObjectMetadata: (
     objectKey: string
@@ -148,7 +159,8 @@ export type ObjectStoragePort = {
   }) => Promise<ApplicationResult<ObjectStoredOutcome>>;
   /** Server-side read of a stored object's bytes. */
   getObjectBytes: (
-    objectKey: string
+    objectKey: string,
+    maxBytes?: number
   ) => Promise<ApplicationResult<ObjectBytesOutcome>>;
   /**
    * Short-lived signed `GET` URL for the private bucket. Used by the browser

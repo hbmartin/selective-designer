@@ -1,6 +1,7 @@
 import {
   boolean,
   index,
+  integer,
   jsonb,
   pgTable,
   real,
@@ -47,6 +48,26 @@ export const region = pgTable(
     index('region_mask_key_idx').on(table.maskKey),
   ]
 );
+
+/**
+ * Publication records deliberately outlive Regions and upload intents. Carried
+ * Regions and immutable render recipes can still refer to published masks.
+ */
+export const manualMaskReservation = pgTable('manual_mask_reservation', {
+  uploadKey: text('uploadKey').primaryKey(),
+  userId: text('userId').notNull(),
+  imageId: text('imageId').notNull(),
+  source: text('source').$type<'brush' | 'lasso'>().notNull(),
+  label: text('label').notNull(),
+  box: jsonb('box')
+    .$type<{ x: number; y: number; width: number; height: number }>()
+    .notNull(),
+  finalKey: text('finalKey').notNull().unique(),
+  sha256: text('sha256').notNull(),
+  byteLength: integer('byteLength').notNull(),
+  expiresAt: timestamp('expiresAt', { precision: 3, mode: 'date' }).notNull(),
+  state: text('state').$type<'reserved' | 'published' | 'retired'>().notNull(),
+});
 
 export type RegionRow = typeof region.$inferSelect;
 

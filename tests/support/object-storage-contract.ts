@@ -46,6 +46,46 @@ export const describeObjectStorageContract = (
       await subject.cleanup?.();
     });
 
+    it('pages keys for an exact prefix and bounds object reads', async () => {
+      const first = key('listing/first.png');
+      const second = key('listing/second.png');
+      const other = key('listing-sibling/other.png');
+      const body = png(1, 2, 3);
+      await Promise.all(
+        [first, second, other].map(async (objectKey) =>
+          okValue(
+            await subject.storage.putObject({
+              objectKey,
+              body,
+              contentType: 'image/png',
+            })
+          )
+        )
+      );
+      const found: string[] = [];
+      let cursor: string | undefined;
+      do {
+        const page = okValue(
+          await subject.storage.listObjectKeys({
+            prefix: `${prefix}/listing/`,
+            cursor,
+            limit: 1,
+          })
+        );
+        expect(page.keys.length).toBeLessThanOrEqual(1);
+        expect(!page.nextCursor || page.nextCursor !== cursor).toBe(true);
+        found.push(...page.keys);
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(found.sort()).toEqual([first, second]);
+      expect((await subject.storage.getObjectBytes(first, 1)).isError()).toBe(
+        true
+      );
+      expect(
+        okValue(await subject.storage.getObjectBytes(first, body.byteLength))
+      ).toMatchObject({ type: 'object_found', bytes: body });
+    });
+
     it('reports a missing object as not found', async () => {
       const objectKey = key('missing.png');
       expect(

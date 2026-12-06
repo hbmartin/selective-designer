@@ -8,26 +8,94 @@ import {
 } from './local-database-target.mjs';
 
 export const OWNERSHIP_PORT = 54331;
-const HANDSHAKE_TIMEOUT_MS = 1000;
+const HANDSHAKE_TIMEOUT_MS = 3000;
+const INITIAL_LEASE_TIMEOUT_MS = 5000;
+const PROTOCOL_VERSION = 2;
 
 export const checkoutIdentity = (root) =>
   createHash('sha256').update(realpathSync(root)).digest('hex');
 
-/** The OS holds the ownership lock until the listener closes or the process exits. */
 export async function claimLocalDatabase(checkout, port = OWNERSHIP_PORT) {
   let state = 'starting';
+  let initialLease;
+  let stopDatabase;
+  let closing;
   const leases = new Set();
-  const listener = net.createServer((socket) => {
+  const connections = new Set();
+  const listener = net.createServer({ allowHalfOpen: true }, (socket) => {
+    connections.add(socket);
     socket.on('error', () => socket.destroy());
-    const greeting = JSON.stringify({ checkout, state }) + '\n';
+    socket.once('close', () => {
+      connections.delete(socket);
+      if (leases.delete(socket)) stopIfIdle();
+    });
+    socket.write(
+      JSON.stringify({ checkout, state, version: PROTOCOL_VERSION }) + '\n'
+    );
     if (state !== 'ready') {
-      socket.end(greeting);
+      socket.end();
       return;
     }
-    leases.add(socket);
-    socket.once('close', () => leases.delete(socket));
-    socket.write(greeting);
+    socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => socket.destroy());
+    readLine(socket, (line) => {
+      if (line !== checkout || state !== 'ready') {
+        socket.end();
+        return;
+      }
+      clearTimeout(initialLease);
+      socket.setTimeout(0);
+      leases.add(socket);
+      socket.write('leased\n');
+      socket.once('end', () => {
+        leases.delete(socket);
+        stopIfIdle(socket);
+      });
+    });
   });
+
+  function closeListener() {
+    closing ??= new Promise((resolve, reject) => {
+      listener.close((error) => (error ? reject(error) : resolve()));
+    });
+    return closing;
+  }
+
+  function stopIfIdle(released) {
+    if (state !== 'ready' || leases.size !== 0 || !stopDatabase) {
+      released?.end('released\n');
+      return;
+    }
+    state = 'stopping';
+    void (async () => {
+      try {
+        await stopDatabase();
+        const closed = closeListener();
+        released?.end('released\n');
+        for (const socket of connections)
+          if (socket !== released) socket.destroy();
+        await closed;
+      } catch (error) {
+        console.error(
+          '[local-database] Could not close the database:',
+          error.message
+        );
+        released?.destroy();
+        process.exitCode = 1;
+        await close();
+      }
+    })();
+  }
+
+  function stopLeases() {
+    clearTimeout(initialLease);
+    state = 'stopping';
+    for (const socket of connections) socket.destroy();
+  }
+
+  function close() {
+    stopLeases();
+    return closeListener();
+  }
 
   try {
     await new Promise((resolve, reject) => {
@@ -44,63 +112,90 @@ export async function claimLocalDatabase(checkout, port = OWNERSHIP_PORT) {
 
   return {
     port: listener.address().port,
-    ready: () => {
+    ready: (stop) => {
+      stopDatabase = stop;
       state = 'ready';
+      if (stop) initialLease = setTimeout(stopIfIdle, INITIAL_LEASE_TIMEOUT_MS);
     },
-    stopLeases: () => {
-      state = 'stopping';
-      for (const socket of leases) socket.destroy();
-    },
-    close: () =>
-      new Promise((resolve, reject) => {
-        listener.close((error) => (error ? reject(error) : resolve()));
-      }),
+    stopLeases,
+    close,
   };
 }
 
-/** A ready connection stays open so the child can observe ownership loss. */
+function readLine(socket, handle) {
+  let buffer = '';
+  const onData = (chunk) => {
+    buffer += chunk;
+    const end = buffer.indexOf('\n');
+    if (end === -1 && buffer.length < 512) return;
+    socket.off('data', onData);
+    handle(buffer.slice(0, end));
+  };
+  socket.on('data', onData);
+}
+
+function receiveLine(socket) {
+  return new Promise((resolve, reject) => {
+    const closed = () =>
+      reject(new Error('The local database owner closed the lease.'));
+    socket.once('close', closed);
+    readLine(socket, (line) => {
+      socket.off('close', closed);
+      resolve(line);
+    });
+  });
+}
+
 export async function leaseLocalDatabase(checkout, port = OWNERSHIP_PORT) {
   const socket = net.createConnection({ host: LOCAL_DATABASE_HOST, port });
+  let socketError;
+  socket.on('error', (error) => {
+    socketError = error;
+  });
+  socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => socket.destroy());
   try {
-    const owner = await new Promise((resolve, reject) => {
-      let buffer = '';
-      socket.setEncoding('utf8');
-      socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => {
-        socket.destroy(
-          new Error('Local database ownership handshake timed out.')
-        );
-      });
-      socket.on('error', reject);
-      socket.once('close', () => resolve(undefined));
-      socket.on('data', (chunk) => {
-        buffer += chunk;
-        const end = buffer.indexOf('\n');
-        if (end === -1 && buffer.length < 512) return;
-        try {
-          resolve(JSON.parse(buffer.slice(0, end)));
-        } catch {
-          reject(new Error('Invalid local database ownership response.'));
-        }
-      });
-    });
+    const owner = JSON.parse(await receiveLine(socket));
     if (owner?.checkout !== checkout) {
       throw new Error(
         'The local database port is owned by another checkout or process.'
+      );
+    }
+    if (owner.version !== PROTOCOL_VERSION) {
+      throw new Error(
+        'Stop the local database started by a different version of this checkout.'
       );
     }
     if (owner.state === 'starting' || owner.state === 'stopping') {
       socket.destroy();
       return { state: owner.state };
     }
-    if (owner.state !== 'ready' || socket.destroyed) {
-      throw new Error('The local database owner is no longer ready.');
+    const admitted = receiveLine(socket);
+    socket.write(checkout + '\n');
+    // A ready owner can begin its final shutdown before admitting this client.
+    if ((await admitted.catch(() => undefined)) !== 'leased') {
+      socket.destroy();
+      return { state: 'stopping' };
     }
     socket.setTimeout(0);
-    return { state: 'ready', socket };
+    return {
+      state: 'ready',
+      socket,
+      async release() {
+        if (socket.destroyed) return;
+        socket.setTimeout(10_000, () => socket.destroy());
+        const response = receiveLine(socket);
+        socket.end();
+        if ((await response) !== 'released') {
+          throw new Error(
+            'The local database owner did not release the lease.'
+          );
+        }
+      },
+    };
   } catch (error) {
     socket.destroy();
-    if (error?.code === 'ECONNREFUSED') return { state: 'absent' };
-    throw error;
+    if (socketError?.code === 'ECONNREFUSED') return { state: 'absent' };
+    throw socketError ?? error;
   }
 }
 
@@ -121,9 +216,8 @@ export async function requireUnusedDatabasePort(port = LOCAL_DATABASE_PORT) {
       else reject(error);
     });
     socket.setTimeout(HANDSHAKE_TIMEOUT_MS, () => {
-      socket.destroy(
-        new Error(`Could not verify that port ${port} is unused.`)
-      );
+      socket.destroy();
+      reject(new Error(`Could not verify that port ${port} is unused.`));
     });
   });
 }

@@ -191,6 +191,7 @@ node_rendering_infrastructure --> node_kernel_infrastructure
 node_rendering_infrastructure --> node_rendering_application
 node_rendering_infrastructure --> node_rendering_domain
 node_rendering_presentation --> node_auth_public
+node_rendering_presentation --> node_kernel_transport
 node_rendering_presentation --> node_rendering_domain
 node_rendering_presentation --> node_rendering_public
 node_rendering_public --> node_rendering_application
@@ -224,6 +225,7 @@ node_segmentation_public --> node_segmentation_presentation
 node_segmentation_public --> node_segmentation_transport
 node_segmentation_transport --> node_auth_public
 node_segmentation_transport --> node_kernel_domain
+node_segmentation_transport --> node_kernel_public
 node_segmentation_transport --> node_kernel_transport
 node_segmentation_transport --> node_segmentation_domain
 node_user_application --> node_user_domain
@@ -265,17 +267,17 @@ linkStyle 92 stroke-dasharray: 1 4
 linkStyle 94 stroke-dasharray: 1 4
 linkStyle 95 stroke-dasharray: 1 4
 linkStyle 96 stroke-dasharray: 6 4
-linkStyle 112 stroke-dasharray: 1 4
-linkStyle 114 stroke-dasharray: 1 4
+linkStyle 113 stroke-dasharray: 1 4
 linkStyle 115 stroke-dasharray: 1 4
-linkStyle 116 stroke-dasharray: 6 4
-linkStyle 138 stroke-dasharray: 1 4
+linkStyle 116 stroke-dasharray: 1 4
+linkStyle 117 stroke-dasharray: 6 4
 linkStyle 139 stroke-dasharray: 1 4
-linkStyle 140 stroke-dasharray: 6 4
-linkStyle 152 stroke-dasharray: 1 4
-linkStyle 153 stroke-dasharray: 1 4
+linkStyle 140 stroke-dasharray: 1 4
+linkStyle 141 stroke-dasharray: 6 4
 linkStyle 154 stroke-dasharray: 1 4
-linkStyle 155 stroke-dasharray: 6 4
+linkStyle 155 stroke-dasharray: 1 4
+linkStyle 156 stroke-dasharray: 1 4
+linkStyle 157 stroke-dasharray: 6 4
 ```
 
 ## Edge Styles

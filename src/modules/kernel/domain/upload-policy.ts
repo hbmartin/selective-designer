@@ -24,6 +24,8 @@ const RASTER_PHOTO_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 const ALPHA_IMAGE_TYPES = ['image/png', 'image/webp'] as const;
 const MASK_TYPES = ['image/png'] as const;
 
+export const REGION_MASK_STAGING_PREFIX = 'region-masks/staged-v2/';
+
 const MB = 1024 * 1024;
 
 type UploadPurposePolicy = {
@@ -64,7 +66,7 @@ export const uploadPurposePolicies = {
     maxFileSizeBytes: 25 * MB,
   },
   region_mask: {
-    prefix: 'region-masks',
+    prefix: REGION_MASK_STAGING_PREFIX.slice(0, -1),
     acceptedFileTypes: MASK_TYPES,
     maxFileSizeBytes: 10 * MB,
   },

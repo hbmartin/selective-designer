@@ -40,7 +40,7 @@ test('retries a saved brush selection after losing the reply', async ({
     const request = route.request();
     const mask =
       request.method() === 'POST'
-        ? /region-masks\/[A-Za-z0-9_-]+\.png/u.exec(
+        ? /region-masks\/staged-v2\/[A-Za-z0-9_-]+\.png/u.exec(
             request.postData() ?? ''
           )?.[0]
         : undefined;

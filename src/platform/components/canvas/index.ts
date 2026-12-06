@@ -1,5 +1,6 @@
 export {
   type FractionalBox,
+  hasPolygonArea,
   isBrushDot,
   type MaskShape,
   rasterizeMask,

@@ -24,6 +24,7 @@ import {
 import { cn } from '@/platform/lib/tailwind/utils';
 
 import {
+  hasPolygonArea,
   isBrushDot,
   type MaskShape,
   useCanvasColors,
@@ -213,7 +214,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
     const points = drawingRef.current;
     if (!points) return;
     setStroke(null);
-    if (props.tool === 'lasso' && points.length >= 6) props.onLasso(points);
+    if (props.tool === 'lasso' && hasPolygonArea(points)) props.onLasso(points);
     if (props.tool === 'brush') {
       props.onBrushStroke({
         kind: 'stroke',

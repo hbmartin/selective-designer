@@ -50,7 +50,7 @@ pnpm db:generate # Create a migration after changing a Drizzle schema file
 pnpm auth:password create person@example.com "Person" user   # Add an account
 ```
 
-Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `accounting:reconcile`) use the running dev database, or start it for the length of the command when `pnpm dev` is not running.
+Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `segmentation:cleanup`, `accounting:reconcile`) share an on-demand PGlite process for this checkout. The database stops after the last command or dev server releases its lease.
 
 The local database and its ownership listener bind to loopback ports `54330` and `54331`. A second checkout fails clearly while the first owns those ports. If first-time seeding was interrupted, the next start retries it. If an older, unmarked database has no seed accounts, run `pnpm db:seed`.
 
@@ -233,6 +233,12 @@ Before deploying anywhere:
 * Run your versioned migration command against the production database before serving production traffic. Do not use `pnpm db:push` for production deployments because it bypasses migration history.
 * The app derives the browser’s bucket origin from the S3 settings used to sign object URLs. Remove any legacy `VITE_S3_BUCKET_URL` value when updating the environment.
 * Run the [live checks](#live-checks-before-a-deploy) that cover what you changed.
+
+### Manual Region mask cleanup
+
+`pnpm segmentation:cleanup --dry-run` reports eligible, protected, unknown, and failed objects. Omit `--dry-run` to retire expired reservations and delete eligible objects. The scheduled sweep runs daily at 08:00 UTC through the existing `CRON_SECRET` authorization. A Region reserve or publish can be retried using the same upload. Published masks stay available to previous render recipes.
+
+Before deploying the additive migration, exercise the S3 storage contract on a designated bucket. The runtime credential needs `s3:ListBucket` scoped to the `region-masks/staged-v2/` and `region-masks/manual-v2/` prefixes and object access for those prefixes. On a versioned bucket, use a noncurrent-version expiration rule for those prefixes when you need to reclaim the underlying bytes. Automatic cleanup covers the new prefixes only. During a rollback to PR #154, saved Regions are still readable and an in-progress upload can be retried with a fresh grant.
 
 ### Migration 0023 and rollback
 
