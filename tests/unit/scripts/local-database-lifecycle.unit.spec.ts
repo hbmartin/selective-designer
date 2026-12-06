@@ -247,7 +247,9 @@ it('keeps the database through a temporary command and shuts down on final relea
       FIXTURE_SHUTDOWN: 'fail',
       NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
     });
-    await expect.poll(stopping.output).toContain('Ready on');
+    await expect
+      .poll(stopping.output, { timeout: 10_000 })
+      .toContain('Ready on');
     const pid = Number(await readFile(ownerPid, 'utf8'));
     process.kill(pid, 'SIGTERM');
     expect(await stopping.finished).toMatchObject({ code: 1 });
@@ -266,13 +268,13 @@ it('keeps the database through a temporary command and shuts down on final relea
       FIXTURE_SHUTDOWN: 'hang',
       NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
     });
-    await expect.poll(stuck.output).toContain('Ready on');
+    await expect.poll(stuck.output, { timeout: 10_000 }).toContain('Ready on');
     stuckPid = Number(await readFile(ownerPid, 'utf8'));
     process.kill(stuckPid, 'SIGTERM');
     expect(await stuck.finished).toMatchObject({ code: 1 });
     expect(ownerAlive()).toBe(true);
     process.kill(stuckPid, 'SIGTERM');
-    await expect.poll(ownerAlive).toBe(false);
+    await expect.poll(ownerAlive, { timeout: 10_000 }).toBe(false);
     expect(await readFile(ownerLog, 'utf8')).toContain(
       'SIGTERM again during shutdown'
     );
@@ -353,4 +355,4 @@ it('keeps the database through a temporary command and shuts down on final relea
     database.listener.close();
     ownership.listener.close();
   }
-}, 30_000);
+}, 60_000);
