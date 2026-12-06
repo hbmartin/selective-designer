@@ -4,9 +4,11 @@ import {
   cp,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -80,7 +82,20 @@ it('keeps the database through a temporary command and shuts down on final relea
     '-e',
     "console.log('lease child ready'); process.stdin.resume();",
   ];
-  const ownerLog = path.join(fixture, '.local-database', 'owner.log');
+  const databaseDirectory = path.join(fixture, '.local-database');
+  const ownerLog = path.join(databaseDirectory, 'owner.log');
+  const failedStartLog = path.join(databaseDirectory, 'failed-start.log');
+  const ownerPid = path.join(fixture, 'owner-pid');
+  let stuckPid: number | undefined;
+  const ownerAlive = () => {
+    if (stuckPid === undefined) return false;
+    try {
+      process.kill(stuckPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   const migrationRelease = path.join(fixture, 'continue-migration');
   const ownerOutput = path.join(fixture, 'write-owner-output');
   const ownerPreload = path.join(fixture, 'owner-output.cjs');
@@ -106,11 +121,14 @@ it('keeps the database through a temporary command and shuts down on final relea
         ownerPreload,
         `if (process.argv[2] === 'own') {
           const { existsSync, writeFileSync } = require('node:fs');
-          if (process.env.FIXTURE_SHUTDOWN_FAIL === '1') {
+          const shutdown = process.env.FIXTURE_SHUTDOWN;
+          if (shutdown) {
             import('@electric-sql/pglite').then(({ PGlite }) => {
               const close = PGlite.prototype.close;
               PGlite.prototype.close = async function () {
                 await close.call(this);
+                // The data is safe on disk, but the shutdown never finishes.
+                if (shutdown === 'hang') return new Promise(() => {});
                 throw new Error('fixture shutdown failure');
               };
               writeFileSync('owner-pid', String(process.pid));
@@ -226,11 +244,11 @@ it('keeps the database through a temporary command and shuts down on final relea
     ).resolves.toBeUndefined();
 
     const stopping = spawnCli(['serve'], url, {
-      FIXTURE_SHUTDOWN_FAIL: '1',
+      FIXTURE_SHUTDOWN: 'fail',
       NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
     });
     await expect.poll(stopping.output).toContain('Ready on');
-    const pid = Number(await readFile(path.join(fixture, 'owner-pid'), 'utf8'));
+    const pid = Number(await readFile(ownerPid, 'utf8'));
     process.kill(pid, 'SIGTERM');
     expect(await stopping.finished).toMatchObject({ code: 1 });
     const successor = spawnCli(['run', '--', process.execPath, '-e', '']);
@@ -241,6 +259,60 @@ it('keeps the database through a temporary command and shuts down on final relea
     expect(await readFile(ownerLog, 'utf8')).not.toContain(
       'fixture shutdown failure'
     );
+
+    // A second signal stops an owner whose shutdown never finishes.
+    await rm(ownerPid);
+    const stuck = spawnCli(['serve'], url, {
+      FIXTURE_SHUTDOWN: 'hang',
+      NODE_OPTIONS: `--require ${JSON.stringify(ownerPreload)}`,
+    });
+    await expect.poll(stuck.output).toContain('Ready on');
+    stuckPid = Number(await readFile(ownerPid, 'utf8'));
+    process.kill(stuckPid, 'SIGTERM');
+    expect(await stuck.finished).toMatchObject({ code: 1 });
+    expect(ownerAlive()).toBe(true);
+    process.kill(stuckPid, 'SIGTERM');
+    await expect.poll(ownerAlive).toBe(false);
+    expect(await readFile(ownerLog, 'utf8')).toContain(
+      'SIGTERM again during shutdown'
+    );
+
+    // The next owner removes startup logs that no launcher still waits on.
+    const staleStartupLog = path.join(
+      databaseDirectory,
+      'owner-start-0123abcd.log'
+    );
+    const recentStartupLog = path.join(
+      databaseDirectory,
+      'owner-start-4567cdef.log'
+    );
+    await Promise.all([
+      writeFile(staleStartupLog, ''),
+      writeFile(recentStartupLog, ''),
+    ]);
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    await utimes(staleStartupLog, hourAgo, hourAgo);
+    const afterStuck = spawnCli(['run', '--', process.execPath, '-e', '']);
+    expect(await afterStuck.finished).toMatchObject({ code: 0 });
+    await expect(readFile(staleStartupLog)).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await rm(recentStartupLog);
+
+    // A start that fails before it owns owner.log keeps its own log.
+    await rm(ownerLog);
+    await mkdir(ownerLog);
+    const unpromoted = spawnCli(['serve']);
+    expect(await unpromoted.finished).toMatchObject({ code: 1 });
+    expect(unpromoted.output()).toContain(failedStartLog);
+    expect(unpromoted.output()).toContain('Expected a file');
+    expect(await readFile(failedStartLog, 'utf8')).toContain('Expected a file');
+    expect(
+      (await readdir(databaseDirectory)).filter((name) =>
+        name.startsWith('owner-start-')
+      )
+    ).toEqual([]);
+    await rm(ownerLog, { recursive: true });
 
     expect(await spawnCli(['reset']).finished).toMatchObject({ code: 0 });
     await expect(
@@ -273,6 +345,9 @@ it('keeps the database through a temporary command and shuts down on final relea
   } finally {
     await writeFile(migrationRelease, '');
     for (const child of children) child.kill('SIGTERM');
+    // The owner is detached: stop it here if the test failed while it hung.
+    if (stuckPid !== undefined && ownerAlive())
+      process.kill(stuckPid, 'SIGKILL');
     await Promise.allSettled(exits);
     await rm(fixture, { recursive: true, force: true });
     database.listener.close();
