@@ -285,7 +285,8 @@ describe('PostgreSQL database integration', () => {
     });
     await initializedDb.$client.query('ANALYZE "user"');
     await initializedDb.$client.query('ANALYZE auth_identity');
-    for (const providerId of ['provider-id', 'user-19997']) {
+    const unlinkedUserId = 'user-19997';
+    for (const providerId of ['provider-id', unlinkedUserId]) {
       const auth = {
         api: {
           getSession: async () => ({
@@ -323,6 +324,14 @@ describe('PostgreSQL database integration', () => {
         observed.mockRestore();
       }
       expect(call).toBeDefined();
+      if (providerId === unlinkedUserId) {
+        // getSession establishes the legacy link; EXPLAIN needs the unlinked case.
+        const links = await initializedDb
+          .delete(authIdentity)
+          .where(eq(authIdentity.providerUserId, unlinkedUserId))
+          .returning({ userId: authIdentity.userId });
+        expect(links).toEqual([{ userId: unlinkedUserId }]);
+      }
       const query = call![0] as { text: string };
       const explained = await initializedDb.$client.query(
         'EXPLAIN (ANALYZE, FORMAT JSON) ' + query.text,

@@ -73,6 +73,8 @@
     "brushSize": "Brush size",
     "saveBrush": "Save brushed region",
     "clearBrush": "Clear",
+    "savingSelection": "Saving selection…",
+    "pendingSelection": "Retry or discard this selection before drawing another.",
     "retrySelection": "Retry saving selection",
     "discardSelection": "Discard selection",
     "hintSelect": "Drag items onto the image, then move, resize or rotate them.",

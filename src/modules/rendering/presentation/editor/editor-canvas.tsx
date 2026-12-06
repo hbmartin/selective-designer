@@ -50,6 +50,7 @@ export type EditorCanvasProps = {
   tool: EditorTool;
   brushWidth: number;
   brushStrokes: readonly MaskShape[];
+  manualDrawingDisabled?: boolean;
   pendingLasso?: readonly number[] | null;
   labels: { canvas: string; loading: string; failed: string };
   onSelectEdit: (editId: string | null) => void;
@@ -193,6 +194,9 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
   const size = { width: props.source.width, height: props.source.height };
   const scale = width > 0 ? width / size.width : 0;
   const placementsMovable = props.tool === 'select';
+  const canvasAcceptsPoint =
+    props.tool === 'click' ||
+    (!placementsMovable && !props.manualDrawingDisabled);
 
   useEffect(() => {
     transformTargetRef.current =
@@ -263,6 +267,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
       props.onClickPoint(point);
       return;
     }
+    if (!canvasAcceptsPoint) return;
     setStroke([point.x, point.y]);
   };
   const onStageMove = (
@@ -311,7 +316,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
       className={cn(
         'relative w-full overflow-hidden rounded-md border bg-muted',
         // Drawing with a finger must draw, not scroll the page.
-        props.tool !== 'select' && 'touch-none'
+        canvasAcceptsPoint && 'touch-none'
       )}
       style={{ aspectRatio: `${size.width} / ${size.height}` }}
       role="application"
@@ -343,7 +348,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
           onTouchMove={onStageMove}
           onMouseUp={finishStroke}
           onTouchEnd={finishStroke}
-          className={props.tool === 'select' ? undefined : 'cursor-crosshair'}
+          className={canvasAcceptsPoint ? 'cursor-crosshair' : undefined}
         >
           <Layer>
             <KonvaImage

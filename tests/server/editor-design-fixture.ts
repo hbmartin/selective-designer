@@ -5,13 +5,14 @@ import { createObjectStorage, getStorageMode } from '@/modules/kernel/backend';
 
 import { resolveE2EDatabase } from './e2e-database-config';
 
-export const seedDraftNavigationDesign = async (ownerEmail: string) => {
+export const seedEditorDesign = async (ownerEmail: string) => {
   if (getStorageMode() !== 'filesystem') {
     throw new Error(
-      'The draft navigation fixture requires the local filesystem object store'
+      'The editor fixture requires the local filesystem object store'
     );
   }
-  const key = 'e2e-fixtures/draft-navigation.png';
+  const designId = crypto.randomUUID();
+  const key = `e2e-fixtures/editor/${designId}.png`;
   const storage = createObjectStorage();
   const uploaded = await storage.putObject({
     objectKey: key,
@@ -20,7 +21,6 @@ export const seedDraftNavigationDesign = async (ownerEmail: string) => {
   });
   if (uploaded.isError()) throw uploaded.getError();
 
-  const designId = crypto.randomUUID();
   const imageId = crypto.randomUUID();
   const db = new Client({ connectionString: resolveE2EDatabase().databaseUrl });
   await db.connect();
@@ -35,12 +35,36 @@ export const seedDraftNavigationDesign = async (ownerEmail: string) => {
         id, "designId", kind, "originalKey", "originalContentType",
         "originalWidth", "originalHeight", "workingKey", "workingWidth", "workingHeight"
       ) SELECT $2, id, 'base', $5, 'image/png', 512, 512, $5, 512, 512 FROM seeded_design`,
-      [designId, imageId, 'Draft navigation', ownerEmail, key]
+      [designId, imageId, 'Editor fixture', ownerEmail, key]
     );
     if (inserted.rowCount !== 1)
-      throw new Error('Draft navigation fixture owner is missing');
+      throw new Error('Editor fixture owner is missing');
   } finally {
     await db.end();
   }
   return designId;
+};
+
+export const readBrushMasks = async (designId: string) => {
+  const db = new Client({ connectionString: resolveE2EDatabase().databaseUrl });
+  await db.connect();
+  try {
+    const { rows } = await db.query<{ id: string; maskKey: string }>(
+      `select id, "maskKey" from region where "designId" = $1 and source = 'brush'`,
+      [designId]
+    );
+    const storage = createObjectStorage();
+    return await Promise.all(
+      rows.map(async (row) => {
+        const object = await storage.getObjectBytes(row.maskKey);
+        if (object.isError()) throw object.getError();
+        const stored = object.get();
+        if (stored.type !== 'object_found')
+          throw new Error('Brush mask is missing');
+        return { ...row, bytes: stored.bytes };
+      })
+    );
+  } finally {
+    await db.end();
+  }
 };

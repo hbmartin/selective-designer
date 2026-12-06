@@ -291,6 +291,10 @@ const ToolButton = ({
   </Button>
 );
 
+type ManualSelection =
+  | { source: 'brush'; strokes: MaskShape[] }
+  | { source: 'lasso'; points: number[] };
+
 const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
@@ -308,14 +312,12 @@ const EditorBody = (
   const [tool, setTool] = useState<EditorTool>('select');
   const [brushWidth, setBrushWidth] = useState(0.03);
   const [strokes, setStrokes] = useState<MaskShape[]>([]);
-  const [pendingLasso, setPendingLasso] = useState<number[] | null>(null);
+  const [pendingSelection, setPendingSelection] =
+    useState<ManualSelection | null>(null);
   const [savingRegion, startRegionSave] = useTransition();
   const savingRegionRef = useRef(false);
-  const preparedRegion = useRef<{
-    shape: object;
-    mask: Blob;
-    box: FractionalBox;
-  } | null>(null);
+  const preparedRegion =
+    useRef<Awaited<ReturnType<typeof rasterizeMask>>>(null);
   const [activeRegionId, setActiveRegionId] = useState<string | null>(null);
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
@@ -534,41 +536,36 @@ const EditorBody = (
     setTool('select');
   };
 
-  const saveRegion = (
-    shapes: MaskShape[],
-    shape: object,
-    source: 'lasso' | 'brush'
-  ) => {
+  const clearPendingSelection = (selection: ManualSelection) => {
+    preparedRegion.current = null;
+    setPendingSelection(null);
+    if (selection.source === 'brush') setStrokes([]);
+  };
+
+  const saveRegion = (selection: ManualSelection) => {
     if (savingRegionRef.current) return;
     savingRegionRef.current = true;
+    setPendingSelection(selection);
     startRegionSave(async () => {
       try {
-        let prepared = preparedRegion.current;
-        if (prepared?.shape !== shape) {
-          const raster = await rasterizeMask(shapes, size);
-          if (!raster) return;
-          prepared = { shape, mask: raster.blob, box: raster.box };
-          preparedRegion.current = prepared;
-        }
+        const shapes: MaskShape[] =
+          selection.source === 'brush'
+            ? selection.strokes
+            : [{ kind: 'polygon', points: selection.points }];
+        const mask =
+          preparedRegion.current ?? (await rasterizeMask(shapes, size));
+        if (!mask) return;
+        preparedRegion.current = mask;
         const outcome = await props.createRegionAction({
-          mask: prepared.mask,
-          box: prepared.box,
-          source,
+          mask: mask.blob,
+          box: mask.box,
+          source: selection.source,
         });
-        if (outcome.type === 'region_saved') {
-          preparedRegion.current = null;
-          if (source === 'brush') setStrokes([]);
-          else setPendingLasso(null);
-        }
+        if (outcome.type === 'region_saved') clearPendingSelection(selection);
       } finally {
         savingRegionRef.current = false;
       }
     });
-  };
-
-  const discardPreparedRegion = () => {
-    preparedRegion.current = null;
-    props.onDiscardRegion?.();
   };
 
   const status = autosave.isSaving
@@ -682,8 +679,10 @@ const EditorBody = (
             />
           </div>
         )}
-        <p className="text-xs text-muted-foreground">{hint}</p>
-        {tool === 'brush' && (
+        {!pendingSelection && (
+          <p className="text-xs text-muted-foreground">{hint}</p>
+        )}
+        {tool === 'brush' && !pendingSelection && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <label className="flex items-center gap-2">
               {t('rendering:tools.brushSize')}
@@ -699,51 +698,50 @@ const EditorBody = (
             </label>
             <Button
               size="xs"
-              loading={savingRegion}
-              disabled={strokes.length === 0 || busy || pendingLasso !== null}
-              onClick={() => saveRegion(strokes, strokes, 'brush')}
+              disabled={strokes.length === 0 || busy}
+              onClick={() => saveRegion({ source: 'brush', strokes })}
             >
               {t('rendering:tools.saveBrush')}
             </Button>
             <Button
               size="xs"
               variant="ghost"
-              disabled={strokes.length === 0 || savingRegion}
-              onClick={() => {
-                if (!pendingLasso) discardPreparedRegion();
-                setStrokes([]);
-              }}
+              disabled={strokes.length === 0}
+              onClick={() => setStrokes([])}
             >
               {t('rendering:tools.clearBrush')}
             </Button>
           </div>
         )}
-        {pendingLasso && (
-          <div className="flex items-center gap-2">
-            <Button
-              size="xs"
-              loading={savingRegion}
-              onClick={() =>
-                saveRegion(
-                  [{ kind: 'polygon', points: pendingLasso }],
-                  pendingLasso,
-                  'lasso'
-                )
-              }
-            >
-              {t('rendering:tools.retrySelection')}
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={savingRegion}
-              onClick={() => {
-                discardPreparedRegion();
-                setPendingLasso(null);
-              }}
-            >
-              {t('rendering:tools.discardSelection')}
-            </Button>
+        {pendingSelection && (
+          <div className="flex flex-col items-start gap-2">
+            <p role="status" className="text-xs text-muted-foreground">
+              {savingRegion
+                ? t('rendering:tools.savingSelection')
+                : t('rendering:tools.pendingSelection')}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="xs"
+                loading={savingRegion}
+                disabled={savingRegion}
+                onClick={() => saveRegion(pendingSelection)}
+              >
+                {t('rendering:tools.retrySelection')}
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={savingRegion}
+                onClick={() => {
+                  if (savingRegionRef.current) return;
+                  clearPendingSelection(pendingSelection);
+                  props.onDiscardRegion?.();
+                }}
+              >
+                {t('rendering:tools.discardSelection')}
+              </Button>
+            </div>
           </div>
         )}
         <Suspense
@@ -764,7 +762,12 @@ const EditorBody = (
             tool={tool}
             brushWidth={brushWidth}
             brushStrokes={strokes}
-            pendingLasso={pendingLasso}
+            manualDrawingDisabled={pendingSelection !== null}
+            pendingLasso={
+              pendingSelection?.source === 'lasso'
+                ? pendingSelection.points
+                : null
+            }
             labels={{
               canvas: t('rendering:editor.canvasLabel'),
               loading: t('rendering:editor.loadingImage'),
@@ -789,22 +792,11 @@ const EditorBody = (
                 .catch(() => undefined);
             }}
             onLasso={(points) => {
-              if (
-                savingRegionRef.current ||
-                pendingLasso ||
-                preparedRegion.current
-              )
-                return;
-              setPendingLasso(points);
-              saveRegion([{ kind: 'polygon', points }], points, 'lasso');
+              if (pendingSelection) return;
+              saveRegion({ source: 'lasso', points });
             }}
             onBrushStroke={(stroke) => {
-              if (
-                savingRegionRef.current ||
-                pendingLasso ||
-                preparedRegion.current
-              )
-                return;
+              if (savingRegionRef.current || pendingSelection) return;
               setStrokes((current) => [...current, stroke]);
             }}
           />

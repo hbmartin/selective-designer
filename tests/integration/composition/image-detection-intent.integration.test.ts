@@ -1,6 +1,7 @@
 import { Result } from '@bloodyowl/boxed';
 import { makeUserRow } from '@tests/server/db-fixtures';
 import { createPgliteTestDatabase } from '@tests/server/pglite';
+import { runBlockedSubmissions } from '@tests/support/blocked-submissions';
 import { createFakeObjectStorage } from '@tests/support/fake-kernel-ports';
 import { makeProviderReceipt } from '@tests/support/provider-receipt';
 import { updateRenderResultFixture } from '@tests/support/render-result-fixture';
@@ -57,6 +58,7 @@ import {
   createTransactionRunner,
   createUploadIntentStore,
 } from '@/modules/kernel/backend';
+import { createDbClient } from '@/modules/kernel/infrastructure/db/client';
 import { user as userTable } from '@/modules/kernel/infrastructure/db/schema';
 import {
   type BackgroundRemover,
@@ -1056,7 +1058,7 @@ describe('atomic image and detection writes', () => {
     }
   });
 
-  it('rolls back manual region publication and its upload claim together', async () => {
+  const prepareManualRegionWrite = async () => {
     const ctx = setup();
     okValue(await writeImageWithDetection(ctx.kernel, ctx.input));
     const upload = {
@@ -1087,6 +1089,11 @@ describe('atomic image and detection writes', () => {
       isSuggestion: false,
       carriedFromRegionId: null,
     };
+    return { upload, intents, region };
+  };
+
+  it('rolls back manual region publication and its upload claim together', async () => {
+    const { upload, intents, region } = await prepareManualRegionWrite();
     const write = createManualRegionWriter(
       createTransactionRunner(database.db)
     );
@@ -1117,6 +1124,86 @@ describe('atomic image and detection writes', () => {
       'upload_intent_spent'
     );
   });
+
+  it.skipIf(!nativeUrl).each([
+    { finish: 'commit', expected: 'upload_intent_unowned' },
+    { finish: 'roll back', expected: 'regions_saved' },
+  ])(
+    'resolves a waiting manual region write when the first writer will $finish',
+    async ({ finish, expected }) => {
+      const { upload, intents, region } = await prepareManualRegionWrite();
+      const contender = {
+        ...region,
+        id: okValue(toRegionId('manual-contender')),
+        label: 'Other claim',
+      };
+      const other = createDbClient({ driver: 'node-pg', url: nativeUrl });
+      try {
+        const first = createTransactionRunner(database.db);
+        const [secondResult] = await runBlockedSubmissions({
+          block: async (announceLock, release) => {
+            const writeFirst = createManualRegionWriter({
+              run: (work, options) =>
+                first.run(async (tx) => {
+                  const result = await work(tx);
+                  announceLock();
+                  await release;
+                  if (finish === 'roll back')
+                    throw new Error('Rollback after writing the first region');
+                  return result;
+                }, options),
+            });
+            const result = await writeFirst(upload, region);
+            if (finish === 'commit') {
+              expect(okValue(result).type).toBe('regions_saved');
+            } else {
+              expect(result.isError()).toBe(true);
+            }
+          },
+          submissions: [
+            () =>
+              createManualRegionWriter(createTransactionRunner(other))(
+                upload,
+                contender
+              ),
+          ],
+          observe: async () => {
+            await expect
+              .poll(
+                async () => {
+                  const { rows } = await database.db.$client.query<{
+                    count: number;
+                  }>(
+                    `select count(*)::int as count
+                       from pg_stat_activity
+                      where datname = current_database()
+                        and wait_event_type = 'Lock'
+                        and query ilike 'update "upload_intent" %'`
+                  );
+                  return rows[0]?.count;
+                },
+                { timeout: 5_000 }
+              )
+              .toBe(1);
+          },
+        });
+        expect(secondResult && okValue(secondResult).type).toBe(expected);
+        expect(okValue(await intents.inspect(upload)).type).toBe(
+          'upload_intent_spent'
+        );
+        const { rows } = await database.db.$client.query(
+          'select id from region where "imageId" = $1',
+          [region.imageId]
+        );
+        expect(rows).toEqual([
+          { id: finish === 'commit' ? region.id : contender.id },
+        ]);
+      } finally {
+        await other.$close();
+      }
+    },
+    15_000
+  );
 
   it('rejects a mismatched saved image before committing its intent', async () => {
     const ctx = setup();

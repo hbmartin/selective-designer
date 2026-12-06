@@ -1,31 +1,126 @@
-import { expect, test } from '@tests/e2e/utils';
+import { expect, type Request, test } from '@tests/e2e/utils';
+import { USER_EMAIL, USER_FILE } from '@tests/e2e/utils/constants';
+import {
+  readBrushMasks,
+  seedEditorDesign,
+} from '@tests/server/editor-design-fixture';
+import { decode } from 'fast-png';
 
-test('a single-click brush stroke paints the exported PNG', async ({
+test.use({ storageState: USER_FILE });
+
+test('retries a saved brush selection after losing the reply', async ({
   page,
+  context,
 }) => {
-  await page.to('/login');
-  const pixels = await page.evaluate(async () => {
-    const modulePath = '/src/platform/components/canvas/rasterize-mask.ts';
-    const { rasterizeMask } = (await import(
-      modulePath
-    )) as typeof import('@/platform/components/canvas/rasterize-mask');
-    const mask = await rasterizeMask(
-      [{ kind: 'stroke', points: [0.5, 0.5], widthFraction: 0.25 }],
-      { width: 32, height: 32 }
-    );
-    if (!mask) throw new Error('No brush mask');
-    const canvas = document.createElement('canvas');
-    canvas.width = 32;
-    canvas.height = 32;
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('No canvas context');
-    const bitmap = await createImageBitmap(mask.blob);
-    context.drawImage(bitmap, 0, 0);
-    bitmap.close();
-    return [
-      context.getImageData(16, 16, 1, 1).data[0],
-      context.getImageData(0, 0, 1, 1).data[0],
-    ];
+  test.setTimeout(60_000);
+  const designId = await seedEditorDesign(USER_EMAIL);
+  const designUrl = `/app/designs/${designId}`;
+  const inFlight = new Set<Request>();
+  context.on('request', (request) => {
+    if (request.resourceType() !== 'eventsource') inFlight.add(request);
   });
-  expect(pixels).toEqual([255, 0]);
+  context.on('requestfinished', (request) => inFlight.delete(request));
+  context.on('requestfailed', (request) => inFlight.delete(request));
+  const waitForRequests = () =>
+    expect
+      .poll(() => Array.from(inFlight, (request) => request.resourceType()))
+      .toEqual([]);
+  let uploads = 0;
+  const submittedMasks: string[] = [];
+  page.on('request', (request) => {
+    if (
+      new URL(request.url()).pathname === '/api/upload' &&
+      request.method() === 'POST' &&
+      request.postDataJSON()?.route === 'region_mask'
+    ) {
+      uploads += 1;
+    }
+  });
+  await page.route('**/_serverFn/**', async (route) => {
+    const request = route.request();
+    const mask =
+      request.method() === 'POST'
+        ? /region-masks\/[A-Za-z0-9_-]+\.png/u.exec(
+            request.postData() ?? ''
+          )?.[0]
+        : undefined;
+    if (mask) submittedMasks.push(mask);
+    if (!mask || submittedMasks.length !== 1) {
+      await route.continue();
+      return;
+    }
+
+    // Preserve the server commit while the editor receives an unreadable reply.
+    const saved = await route.fetch();
+    expect(saved.ok()).toBe(true);
+    await saved.dispose();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: '{',
+    });
+  });
+
+  await page.goto(`${designUrl}/edit`);
+  await expect(page.getByTestId('draft-status')).toHaveAttribute(
+    'data-hydrated',
+    'true'
+  );
+  await page.getByRole('button', { name: 'Brush', exact: true }).click();
+  const canvas = page
+    .getByRole('application', { name: 'Image editor' })
+    .locator('.konvajs-content');
+  await expect(canvas).toBeVisible();
+  const bounds = await canvas.boundingBox();
+  if (!bounds) throw new Error('Image editor canvas has no bounds');
+  await canvas.click({
+    position: { x: bounds.width / 2, y: bounds.height / 2 },
+  });
+  await page.getByRole('button', { name: 'Save brushed region' }).click();
+  const retry = page.getByRole('button', { name: 'Retry saving selection' });
+  const discard = page.getByRole('button', { name: 'Discard selection' });
+  await expect(retry).toBeEnabled();
+  const committed = await readBrushMasks(designId);
+  expect(committed).toHaveLength(1);
+
+  await page.getByRole('button', { name: 'Lasso', exact: true }).click();
+  await expect(discard).toBeVisible();
+  await expect(
+    page.getByText('Retry or discard this selection before drawing another.')
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(retry).toBeInViewport();
+  await expect(discard).toBeInViewport();
+  await retry.click();
+  await expect(discard).toHaveCount(0);
+  expect(uploads).toBe(1);
+  expect(submittedMasks).toHaveLength(2);
+  expect(submittedMasks[1]).toBe(submittedMasks[0]);
+  await page.unroute('**/_serverFn/**');
+
+  // Drain editor requests before navigating to a fresh document.
+  await waitForRequests();
+  await page.goto(designUrl);
+  await expect(page.getByTestId('layout-app')).toHaveAttribute(
+    'data-hydrated',
+    'true'
+  );
+  const brushRegions = page
+    .getByTestId('region-chip')
+    .and(page.locator('[data-source="brush"]'));
+  await expect(brushRegions).toHaveCount(1);
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+
+  const masks = await readBrushMasks(designId);
+  expect(masks).toEqual(committed);
+  const { width, height, channels, data } = decode(masks[0]!.bytes);
+  const center =
+    (Math.floor(height / 2) * width + Math.floor(width / 2)) * channels;
+  expect(data[center]).toBe(255);
+  expect(data[0]).toBe(0);
+
+  // Finish the design reads before teardown closes the browser connection.
+  await waitForRequests();
 });

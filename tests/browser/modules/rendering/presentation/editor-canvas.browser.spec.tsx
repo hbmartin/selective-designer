@@ -203,6 +203,25 @@ describe('editor canvas', () => {
     ]);
   });
 
+  it.each(['brush', 'lasso'] as const)(
+    'pauses %s drawing while another manual selection is pending',
+    async (tool) => {
+      const { mouse, container, onBrushStroke, onLasso } = await setup({
+        tool,
+        manualDrawingDisabled: true,
+      });
+
+      mouse('mousedown', 40, 40);
+      mouse('mousemove', 120, 40);
+      mouse('mousemove', 120, 120);
+      mouse('mouseup', 120, 120);
+
+      expect(onBrushStroke).not.toHaveBeenCalled();
+      expect(onLasso).not.toHaveBeenCalled();
+      expect(getComputedStyle(container).touchAction).toBe('auto');
+    }
+  );
+
   it('needs three points for a lasso, and keeps the image visible while drawing one', async () => {
     const { mouse, onLasso, stage } = await setup({ tool: 'lasso' });
 
