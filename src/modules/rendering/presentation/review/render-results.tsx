@@ -97,6 +97,7 @@ const ResultCard = (props: {
     onSuccess: invalidate,
   });
   const check = useChangeCheck({
+    renderId: render.id,
     resultId: result.id,
     sourceUrl: render.sourceUrl,
     resultUrl: result.status === 'succeeded' ? result.outputUrl : null,
@@ -181,7 +182,10 @@ const ResultCard = (props: {
       </div>
       {result.status === 'succeeded' && (
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <ChangeCheckBadge check={check.data} />
+          <ChangeCheckBadge
+            check={check.data}
+            retryAction={check.retryAction}
+          />
           {heatmapUrl && (
             <Button
               size="xs"

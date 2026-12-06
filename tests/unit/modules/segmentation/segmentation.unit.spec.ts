@@ -190,6 +190,16 @@ const setup = (segmenter: Segmenter = createFakeSegmenter()) => {
   const useCases = createSegmentationUseCases({
     ...common,
     uploadIntentStore: intents.store,
+    writeManualRegion: async (upload, region) => {
+      const consumed = await intents.store.consume(upload);
+      if (consumed.isError()) return Result.Error(consumed.getError());
+      if (consumed.get().type === 'upload_intent_unowned') {
+        return Result.Ok({ type: 'upload_intent_unowned' });
+      }
+      return (await regions.repository.insertMany([region])).map(() => ({
+        type: 'regions_saved' as const,
+      }));
+    },
     detectionRetry: {
       retry: async () => Result.Ok({ type: 'auto_detection_scheduled' }),
     },
@@ -424,11 +434,43 @@ describe('manual regions', () => {
     expect(outcome.type).toBe('regions_created');
     expect(ctx.regions.rows).toHaveLength(1);
     expect(ctx.regions.rows[0]).toMatchObject({
-      maskKey,
       source: 'brush',
       label: 'Wall',
     });
+    expect(ctx.storage.objects.has(maskKey)).toBe(false);
+    expect(ctx.storage.objects.has(ctx.regions.rows[0]!.maskKey)).toBe(true);
+    expect(okValue(await create(ctx, maskKey))).toEqual(outcome);
+    expect(ctx.regions.rows).toHaveLength(1);
+  });
+
+  it('keeps the upload available after a temporary read failure', async () => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, maskPng());
+    vi.spyOn(ctx.storage.storage, 'getObjectBytes').mockResolvedValueOnce(
+      Result.Error(
+        new AppError({
+          code: 'STORAGE_READ_FAILED',
+          category: 'system',
+          status: 502,
+        })
+      )
+    );
+    expect((await create(ctx, maskKey)).isError()).toBe(true);
     expect(ctx.storage.objects.has(maskKey)).toBe(true);
+    expect(okValue(await create(ctx, maskKey)).type).toBe('regions_created');
+  });
+
+  it('returns the same region to concurrent registrations of one upload', async () => {
+    const ctx = setup();
+    const maskKey = await upload(ctx, maskPng());
+    const [first, second] = await Promise.all([
+      create(ctx, maskKey),
+      create(ctx, maskKey),
+    ]);
+    expect(okValue(first)).toEqual(okValue(second));
+    expect(okValue(first).type).toBe('regions_created');
+    expect(ctx.regions.rows).toHaveLength(1);
+    expect(ctx.storage.objects.size).toBe(1);
   });
 
   it.each([

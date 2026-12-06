@@ -1,14 +1,17 @@
 import { Result } from '@bloodyowl/boxed';
+import { and, eq, or } from 'drizzle-orm';
 
 import type { Clock } from '@/modules/kernel';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
 import { toSessionId } from '@/modules/kernel/domain/ids';
 import { systemClock } from '@/modules/kernel/infrastructure/clock/system-clock';
 import { getBetterAuthConfig } from '@/modules/kernel/infrastructure/config/auth';
+import { getDefaultDbClient } from '@/modules/kernel/infrastructure/db/client';
 import type { TelemetryAdapter } from '@/platform/telemetry';
 
 import type { Auth } from './auth';
 import { getDefaultAuth } from './auth';
+import { authIdentity, user } from '../drizzle/schema';
 import type {
   UserAdminGateway,
   UserAdminSession,
@@ -46,11 +49,43 @@ const invalidProviderSession = () =>
     message: 'Auth provider returned an invalid session',
   });
 
+export const resolveBetterAuthProviderUserId = async (
+  appUserId: string,
+  database = getDefaultDbClient()
+): Promise<string | undefined> => {
+  const profiles = await database
+    .select({
+      id: user.id,
+      linkedProviderId: authIdentity.providerUserId,
+      linkedAppId: authIdentity.userId,
+    })
+    .from(user)
+    .leftJoin(
+      authIdentity,
+      and(
+        eq(authIdentity.provider, 'better-auth'),
+        or(
+          eq(authIdentity.userId, appUserId),
+          eq(authIdentity.providerUserId, appUserId)
+        )
+      )
+    )
+    .where(eq(user.id, appUserId))
+    .limit(2);
+  const explicit = profiles.find(
+    (profile) => profile.linkedAppId === appUserId
+  );
+  if (explicit) return explicit.linkedProviderId ?? undefined;
+  const [profile] = profiles;
+  return profile?.linkedAppId ? undefined : profile?.id;
+};
+
 export class UserAdminGatewayBetterAuth implements UserAdminGateway {
   constructor(
     private readonly auth: Auth = getDefaultAuth(),
     private readonly telemetry: Pick<TelemetryAdapter, 'startSpan'>,
-    private readonly clock: Clock = systemClock
+    private readonly clock: Clock = systemClock,
+    private readonly resolveProviderUserId = resolveBetterAuthProviderUserId
   ) {}
 
   /**
@@ -61,8 +96,10 @@ export class UserAdminGatewayBetterAuth implements UserAdminGateway {
     userId: string;
     headers: Headers;
   }): Promise<ProviderSession[]> {
+    const providerUserId = await this.resolveProviderUserId(input.userId);
+    if (!providerUserId) return [];
     const response = await this.auth.api.listUserSessions({
-      body: { userId: input.userId },
+      body: { userId: providerUserId },
       headers: input.headers,
     });
     return response.sessions;
@@ -202,8 +239,11 @@ export class UserAdminGatewayBetterAuth implements UserAdminGateway {
       },
       async () => {
         try {
+          const providerUserId = await this.resolveProviderUserId(input.userId);
+          if (!providerUserId)
+            return Result.Ok({ type: 'auth_user_sessions_revoked' });
           const response = await this.auth.api.revokeUserSessions({
-            body: { userId: input.userId },
+            body: { userId: providerUserId },
             headers: input.headers,
           });
           if (!response.success) {

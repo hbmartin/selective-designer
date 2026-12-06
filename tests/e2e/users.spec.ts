@@ -30,6 +30,13 @@ test.describe('User management as manager', () => {
 
   test.beforeEach(async ({ page }) => {
     await page.to('/manager/users');
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
   });
 
   test('Shows operator provisioning instructions', async ({ page }) => {
@@ -47,11 +54,25 @@ test.describe('User management as manager', () => {
       `/manager/users?searchTerm=${encodeURIComponent(USER_EMAIL)}`,
       { waitUntil: 'commit' }
     );
-    await page.getByText(USER_EMAIL, { exact: true }).click({ force: true });
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
+    await expect(page.getByText(USER_EMAIL, { exact: true })).toBeVisible();
+    await page
+      .locator('a[href^="/manager/users/"]:not([href="/manager/users/new"])')
+      .click();
     await expect(page).toHaveURL(/\/manager\/users\/[^/?]+$/);
 
     // A full page load: the server renders the session list.
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
     await page.reload();
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
 
     // The account signed in during test setup, so it has a session. Sessions
     // live in the session store, not in Postgres.

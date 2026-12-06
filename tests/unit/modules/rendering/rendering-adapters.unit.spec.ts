@@ -209,20 +209,47 @@ describe('FLUX 3 (BFL direct)', () => {
     expect(new Headers(init?.headers).get('x-key')).toBe('test-key');
   });
 
-  it('rejects a submission whose polling URL is not on the provider host', async () => {
-    const model = createBflFlux3Model({
-      apiKey: 'k',
-      fetch: async () =>
-        json(200, {
-          id: 'task-1',
-          polling_url: 'https://evil.example/v1/get_result?id=task-1',
-        }),
-    });
+  it.each([undefined, 'not a URL', 'https://example.test/poll'])(
+    'retains the accepted job when the polling URL is unusable (%s)',
+    async (pollingUrl) => {
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        json(200, { id: 'task-1', polling_url: pollingUrl })
+      );
+      const model = createBflFlux3Model({ apiKey: 'k', fetch: fetchMock });
+      const submission = okValue(await model.submit(request()));
+      expect(submission).toMatchObject({
+        type: 'model_submitted',
+        accountingRequestId: 'task-1',
+      });
+      if (submission.type !== 'model_submitted')
+        throw new Error('Expected an accepted job');
+      expect(okValue(await model.poll(submission.providerRequestId))).toEqual({
+        type: 'model_failed',
+        reason: 'flux_polling_url_untrusted',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    }
+  );
 
+  it('treats redirects as terminal on both submit and poll', async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response(null, { status: 307 })
+    );
+    const model = createBflFlux3Model({ apiKey: 'k', fetch: fetchMock });
     expect(okValue(await model.submit(request()))).toEqual({
       type: 'model_rejected',
-      reason: 'provider_polling_url_untrusted',
+      reason: 'provider_rejected_307',
     });
+    expect(
+      okValue(await model.poll('https://api.bfl.ai/v1/get_result?id=task-1'))
+    ).toEqual({
+      type: 'model_failed',
+      reason: 'flux_poll_redirect',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.every(([, init]) => init?.redirect === 'manual')
+    ).toBe(true);
   });
 
   it('retries throttling as a rate limit', async () => {

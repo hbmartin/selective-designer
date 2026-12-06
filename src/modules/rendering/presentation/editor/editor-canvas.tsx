@@ -8,6 +8,7 @@ import {
   useState,
 } from 'react';
 import {
+  Circle,
   Group,
   Image as KonvaImage,
   Label,
@@ -23,6 +24,7 @@ import {
 import { cn } from '@/platform/lib/tailwind/utils';
 
 import {
+  isBrushDot,
   type MaskShape,
   useCanvasColors,
   useContainerWidth,
@@ -48,6 +50,7 @@ export type EditorCanvasProps = {
   tool: EditorTool;
   brushWidth: number;
   brushStrokes: readonly MaskShape[];
+  pendingLasso?: readonly number[] | null;
   labels: { canvas: string; loading: string; failed: string };
   onSelectEdit: (editId: string | null) => void;
   onPlacementChange: (
@@ -59,6 +62,34 @@ export type EditorCanvasProps = {
   onClickPoint: (point: FractionalPoint) => void;
   onLasso: (points: number[]) => void;
   onBrushStroke: (stroke: MaskShape) => void;
+};
+
+const BrushPreview = (props: {
+  points: number[];
+  width: number;
+  color: string;
+}) => {
+  if (isBrushDot(props.points)) {
+    return (
+      <Circle
+        x={props.points[0]}
+        y={props.points[1]}
+        radius={props.width / 2}
+        fill={props.color}
+        opacity={0.5}
+      />
+    );
+  }
+  return (
+    <Line
+      points={props.points}
+      stroke={props.color}
+      opacity={0.5}
+      strokeWidth={props.width}
+      lineCap="round"
+      lineJoin="round"
+    />
+  );
 };
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
@@ -157,6 +188,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
   // arrive before the state from the last move has rendered.
   const drawingRef = useRef<number[] | null>(null);
   const [drawing, setDrawing] = useState<number[] | null>(null);
+  const lasso = (props.tool === 'lasso' ? drawing : null) ?? props.pendingLasso;
 
   const size = { width: props.source.width, height: props.source.height };
   const scale = width > 0 ? width / size.width : 0;
@@ -181,9 +213,7 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
     if (props.tool === 'brush') {
       props.onBrushStroke({
         kind: 'stroke',
-        // A click without a move is one point, and one point draws nothing:
-        // repeat it so the round line cap paints a dot.
-        points: points.length === 2 ? [...points, ...points] : points,
+        points,
         widthFraction: props.brushWidth,
       });
     }
@@ -369,33 +399,29 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
               />
             )}
             {props.brushStrokes.map((stroke, index) => (
-              <Line
+              <BrushPreview
                 // oxlint-disable-next-line react/no-array-index-key -- strokes are append-only.
                 key={index}
                 points={toPixels(stroke.points)}
-                stroke={colors.accent}
-                opacity={0.5}
-                strokeWidth={
+                color={colors.accent}
+                width={
                   stroke.kind === 'stroke'
                     ? stroke.widthFraction * size.width
                     : 1
                 }
-                lineCap="round"
-                lineJoin="round"
               />
             ))}
-            {drawing && props.tool === 'lasso' && (
+            {lasso && (
               <>
-                {/* A light tint inside, so the area being circled stays visible. */}
                 <Line
-                  points={toPixels(drawing)}
+                  points={toPixels(lasso)}
                   closed
                   fill={colors.accent}
                   opacity={0.25}
                   strokeEnabled={false}
                 />
                 <Line
-                  points={toPixels(drawing)}
+                  points={toPixels(lasso)}
                   closed
                   fillEnabled={false}
                   stroke={colors.accent}
@@ -406,15 +432,10 @@ export const EditorCanvas = (props: EditorCanvasProps) => {
               </>
             )}
             {drawing && props.tool === 'brush' && (
-              <Line
-                points={toPixels(
-                  drawing.length === 2 ? [...drawing, ...drawing] : drawing
-                )}
-                stroke={colors.accent}
-                opacity={0.5}
-                strokeWidth={props.brushWidth * size.width}
-                lineCap="round"
-                lineJoin="round"
+              <BrushPreview
+                points={toPixels(drawing)}
+                color={colors.accent}
+                width={props.brushWidth * size.width}
               />
             )}
           </Layer>

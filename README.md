@@ -23,7 +23,9 @@ Nothing else. There is no Docker, no database to install and no storage server t
 ## Setup and run
 
 ```bash
-cp .env.example .env   # Works as it is for local development
+cp .env.example .env
+# Run this and set AUTH_SECRET in .env to the generated value.
+openssl rand -base64 32
 pnpm install
 pnpm dev               # http://localhost:3000
 ```
@@ -49,6 +51,8 @@ pnpm auth:password create person@example.com "Person" user   # Add an account
 ```
 
 Commands that need the database (`db:*`, `auth:password`, `rendering:cleanup`, `accounting:reconcile`) use the running dev database, or start it for the length of the command when `pnpm dev` is not running.
+
+The local database and its ownership listener bind to loopback ports `54330` and `54331`. A second checkout fails clearly while the first owns those ports. If first-time seeding was interrupted, the next start retries it. If an older, unmarked database has no seed accounts, run `pnpm db:seed`.
 
 To use a real PostgreSQL instead, set `DATABASE_URL` to it. To call real models locally, set `PROVIDER_MODE=live`, both model keys and `STORAGE_MODE=s3` with a bucket: the providers download their inputs by URL and cannot reach a folder on your machine.
 
@@ -227,7 +231,24 @@ Before deploying anywhere:
 * Point `VITE_BASE_URL` at the deployed HTTPS URL. For preview domains, also configure `AUTH_ALLOWED_HOSTS` as needed.
 * Production builds require both model keys. The GitHub Actions compilation job uses placeholders that Vercel rejects.
 * Run your versioned migration command against the production database before serving production traffic. Do not use `pnpm db:push` for production deployments because it bypasses migration history.
+* The app derives the browser’s bucket origin from the S3 settings used to sign object URLs. Remove any legacy `VITE_S3_BUCKET_URL` value when updating the environment.
 * Run the [live checks](#live-checks-before-a-deploy) that cover what you changed.
+
+### Migration 0023 and rollback
+
+The [PR #141 merge](https://github.com/hbmartin/selective-designer/commit/fb6b99823bf6f0b39454be117114da548b29ce37) is the oldest supported production rollback release after migration `0023`. Earlier builds query the retired PostgreSQL session table. Live sessions remain in Redis.
+
+For separately managed databases still on `0022`, pause mood board version writes and run this audit before applying `0023`.
+
+```sql
+SELECT "itemId", "number", count(*)
+FROM "item_version"
+GROUP BY "itemId", "number"
+HAVING count(*) > 1
+ORDER BY "itemId", "number";
+```
+
+If the audit finds duplicates, back up the database. Within a maintenance transaction, keep the earliest row by `createdAt` and `id` at each duplicated number. Assign the remaining rows consecutive unused numbers above the item's maximum, ordered by original number, `createdAt`, and `id`. Preserve version IDs and every item's `currentVersionId`. Re-run the audit, apply the versioned migration, then resume writes.
 
 <details>
 <summary><strong>Vercel</strong></summary>
@@ -238,7 +259,7 @@ Vercel supports TanStack Start with Nitro, and this repo already has the require
 
 **Before the first Production merge**, configure `DATABASE_MIGRATION_URL` with the direct or session-sticky production maintenance connection and `DATABASE_MIGRATION_DRIVER=node-pg`. A direct/session-sticky `DATABASE_URL` can serve as the fallback; a transaction-pooled URL is rejected. Run `pnpm db:validate-migration-config` to validate the connection settings without opening a database connection. This command explicitly enables Production TLS checks, including when invoked from a development terminal; loopback development connections remain supported. This check is separate from ordinary application environment validation.
 
-Production runs migration configuration validation, then the app build, then `pnpm db:migrate` before Vercel publishes the deployment. A failed stage fails the release. The migration journal and advisory lock make completed migrations safe to rerun. Preview builds explicitly report that migrations are disabled.
+Both hosted targets run `pnpm validate:hosted-runtime` to check the Redis settings and the S3 bucket origin without contacting those services. Production then runs migration configuration validation, the app build, and `pnpm db:migrate` before Vercel publishes the deployment. A failed stage fails the release. The migration journal and advisory lock make completed migrations safe to rerun. Preview builds explicitly report that migrations are disabled.
 
 Keep production migrations compatible with the app version serving traffic while the next deployment builds. Review migrations that require coordinated schema locks before merging.
 
@@ -259,7 +280,7 @@ pnpm dlx vercel
 pnpm dlx vercel --prod
 ```
 
-Preview needs its own environment configuration. Generate a private `AUTH_SECRET` for Preview, separate from Production. Configure `AUTH_PROVIDER`, `DATABASE_DRIVER`, `PROVIDER_MODE`, `RENDER_ENABLED_MODELS`, the `S3_*` storage settings, and `VITE_S3_BUCKET_URL` for the resources Preview should use. The database, Redis, `FAL_KEY`, `BFL_API_KEY`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` must also cover Preview. Sharing resources means preview edits, uploads, and provider usage can affect the same data, assets, and balances as Production. Keep cron and automatic migration credentials in Production; Preview builds do not run migrations. With a shared database, Production owns schema changes: Preview code must tolerate the currently applied schema.
+Preview needs its own environment configuration. Generate a private `AUTH_SECRET` for Preview, separate from Production. Configure `AUTH_PROVIDER`, `DATABASE_DRIVER`, `PROVIDER_MODE`, `RENDER_ENABLED_MODELS`, and the `S3_*` storage settings for the resources Preview should use. The database, Redis, `FAL_KEY`, `BFL_API_KEY`, `S3_ACCESS_KEY_ID`, and `S3_SECRET_ACCESS_KEY` must also cover Preview. Sharing resources means preview edits, uploads, and provider usage can affect the same data, assets, and balances as Production. Keep cron and automatic migration credentials in Production; Preview builds do not run migrations. With a shared database, Production owns schema changes: Preview code must tolerate the currently applied schema.
 
 For an already isolated Preview database, an operator must apply the versioned schema from the reviewed matching commit before testing code that needs it. In a private terminal configured explicitly for that Preview database, select its direct/session-sticky maintenance connection with `DATABASE_MIGRATION_URL` and `DATABASE_MIGRATION_DRIVER=node-pg`. Run `pnpm db:validate-migration-config`, then `pnpm exec cross-env NODE_ENV=production pnpm db:migrate`. Keep those maintenance credentials outside normal Preview runtime settings. Do not use `db:push` or seed a deployed database; never run a Preview branch migration against the shared Production database.
 

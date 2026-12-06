@@ -19,58 +19,17 @@ const allowedConsoleErrors = [
 const isAllowedConsoleError = (text: string) =>
   allowedConsoleErrors.some((pattern) => pattern.test(text));
 
-/**
- * Leaving a document (a reload, or a link clicked before the page has
- * hydrated) abandons the imports the dev server is still serving for it, and
- * Firefox reports each abandoned import as an uncaught error. Which module is
- * in flight depends on timing. A module that really cannot load leaves the
- * page unhydrated, and the test's own assertions fail.
- */
-const allowedFirefoxViteDependencyLoadErrors = [
-  /^error loading dynamically imported module: http:\/\/localhost:3000\/(?:node_modules|src|@id|@fs)\//,
-] as const;
+const isModuleLoadError = (text: string) =>
+  text.startsWith('error loading dynamically imported module: ') ||
+  text === 'Importing a module script failed.';
 
-const isAllowedPageError = (error: Error, projectName: string | undefined) => {
-  if (
-    projectName === 'firefox' &&
-    error.message === 'undefined' &&
-    error.stack === 'uncaught exception: undefined\n'
-  ) {
-    return true;
-  }
+const webKitDevEntry = '/@id/virtual:tanstack-start-dev-client-entry';
+const isAbortedFont = (text: string) =>
+  text.includes('downloadable font: download failed') &&
+  text.includes('status=2152398850');
 
-  if (
-    projectName === 'webkit' &&
-    error.message === 'Importing a module script failed.' &&
-    (error.stack ?? '').includes(
-      'http://localhost:3000/@id/virtual:tanstack-start-dev-client-entry'
-    )
-  ) {
-    return true;
-  }
-
-  // WebKit reports a request cut off by a page navigation as an error, in
-  // these words. Telemetry exports are sent and forgotten, and onboarding
-  // reloads the document while one can be in flight.
-  if (
-    projectName === 'webkit' &&
-    /\/api\/telemetry\/\S+ due to access control checks\.$/.test(
-      error.message
-    ) &&
-    (error.stack ?? '').startsWith(
-      'Fetch API cannot load http://localhost:3000/api/telemetry/'
-    )
-  ) {
-    return true;
-  }
-
-  return (
-    projectName === 'firefox' &&
-    allowedFirefoxViteDependencyLoadErrors.some((pattern) =>
-      pattern.test(error.message)
-    )
-  );
-};
+const isCancelledRequest = (error: string) =>
+  /ERR_ABORTED|NS_BINDING_ABORTED|cancelled|canceled/iu.test(error);
 
 const writeIssues = async (
   testInfo: TestInfo,
@@ -93,6 +52,68 @@ const writeIssues = async (
 
 export function installConsoleErrorGuard(page: Page, testInfo: TestInfo) {
   const issues: BrowserIssue[] = [];
+  const cancelledRequests: {
+    url: string;
+    time: number;
+    resourceType: string;
+  }[] = [];
+  const failedScripts: number[] = [];
+  const navigations: number[] = [];
+  page.on('request', (request) => {
+    if (
+      request.isNavigationRequest() &&
+      request.resourceType() === 'document'
+    ) {
+      navigations.push(Date.now());
+    }
+  });
+  page.on('requestfailed', (request) => {
+    if (
+      ['script', 'font'].includes(request.resourceType()) &&
+      isCancelledRequest(request.failure()?.errorText ?? '')
+    ) {
+      cancelledRequests.push({
+        url: request.url(),
+        time: Date.now(),
+        resourceType: request.resourceType(),
+      });
+    }
+  });
+  page.on('response', (response) => {
+    if (
+      response.request().resourceType() === 'script' &&
+      response.status() >= 400
+    ) {
+      failedScripts.push(Date.now());
+    }
+  });
+
+  const unexpectedIssues = () =>
+    issues.filter((issue) => {
+      const isModule =
+        issue.kind === 'pageerror' && isModuleLoadError(issue.text);
+      const isFont =
+        issue.kind === 'console.error' && isAbortedFont(issue.text);
+      if (!isModule && !isFont) return true;
+      const time = Date.parse(issue.at);
+      const near = (other: number) => Math.abs(other - time) < 1000;
+      if (!navigations.some(near) || failedScripts.some(near)) return true;
+
+      // WebKit reports the dev bootstrap instead of the cancelled dependency.
+      const isWebKitBootstrap =
+        testInfo.project.name === 'webkit' &&
+        issue.stack?.includes(webKitDevEntry);
+      return !cancelledRequests.some(
+        (request) =>
+          near(request.time) &&
+          (isFont
+            ? request.resourceType === 'font'
+            : request.resourceType === 'script') &&
+          (issue.text.includes(request.url) ||
+            issue.stack?.includes(request.url) ||
+            isWebKitBootstrap)
+      );
+    });
 
   page.on('console', (message) => {
     if (message.type() !== 'error') {
@@ -114,10 +135,6 @@ export function installConsoleErrorGuard(page: Page, testInfo: TestInfo) {
   });
 
   page.on('pageerror', (error) => {
-    if (isAllowedPageError(error, testInfo.project.name)) {
-      return;
-    }
-
     issues.push({
       at: new Date().toISOString(),
       kind: 'pageerror',
@@ -128,12 +145,13 @@ export function installConsoleErrorGuard(page: Page, testInfo: TestInfo) {
   });
 
   const attach = (label = 'browser-console-issues') =>
-    writeIssues(testInfo, label, issues);
+    writeIssues(testInfo, label, unexpectedIssues());
 
   return {
     attach,
     assertNoUnexpectedIssues: async () => {
-      if (issues.length === 0) {
+      const unexpected = unexpectedIssues();
+      if (unexpected.length === 0) {
         return;
       }
 
@@ -141,7 +159,7 @@ export function installConsoleErrorGuard(page: Page, testInfo: TestInfo) {
       throw new Error(
         [
           `Unexpected browser console issues in "${testInfo.title}".`,
-          ...issues.map((issue) => `- ${issue.kind}: ${issue.text}`),
+          ...unexpected.map((issue) => `- ${issue.kind}: ${issue.text}`),
           'See the attached browser-console-issues.json artifact.',
         ].join('\n')
       );

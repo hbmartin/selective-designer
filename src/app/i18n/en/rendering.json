@@ -73,6 +73,8 @@
     "brushSize": "Brush size",
     "saveBrush": "Save brushed region",
     "clearBrush": "Clear",
+    "retrySelection": "Retry saving selection",
+    "discardSelection": "Discard selection",
     "hintSelect": "Drag items onto the image, then move, resize or rotate them.",
     "hintClick": "Click an object in the image to select it as a region.",
     "hintLasso": "Draw around an area to make a region.",
@@ -204,6 +206,7 @@
     "ok": "No unexpected changes",
     "heatmap": "Show heatmap",
     "hideHeatmap": "Hide heatmap",
+    "retry": "Retry change check",
     "unavailable": {
       "framing_changed": "Unavailable: the framing changed",
       "no_edit_mask": "Unavailable: no edit area",

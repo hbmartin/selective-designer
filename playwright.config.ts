@@ -6,7 +6,8 @@ import { configureE2EDatabase } from './tests/server/e2e-database-config';
 import { configureE2EStorage } from './tests/server/e2e-storage-config';
 
 configureE2EDatabase();
-configureE2EStorage();
+const storage = configureE2EStorage();
+process.env.E2E_STORAGE_RUN_ID = storage.runId;
 
 const shouldRunVisualTests = process.env.VITE_VISUAL_TEST === 'true';
 

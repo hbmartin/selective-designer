@@ -197,10 +197,9 @@ describe('editor canvas', () => {
     mouse('mousedown', 100, 50);
     mouse('mouseup', 100, 50);
 
-    // Two identical points: a single point draws nothing on a canvas.
     expect(onBrushStroke).toHaveBeenCalledTimes(1);
     expect(rounded(onBrushStroke.mock.calls[0]![0].points)).toEqual([
-      0.25, 0.25, 0.25, 0.25,
+      0.25, 0.25,
     ]);
   });
 

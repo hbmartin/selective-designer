@@ -74,7 +74,9 @@ const mergeRequestContext = (
   ...overrides,
 });
 
-const getSecurityHeaderOptions = (context?: unknown) => {
+const getSecurityHeaderOptions = async (context?: unknown) => {
+  const { getBrowserObjectStorageOrigin } =
+    await import('@/modules/kernel/infrastructure/storage/create-object-storage');
   const isTestRuntime = envClient.VITE_ENV_NAME === 'tests';
 
   return {
@@ -83,12 +85,12 @@ const getSecurityHeaderOptions = (context?: unknown) => {
     baseUrl: envClient.VITE_BASE_URL,
     cspNonce: getCspNonceFromContext(context),
     isProduction: isProdRuntimeEnvironment(),
-    s3BucketUrl: envClient.VITE_S3_BUCKET_URL,
+    s3BucketUrl: getBrowserObjectStorageOrigin(),
   };
 };
 
-const applyAppSecurityHeaders = (response: Response, context?: unknown) =>
-  applySecurityHeaders(response, getSecurityHeaderOptions(context));
+const applyAppSecurityHeaders = async (response: Response, context?: unknown) =>
+  applySecurityHeaders(response, await getSecurityHeaderOptions(context));
 
 const getBrowserMutationGuardLogger = async () => {
   if (browserMutationGuardLogger) {
@@ -164,7 +166,7 @@ export const securityHeadersMiddleware = createMiddleware({
 
   return {
     ...result,
-    response: applyAppSecurityHeaders(result.response, nextContext),
+    response: await applyAppSecurityHeaders(result.response, nextContext),
   };
 });
 

@@ -23,7 +23,7 @@ const stage = process.argv[2];
 appendFileSync(process.env.TEST_RELEASE_STAGES, stage + '\\n');
 appendFileSync(process.env.TEST_RELEASE_ENVIRONMENT, JSON.stringify({ stage, baseUrl: process.env.VITE_BASE_URL ?? null }) + '\\n');
 if (process.env.NODE_ENV !== 'production') process.exit(9);
-process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage === 'db:validate-migration-config' ? (process.env.TEST_PREFLIGHT_STATUS ?? '0') : process.env.TEST_MIGRATION_STATUS));
+process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage === 'validate:hosted-runtime' ? (process.env.TEST_RUNTIME_STATUS ?? '0') : stage === 'db:validate-migration-config' ? (process.env.TEST_PREFLIGHT_STATUS ?? '0') : process.env.TEST_MIGRATION_STATUS));
 `,
       { mode: 0o755 }
     );
@@ -81,6 +81,7 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
     const result = runRelease('production');
     expect(result.status).toBe(0);
     expect(result.stages).toEqual([
+      'validate:hosted-runtime',
       'db:validate-migration-config',
       'build',
       'db:migrate',
@@ -90,13 +91,17 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
   it.each(['preview'])('only builds outside production (%s)', (environment) => {
     const result = runRelease(environment);
     expect(result.status).toBe(0);
-    expect(result.stages).toEqual(['build']);
+    expect(result.stages).toEqual(['validate:hosted-runtime', 'build']);
   });
 
   it('blocks the release and skips migrations when compilation fails', () => {
     const result = runRelease('production', 4);
     expect(result.status).toBe(4);
-    expect(result.stages).toEqual(['db:validate-migration-config', 'build']);
+    expect(result.stages).toEqual([
+      'validate:hosted-runtime',
+      'db:validate-migration-config',
+      'build',
+    ]);
     expect(result.stderr).toContain('Release stage failed: build');
   });
 
@@ -104,6 +109,7 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
     const result = runRelease('production', 0, 5);
     expect(result.status).toBe(5);
     expect(result.stages).toEqual([
+      'validate:hosted-runtime',
       'db:validate-migration-config',
       'build',
       'db:migrate',
@@ -128,11 +134,15 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
     expect(result.status).toBe(0);
     expect(result.environments).toEqual([
       {
+        stage: 'validate:hosted-runtime',
+        baseUrl: 'https://project-git-feature-team.vercel.app',
+      },
+      {
         stage: 'build',
         baseUrl: 'https://project-git-feature-team.vercel.app',
       },
     ]);
-    expect(result.stages).toEqual(['build']);
+    expect(result.stages).toEqual(['validate:hosted-runtime', 'build']);
   });
 
   it.each([undefined, '   '])(
@@ -143,6 +153,10 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
         VERCEL_URL: 'project-deployment-team.vercel.app',
       });
       expect(result.environments).toEqual([
+        {
+          stage: 'validate:hosted-runtime',
+          baseUrl: 'https://project-deployment-team.vercel.app',
+        },
         {
           stage: 'build',
           baseUrl: 'https://project-deployment-team.vercel.app',
@@ -157,6 +171,10 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
       VERCEL_BRANCH_URL: 'project-git-feature-team.vercel.app',
     });
     expect(result.environments).toEqual([
+      {
+        stage: 'validate:hosted-runtime',
+        baseUrl: 'https://preview.example.com',
+      },
       { stage: 'build', baseUrl: 'https://preview.example.com' },
     ]);
   });
@@ -177,6 +195,10 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
       VERCEL_BRANCH_URL: 'project-git-main-team.vercel.app',
     });
     expect(result.environments).toEqual([
+      {
+        stage: 'validate:hosted-runtime',
+        baseUrl: 'https://app.example.com',
+      },
       {
         stage: 'db:validate-migration-config',
         baseUrl: 'https://app.example.com',
@@ -201,7 +223,10 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
 
   it('leaves a missing preview URL for existing application validation', () => {
     const result = runRelease('preview');
-    expect(result.environments).toEqual([{ stage: 'build', baseUrl: null }]);
+    expect(result.environments).toEqual([
+      { stage: 'validate:hosted-runtime', baseUrl: null },
+      { stage: 'build', baseUrl: null },
+    ]);
   });
   it.each([undefined, '', 'development', 'staging'])(
     'rejects unsupported target %s before building',
@@ -231,12 +256,24 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
     expect(result.stages).toEqual([]);
     expect(result.stderr).toContain('VERCEL_TARGET_ENV must match');
   });
+  it.each(['production', 'preview'])(
+    'blocks a misconfigured hosted runtime (%s)',
+    (target) => {
+      const result = runRelease(target, 0, 0, { TEST_RUNTIME_STATUS: '6' });
+      expect(result.status).toBe(6);
+      expect(result.stages).toEqual(['validate:hosted-runtime']);
+    }
+  );
+
   it('blocks production before compilation when migration configuration fails', () => {
     const result = runRelease('production', 0, 0, {
       TEST_PREFLIGHT_STATUS: '7',
     });
     expect(result.status).toBe(7);
-    expect(result.stages).toEqual(['db:validate-migration-config']);
+    expect(result.stages).toEqual([
+      'validate:hosted-runtime',
+      'db:validate-migration-config',
+    ]);
   });
   it('explains the Preview migration policy', () => {
     expect(runRelease('preview').stdout).toContain('migrations are disabled');
@@ -253,7 +290,9 @@ process.exit(Number(stage === 'build' ? process.env.TEST_BUILD_STATUS : stage ==
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('ENOENT');
-    expect(result.stderr).toContain('Release stage failed: build');
+    expect(result.stderr).toContain(
+      'Release stage failed: validate:hosted-runtime'
+    );
   });
   it('keeps migration preflight outside ordinary env validation', () => {
     const scripts = JSON.parse(readFileSync('package.json', 'utf8')).scripts;

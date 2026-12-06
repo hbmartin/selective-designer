@@ -168,6 +168,17 @@ export const createFakeUploadIntentStore = () => {
       }
       return Result.Ok({ type: 'upload_intent_remembered' });
     },
+    async inspect(input) {
+      const intent = intents.get(input.objectKey);
+      if (intent?.userId !== input.userId || intent.purpose !== input.purpose) {
+        return Result.Ok({ type: 'upload_intent_unowned' });
+      }
+      if (intent.consumed) return Result.Ok({ type: 'upload_intent_spent' });
+      if (intent.expiresAt.getTime() > input.now.getTime()) {
+        return Result.Ok({ type: 'upload_intent_active' });
+      }
+      return Result.Ok({ type: 'upload_intent_unowned' });
+    },
     async consume(input) {
       const intent = intents.get(input.objectKey);
       if (

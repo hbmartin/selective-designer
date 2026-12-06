@@ -89,7 +89,8 @@ const makeDb = (
     } | null;
   } = {}
 ) => {
-  const onConflictDoNothing = vi.fn(async () => undefined);
+  const returning = vi.fn(async () => [{ userId: 'user-1' }]);
+  const onConflictDoNothing = vi.fn(() => ({ returning }));
   const values = vi.fn(() => ({ onConflictDoNothing }));
   const insert = vi.fn(() => ({ values }));
 

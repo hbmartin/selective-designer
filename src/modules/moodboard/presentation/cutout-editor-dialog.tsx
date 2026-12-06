@@ -72,7 +72,7 @@ export const CutoutEditorDialog = (props: {
   const [saving, setSaving] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const editorRef = useRef<Editor | null>(null);
-  const drawingRef = useRef(false);
+  const activePointer = useRef<number | null>(null);
   const lastPointRef = useRef<Point | null>(null);
 
   const correct = useMutation({
@@ -138,7 +138,7 @@ export const CutoutEditorDialog = (props: {
     })().catch(() => toast.error(t('moodboard:cutout.error')));
     return () => {
       cancelled = true;
-      drawingRef.current = false;
+      activePointer.current = null;
       lastPointRef.current = null;
       // Up to two 2048 px canvases: do not keep them after the dialog closes.
       const editor = editorRef.current;
@@ -150,15 +150,16 @@ export const CutoutEditorDialog = (props: {
     };
   }, [session, redraw, t]);
 
-  const endStroke = () => {
-    drawingRef.current = false;
+  const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerId !== activePointer.current) return;
+    activePointer.current = null;
     lastPointRef.current = null;
   };
 
   const paint = (event: PointerEvent<HTMLCanvasElement>) => {
     const editor = editorRef.current;
     const canvas = canvasRef.current;
-    if (!editor || !canvas || !drawingRef.current) return;
+    if (!editor || !canvas || activePointer.current !== event.pointerId) return;
     const rect = canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * editor.width;
     const y = ((event.clientY - rect.top) / rect.height) * editor.height;
@@ -283,7 +284,8 @@ export const CutoutEditorDialog = (props: {
               className="block h-auto w-full cursor-crosshair touch-none"
               onPointerDown={(event) => {
                 if (event.pointerType === 'mouse' && event.button !== 0) return;
-                drawingRef.current = true;
+                if (activePointer.current !== null) return;
+                activePointer.current = event.pointerId;
                 lastPointRef.current = null;
                 event.currentTarget.setPointerCapture(event.pointerId);
                 paint(event);

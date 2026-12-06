@@ -21,7 +21,8 @@ const loadImage = (url: string) =>
     const image = new window.Image();
     image.crossOrigin = 'anonymous';
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error(`could not load ${url}`));
+    image.onerror = () =>
+      reject(new Error('Could not load change-check image'));
     image.src = url;
   });
 

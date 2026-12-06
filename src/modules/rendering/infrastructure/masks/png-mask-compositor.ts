@@ -75,8 +75,9 @@ export const toBinaryMask = (png: DecodedPng) => {
     const rowBytes = Math.ceil((width * depth) / 8);
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
+        const value = packedSample(data, depth, rowBytes, x, y);
         out[y * width + x] =
-          packedSample(data, depth, rowBytes, x, y) > max / 2 ? 1 : 0;
+          value > max / 2 && value !== png.transparency?.[0] ? 1 : 0;
       }
     }
     return { width, height, bits: out };
@@ -99,7 +100,16 @@ export const toBinaryMask = (png: DecodedPng) => {
         : channels === 2
           ? (data[offset + 1] ?? max)
           : max;
-    out[index] = value > max / 2 && alpha > max / 2 ? 1 : 0;
+    const transparent = png.transparency;
+    const matchesTransparentSample =
+      (channels === 1 && value === transparent?.[0]) ||
+      (channels === 3 &&
+        transparent !== undefined &&
+        data[offset] === transparent[0] &&
+        data[offset + 1] === transparent[1] &&
+        data[offset + 2] === transparent[2]);
+    out[index] =
+      value > max / 2 && alpha > max / 2 && !matchesTransparentSample ? 1 : 0;
   }
   return { width, height, bits: out };
 };

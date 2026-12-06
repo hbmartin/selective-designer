@@ -47,11 +47,16 @@ import {
   toItemVersionId,
   toObjectKey,
   toProviderCallId,
+  toRegionId,
   toRenderId,
   toRenderResultId,
   toUserId,
 } from '@/modules/kernel';
-import { createProviderAccounting } from '@/modules/kernel/backend';
+import {
+  createProviderAccounting,
+  createTransactionRunner,
+  createUploadIntentStore,
+} from '@/modules/kernel/backend';
 import { user as userTable } from '@/modules/kernel/infrastructure/db/schema';
 import {
   type BackgroundRemover,
@@ -70,6 +75,7 @@ import {
   createSegmentationUseCases,
   RegionWriteError,
 } from '@/modules/segmentation';
+import { createManualRegionWriter } from '@/modules/segmentation/backend';
 import { createRegionRepository } from '@/modules/segmentation/testing';
 
 import { createRecoveryTestDatabase } from '../../server/recovery-database';
@@ -1050,6 +1056,68 @@ describe('atomic image and detection writes', () => {
     }
   });
 
+  it('rolls back manual region publication and its upload claim together', async () => {
+    const ctx = setup();
+    okValue(await writeImageWithDetection(ctx.kernel, ctx.input));
+    const upload = {
+      objectKey: okValue(toObjectKey('region-masks/staged.png')),
+      userId: ownerId,
+      purpose: 'region_mask' as const,
+      now: ctx.kernel.clock.now(),
+    };
+    const intents = createUploadIntentStore({ db: database.db });
+    okValue(
+      await intents.remember({
+        ...upload,
+        contentType: 'image/png',
+        expiresAt: new Date(upload.now.getTime() + 1000),
+      })
+    );
+    const region = {
+      id: okValue(toRegionId('manual-staged')),
+      designId,
+      imageId: image().id,
+      source: 'brush' as const,
+      label: 'Wall',
+      box: { x: 0, y: 0, width: 0.2, height: 0.2 },
+      maskKey: okValue(
+        toObjectKey('region-masks/manual/manual-staged/stored.png')
+      ),
+      score: null,
+      isSuggestion: false,
+      carriedFromRegionId: null,
+    };
+    const write = createManualRegionWriter(
+      createTransactionRunner(database.db)
+    );
+    const removeFault = await installIntentFault(
+      database.db,
+      '23514',
+      1,
+      'region'
+    );
+    try {
+      expect((await write(upload, region)).isError()).toBe(true);
+      expect(okValue(await intents.inspect(upload)).type).toBe(
+        'upload_intent_active'
+      );
+      expect(
+        okValue(
+          await createRegionRepository({ db: database.db }).findById(region.id)
+        ).type
+      ).toBe('region_not_found');
+    } finally {
+      await removeFault();
+    }
+    expect(okValue(await write(upload, region)).type).toBe('regions_saved');
+    expect(okValue(await write(upload, region)).type).toBe(
+      'upload_intent_unowned'
+    );
+    expect(okValue(await intents.inspect(upload)).type).toBe(
+      'upload_intent_spent'
+    );
+  });
+
   it('rejects a mismatched saved image before committing its intent', async () => {
     const ctx = setup();
     const original = designBackend.createDesignRepository;
@@ -1111,7 +1179,12 @@ describe('atomic image and detection writes', () => {
         permissionChecker: {
           hasPermission: async () => Result.Ok({ type: 'permission_granted' }),
         },
-        uploadIntentStore: { consume: vi.fn(), remember: vi.fn() },
+        uploadIntentStore: {
+          consume: vi.fn(),
+          inspect: vi.fn(),
+          remember: vi.fn(),
+        },
+        writeManualRegion: vi.fn(),
         detectionRetry: { retry: vi.fn() },
         segmenter: {
           segment: async () =>

@@ -13,6 +13,7 @@ import type {
   ConceptSource,
   DetectionRetry,
   ImageAccess,
+  ManualRegionWriter,
   RegionRepository,
   Segmenter,
 } from '../ports/ports';
@@ -35,6 +36,7 @@ export type SegmentationUseCaseDeps = Omit<
 > & {
   detectionRetry: DetectionRetry;
   uploadIntentStore: UploadIntentStore;
+  writeManualRegion: ManualRegionWriter;
   permissionChecker: PermissionChecker;
 };
 

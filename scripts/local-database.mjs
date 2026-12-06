@@ -4,26 +4,27 @@
  * Local development database.
  *
  *   serve          Run the PGlite server until stopped (`pnpm dev` does this).
- *   wait           Return once the server accepts connections.
+ *   run-ready -- <cmd>  Wait for this checkout's server and run a command.
  *   run -- <cmd>   Run a command with the database available: use the running
  *                  server, or start one for the length of the command.
  *   reset          Delete the local database so the next start recreates it.
  *
  * Every command does nothing special when `DATABASE_URL` names another
- * database: `serve` and `wait` return at once and `run` just runs the command.
+ * database: `serve` returns at once and `run` just runs the command.
  */
 import { spawn } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import net from 'node:net';
+import { rmSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
+import {
+  checkoutIdentity,
+  claimLocalDatabase,
+  leaseLocalDatabase,
+  requireUnusedDatabasePort,
+} from './lib/local-database-ownership.mjs';
+import { prepareLocalDatabaseSeed } from './lib/local-database-seed.mjs';
 import {
   LOCAL_DATABASE_DIRECTORY,
   LOCAL_DATABASE_HOST,
@@ -35,84 +36,46 @@ import { oneConnectionAtATime } from './lib/pglite-one-connection-at-a-time.mjs'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = path.join(root, LOCAL_DATABASE_DIRECTORY);
 const dataDirectory = path.join(directory, 'data');
-const lockFile = path.join(directory, 'server.pid');
+const checkout = checkoutIdentity(root);
 const WAIT_TIMEOUT_MS = 120_000;
 
 const log = (message) => console.log(`[local-database] ${message}`);
 
-const isListening = () =>
-  new Promise((resolve) => {
-    const socket = net.connect(LOCAL_DATABASE_PORT, LOCAL_DATABASE_HOST);
-    const finish = (listening) => {
-      socket.destroy();
-      resolve(listening);
-    };
-    socket.setTimeout(1_000, () => finish(false));
-    socket.once('connect', () => finish(true));
-    socket.once('error', () => finish(false));
-  });
-
-const isProcessAlive = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === 'EPERM';
-  }
-};
-
-const lockOwner = () => {
-  try {
-    return Number(readFileSync(lockFile, 'utf8'));
-  } catch {
-    // Released between the failed create and this read.
-    return Number.NaN;
-  }
-};
-
-/** The folder can only be opened by one process; a second would corrupt it. */
-const takeLock = () => {
-  mkdirSync(directory, { recursive: true });
-  // Two tries: the second follows the removal of a lock nobody holds.
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      // Creating fails when the file exists, so two starters cannot both win.
-      writeFileSync(lockFile, String(process.pid), { flag: 'wx' });
-      return;
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-    }
-    const owner = lockOwner();
-    if (
-      Number.isInteger(owner) &&
-      owner !== process.pid &&
-      isProcessAlive(owner)
-    ) {
-      throw new Error(
-        `The local database is already open in process ${owner}. Wait for it to finish starting, or stop it.`
-      );
-    }
-    rmSync(lockFile, { force: true });
-  }
-  throw new Error(
-    'The local database lock kept reappearing. Another command is starting it; try again.'
-  );
-};
-
-const releaseLock = () => {
-  try {
-    if (readFileSync(lockFile, 'utf8') === String(process.pid))
-      rmSync(lockFile);
-  } catch {
-    // Already gone.
-  }
-};
-
-const runChild = (command, args, env) =>
+const runChild = (command, args, env, lease) =>
   new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: 'inherit', env });
+    let killTimer;
+    let lostOwnership = false;
+    const stopChild = (signal = 'SIGTERM') => {
+      if (killTimer) return;
+      child.kill(signal);
+      killTimer = setTimeout(() => child.kill('SIGKILL'), 5000);
+      killTimer.unref();
+    };
+    const lostLease = () => {
+      lostOwnership = true;
+      stopChild();
+    };
+    const interrupt = () => stopChild('SIGINT');
+    const terminate = () => stopChild('SIGTERM');
+    lease?.once('close', lostLease);
+    process.once('SIGINT', interrupt);
+    process.once('SIGTERM', terminate);
+    if (lease?.destroyed) lostLease();
     child.once('error', reject);
-    child.once('close', (code, signal) => resolve({ code, signal }));
+    child.once('close', (code, signal) => {
+      if (killTimer) clearTimeout(killTimer);
+      lease?.off('close', lostLease);
+      process.off('SIGINT', interrupt);
+      process.off('SIGTERM', terminate);
+      if (lostOwnership)
+        reject(
+          new Error(
+            'The local database owner exited while the command was running.'
+          )
+        );
+      else resolve({ code, signal });
+    });
   });
 
 const runSetupScript = async (script, env) => {
@@ -133,15 +96,14 @@ const runSetupScript = async (script, env) => {
  * public port, so an open port always means a ready database. Setup runs
  * against a private port first.
  */
-const startServer = async () => {
-  takeLock();
+const startServer = async (ownership) => {
+  await requireUnusedDatabasePort();
   const [{ PGlite }, { PGLiteSocketServer }] = await Promise.all([
     import('@electric-sql/pglite'),
     import('@electric-sql/pglite-socket'),
   ]);
-  const isNew = !existsSync(dataDirectory);
+  const seed = prepareLocalDatabaseSeed(directory);
   const database = new PGlite(dataDirectory);
-  await database.waitReady;
 
   const listen = async (port) => {
     const server = new PGLiteSocketServer({
@@ -159,6 +121,7 @@ const startServer = async () => {
 
   let server;
   try {
+    await database.waitReady;
     const setup = await listen(0);
     try {
       const setupUrl = `postgres://local@${setup.getServerConn()}/postgres`;
@@ -173,9 +136,10 @@ const startServer = async () => {
         'src/modules/kernel/infrastructure/db/migrate-cli.ts',
         env
       );
-      if (isNew) {
+      if (seed.pending) {
         log('New database: adding the local sign-in accounts.');
         await runSetupScript('drizzle/seed/index.ts', env);
+        seed.complete();
       }
     } finally {
       await setup.stop();
@@ -183,101 +147,128 @@ const startServer = async () => {
     server = await listen(LOCAL_DATABASE_PORT);
   } catch (error) {
     await database.close().catch(() => {});
-    releaseLock();
     throw error;
   }
 
+  ownership.ready();
   let stopping;
   const stop = () => {
     stopping ??= (async () => {
+      ownership.stopLeases();
       await server.stop().catch(() => {});
       await database.close().catch(() => {});
-      releaseLock();
+      await ownership.close();
     })();
     return stopping;
   };
   return { stop };
 };
 
+const openLocalDatabase = async (mayStart) => {
+  const deadline = Date.now() + WAIT_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    // oxlint-disable-next-line no-await-in-loop -- serial ownership handshake.
+    const existing = await leaseLocalDatabase(checkout);
+    if (existing.state === 'ready') return { socket: existing.socket };
+    if (existing.state === 'absent' && mayStart) {
+      // oxlint-disable-next-line no-await-in-loop -- another process may win the claim.
+      const owner = await claimLocalDatabase(checkout);
+      if (owner) {
+        try {
+          return { server: await startServer(owner) };
+        } catch (error) {
+          await owner.close();
+          throw error;
+        }
+      }
+    } else if (existing.state === 'absent') {
+      // oxlint-disable-next-line no-await-in-loop -- fail clearly on a foreign listener.
+      await requireUnusedDatabasePort();
+    }
+    // oxlint-disable-next-line no-await-in-loop -- waiting for owner to publish readiness.
+    await delay(250);
+  }
+  throw new Error('The local database did not start in time.');
+};
+
 const serve = async () => {
-  if (!usesLocalDatabase(process.env)) {
-    log('DATABASE_URL names another database; not starting the local one.');
+  if (!usesLocalDatabase(process.env)) return 0;
+  const { server, socket } = await openLocalDatabase(true);
+  if (!server) {
+    socket.destroy();
+    log('Already running for this checkout.');
     return 0;
   }
-  if (await isListening()) {
-    log('Already running.');
-    return 0;
-  }
-  const server = await startServer();
   log(
     `Ready on ${LOCAL_DATABASE_HOST}:${LOCAL_DATABASE_PORT} (data in ${LOCAL_DATABASE_DIRECTORY}/).`
   );
-  await new Promise((resolve) => {
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
-  });
-  await server.stop();
+  let stop;
+  try {
+    await new Promise((resolve) => {
+      stop = resolve;
+      process.once('SIGINT', stop);
+      process.once('SIGTERM', stop);
+    });
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    await server.stop();
+  }
   return 0;
 };
 
-const wait = async () => {
-  if (!usesLocalDatabase(process.env)) return 0;
-  const deadline = Date.now() + WAIT_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    // oxlint-disable-next-line no-await-in-loop -- polling.
-    if (await isListening()) return 0;
-    // oxlint-disable-next-line no-await-in-loop -- polling.
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-  console.error('[local-database] The local database did not start in time.');
-  return 1;
-};
-
-const run = async (command) => {
+const run = async (command, mayStart) => {
   const [executable, ...args] = command;
   if (!executable) {
-    console.error('Usage: local-database.mjs run -- <command> [args...]');
+    console.error('Expected a command after --.');
     return 2;
   }
-  const server =
-    usesLocalDatabase(process.env) && !(await isListening())
-      ? await startServer()
-      : undefined;
+  const { server, socket } = usesLocalDatabase(process.env)
+    ? await openLocalDatabase(mayStart)
+    : {};
   try {
-    const { code, signal } = await runChild(executable, args, process.env);
-    if (signal) {
-      await server?.stop();
-      process.kill(process.pid, signal);
-      return 1;
-    }
-    return code ?? 1;
+    const { code, signal } = await runChild(
+      executable,
+      args,
+      process.env,
+      socket
+    );
+    return signal
+      ? 128 + (signal === 'SIGINT' ? 2 : signal === 'SIGKILL' ? 9 : 15)
+      : (code ?? 1);
   } finally {
+    socket?.destroy();
     await server?.stop();
   }
 };
 
 const reset = async () => {
-  if (await isListening()) {
-    console.error(
-      '[local-database] The local database is running. Stop `pnpm dev` first.'
+  const owner = await claimLocalDatabase(checkout);
+  if (!owner)
+    throw new Error(
+      'The local database is in use. Stop its owner before resetting.'
     );
-    return 1;
+  try {
+    await requireUnusedDatabasePort();
+    rmSync(directory, { recursive: true, force: true });
+    log('Deleted. The next start creates a fresh database.');
+    return 0;
+  } finally {
+    await owner.close();
   }
-  rmSync(directory, { recursive: true, force: true });
-  log('Deleted. The next start creates a fresh database.');
-  return 0;
 };
 
 const [subcommand, ...rest] = process.argv.slice(2);
+const command = rest[0] === '--' ? rest.slice(1) : rest;
 const commands = {
   serve,
-  wait,
-  run: () => run(rest[0] === '--' ? rest.slice(1) : rest),
+  run: () => run(command, true),
+  'run-ready': () => run(command, false),
   reset,
 };
 
 if (!Object.hasOwn(commands, subcommand ?? '')) {
-  console.error('Usage: local-database.mjs <serve|wait|run|reset>');
+  console.error('Usage: local-database.mjs <serve|run|run-ready|reset>');
   process.exit(2);
 }
 

@@ -10,6 +10,10 @@ export type FractionalBox = {
   height: number;
 };
 
+export const isBrushDot = (points: readonly number[]) =>
+  points.length >= 2 &&
+  points.every((coordinate, index) => coordinate === points[index % 2]);
+
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
 /** Bounding box of the shapes (strokes padded by half their width). */
@@ -66,6 +70,17 @@ export const rasterizeMask = async (
   context.lineJoin = 'round';
   for (const shape of shapes) {
     context.beginPath();
+    if (shape.kind === 'stroke' && isBrushDot(shape.points)) {
+      context.arc(
+        (shape.points[0] ?? 0) * size.width,
+        (shape.points[1] ?? 0) * size.height,
+        (shape.widthFraction * size.width) / 2,
+        0,
+        2 * Math.PI
+      );
+      context.fill();
+      continue;
+    }
     for (let index = 0; index + 1 < shape.points.length; index += 2) {
       const x = (shape.points[index] ?? 0) * size.width;
       const y = (shape.points[index + 1] ?? 0) * size.height;

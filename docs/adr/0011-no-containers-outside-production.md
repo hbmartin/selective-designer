@@ -6,6 +6,8 @@ The container setup had stopped working and was hiding it. Every end-to-end job 
 
 **Database.** `pnpm dev` starts a file-backed PGlite server on a loopback port, migrates it on every start and seeds it when first created; `pnpm db:reset` deletes it. End-to-end and integration tests use in-memory PGlite. Pointing `DATABASE_URL` at a real PostgreSQL still works. Production uses Neon.
 
+The local database listens on port `54330`. A separate loopback listener on `54331` holds ownership from before PGlite opens until after it closes, or for the duration of a reset. The OS releases ownership if the process exits. Dev and CLI commands reuse only their own checkout's listener. First-time initialization records pending seed work and retries it after interruption. Playwright gives each run a separate storage directory, even when another run holds the fixed test ports.
+
 **Object storage.** `STORAGE_MODE=filesystem` stores objects under `LOCAL_STORAGE_DIR` and serves signed, expiring upload and read URLs from the app itself. It is the default outside production and is refused in production. `PROVIDER_MODE=live` requires `STORAGE_MODE=s3`, because model providers download their inputs by URL and cannot reach a developer's machine. One contract suite runs against every adapter of the storage port.
 
 **Live checks.** Three opt-in commands exercise the real services: `pnpm test:integration:postgres` against a disposable PostgreSQL named by `RECOVERY_TEST_DATABASE_URL`, `pnpm test:storage:s3` against a test bucket, and `pnpm smoke:model` against a model provider. They are not part of `pnpm verify` or CI.

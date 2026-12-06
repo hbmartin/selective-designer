@@ -1,28 +1,26 @@
-import { rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
-/**
- * E2E runs keep their objects in their own folder, so a run never reads or
- * leaves files in the folder local development uses. The web server and the
- * Playwright process (fixtures) must agree on it, so both call this.
- */
+/** The Playwright process supplies the same ID to its workers and server. */
 export function configureE2EStorage(env: NodeJS.ProcessEnv = process.env) {
-  const directory = path.resolve('.local-storage', 'e2e');
+  const runId = env.E2E_STORAGE_RUN_ID ?? randomUUID();
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/u.test(runId)) {
+    throw new Error('Invalid E2E storage run ID');
+  }
+  const directory = path.resolve('.local-storage', 'e2e', runId);
   const environment = {
     STORAGE_MODE: 'filesystem',
     LOCAL_STORAGE_DIR: directory,
+    VITE_OTEL_BROWSER_ENABLED: 'false',
   };
   Object.assign(env, environment);
-  return { directory, environment };
+  return { runId, directory };
 }
 
-/**
- * Start a run from an empty store. Only the web server, which owns it, calls
- * this. It is synchronous so it adds no step to the server's timed startup.
- */
-export function resetE2EStorage(directory: string) {
-  if (path.basename(directory) !== 'e2e') {
-    throw new Error('E2E storage must use its own disposable folder');
-  }
-  rmSync(directory, { recursive: true, force: true });
+export function claimE2EStorage(directory: string) {
+  mkdirSync(path.dirname(directory), { recursive: true });
+  // Only clean up directories this server created.
+  mkdirSync(directory);
+  return () => rmSync(directory, { recursive: true, force: true });
 }

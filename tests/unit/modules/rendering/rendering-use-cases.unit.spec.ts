@@ -40,6 +40,7 @@ import {
   type ResultOutputReferences,
   type SourceImage,
 } from '@/modules/rendering';
+import { createBflFlux3Model } from '@/modules/rendering/infrastructure/providers/bfl-flux-3';
 import {
   createPngMaskCompositor,
   discardLostOutput,
@@ -2300,6 +2301,53 @@ describe('accepted submission handoff', () => {
       throw new Error('Expected accepted request');
     return { ...ctx, result, accepted: accepted.submission };
   };
+  it('journals an accepted BFL job whose polling URL cannot be used', async () => {
+    const ctx = setup({ enabledModelIds: ['flux-3-image'] });
+    ctx.addItem('chair');
+    await ctx.saveDraft({ edits: [placement('one', 'chair')], prompt: '' });
+    await ctx.submit();
+    const renderResult = ctx.renders.renders[0]!.results[0]!;
+    const provider = vi.fn<typeof fetch>(async () =>
+      Response.json({ id: 'bfl-job' })
+    );
+    const model = scriptedModel();
+    model.adapter = createBflFlux3Model({ apiKey: 'fixture', fetch: provider });
+    ctx.models.set('flux-3-image', model);
+
+    const accepted = okValue(
+      await ctx.rawPipeline.submit(execution(renderResult))
+    );
+    if (accepted.type !== 'result_accepted')
+      throw new Error('Expected an accepted job');
+    vi.spyOn(ctx.renders.repository, 'saveSubmission').mockResolvedValueOnce(
+      Result.Error(
+        new AppError({
+          code: 'WRITE_UNAVAILABLE',
+          category: 'system',
+          status: 503,
+        })
+      )
+    );
+    expect(
+      (await ctx.rawPipeline.persistSubmission(accepted.submission)).isError()
+    ).toBe(true);
+    expect(
+      okValue(await ctx.rawPipeline.persistSubmission(accepted.submission)).type
+    ).toBe('result_submitted');
+    expect(
+      okValue(
+        await ctx.rawPipeline.poll({
+          ...execution(renderResult),
+          providerRequestId: accepted.submission.providerRequestId,
+        })
+      ).type
+    ).toBe('result_failed');
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect([...ctx.calls.receipts.values()]).toMatchObject([
+      { provider: 'bfl', providerRequestId: 'bfl-job', status: 'failed' },
+    ]);
+  });
+
   it('interprets matching repository evidence as capture confirmation without reading or recapturing the receipt', async () => {
     const ctx = await acceptedSetup();
     expect(

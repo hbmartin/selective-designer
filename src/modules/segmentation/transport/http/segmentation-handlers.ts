@@ -139,8 +139,13 @@ export const createSegmentationHandlers = ({
         region_upload_unowned: {
           code: 'BAD_REQUEST',
           message: 'Upload the mask again.',
+          data: { discardRegionUpload: true },
         },
-        region_invalid: { code: 'BAD_REQUEST', message: 'Invalid region.' },
+        region_invalid: {
+          code: 'BAD_REQUEST',
+          message: 'Invalid region.',
+          data: { discardRegionUpload: true },
+        },
       }
     ),
   update: (
