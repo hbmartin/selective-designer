@@ -6,10 +6,11 @@ import type { ImageModelAdapter } from '@/modules/rendering/application/ports/po
 
 const BFL_URL = 'https://api.bfl.ai/v1/flux-3-image';
 const TIMEOUT_MS = 30_000;
+const UNAVAILABLE_POLL = 'bfl:polling-unavailable';
 
 const submitSchema = z.object({
   id: z.string().min(1),
-  polling_url: z.string().url(),
+  polling_url: z.unknown().optional(),
 });
 const pollSchema = z.object({
   status: z.string(),
@@ -45,6 +46,8 @@ const isBflPollingUrl = (value: string) => {
 const isCredentialRefusal = (status: number) =>
   status === 401 || status === 403;
 
+const isRedirect = (status: number) => status >= 300 && status < 400;
+
 const transient = (code: string, cause: unknown, status = 502) =>
   new AppError({
     code,
@@ -77,6 +80,7 @@ export const createBflFlux3Model = (config: {
           ...init?.headers,
         },
         signal: controller.signal,
+        redirect: 'manual',
       });
     } finally {
       clearTimeout(timeout);
@@ -101,7 +105,8 @@ export const createBflFlux3Model = (config: {
           response.status === 400 ||
           response.status === 402 ||
           response.status === 422 ||
-          isCredentialRefusal(response.status)
+          isCredentialRefusal(response.status) ||
+          isRedirect(response.status)
         ) {
           return Result.Ok({
             type: 'model_rejected',
@@ -119,18 +124,14 @@ export const createBflFlux3Model = (config: {
         const parsed = submitSchema.safeParse(await response.json());
         if (!parsed.success)
           return Result.Error(transient('FLUX_SUBMIT_INVALID', parsed.error));
-        if (!isBflPollingUrl(parsed.data.polling_url)) {
-          // Terminal, not retried: the provider already accepted the job, so
-          // submitting again would only pay for it twice.
-          return Result.Ok({
-            type: 'model_rejected',
-            reason: 'provider_polling_url_untrusted',
-          });
-        }
+        const pollingUrl = parsed.data.polling_url;
         return Result.Ok({
           type: 'model_submitted',
-          // The polling URL is what we need later; it embeds the task id.
-          providerRequestId: parsed.data.polling_url,
+          // Persist the accepted call even if it cannot be polled.
+          providerRequestId:
+            typeof pollingUrl === 'string' && isBflPollingUrl(pollingUrl)
+              ? pollingUrl
+              : UNAVAILABLE_POLL,
           accountingRequestId: parsed.data.id,
           settings: {
             resolution: body.resolution,
@@ -143,7 +144,7 @@ export const createBflFlux3Model = (config: {
       }
     },
     async poll(pollingUrl) {
-      if (!isBflPollingUrl(pollingUrl)) {
+      if (pollingUrl === UNAVAILABLE_POLL || !isBflPollingUrl(pollingUrl)) {
         return Result.Ok({
           type: 'model_failed',
           reason: 'flux_polling_url_untrusted',
@@ -151,6 +152,12 @@ export const createBflFlux3Model = (config: {
       }
       try {
         const response = await call(pollingUrl);
+        if (isRedirect(response.status)) {
+          return Result.Ok({
+            type: 'model_failed',
+            reason: 'flux_poll_redirect',
+          });
+        }
         if (isCredentialRefusal(response.status)) {
           return Result.Ok({
             type: 'model_failed',

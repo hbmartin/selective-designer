@@ -1,20 +1,13 @@
-import { runBlockedSubmissions } from '@tests/support/blocked-submissions';
-import type { Auth } from '@/modules/auth/infrastructure/better-auth/auth';
-import { SessionGatewayBetterAuth } from '@/modules/auth/infrastructure/better-auth/session-gateway-better-auth';
-import { authIdentity } from '@/modules/auth/infrastructure/drizzle/schema';
-import { createNoOpTelemetry } from '@/platform/telemetry';
-import { eq } from 'drizzle-orm';
-import type { Pool } from 'pg';
-import { createAccountRepository } from '@/modules/auth/infrastructure/drizzle/account-repository-drizzle';
-import { testAccountName } from '@tests/support/branded-values';
-import { toUserId } from '@/modules/kernel/domain/ids';
-import { unwrapParseResult } from '@/modules/kernel/testing';
 import { makeUserRow } from '@tests/server/db-fixtures';
-import { makeStrongTestSecret } from '@tests/support/test-secrets';
 import {
   NATIVE_TEST_DATABASE_HELP,
   resolveNativeTestDatabaseUrl,
 } from '@tests/server/native-test-database';
+import { runBlockedSubmissions } from '@tests/support/blocked-submissions';
+import { testAccountName } from '@tests/support/branded-values';
+import { makeStrongTestSecret } from '@tests/support/test-secrets';
+import { eq } from 'drizzle-orm';
+import type { Pool } from 'pg';
 import {
   afterAll,
   beforeAll,
@@ -25,6 +18,11 @@ import {
   vi,
 } from 'vitest';
 
+import type { Auth } from '@/modules/auth/infrastructure/better-auth/auth';
+import { SessionGatewayBetterAuth } from '@/modules/auth/infrastructure/better-auth/session-gateway-better-auth';
+import { createAccountRepository } from '@/modules/auth/infrastructure/drizzle/account-repository-drizzle';
+import { authIdentity } from '@/modules/auth/infrastructure/drizzle/schema';
+import { toUserId } from '@/modules/kernel/domain/ids';
 import {
   createDbClient,
   type Database,
@@ -35,6 +33,8 @@ import {
 } from '@/modules/kernel/infrastructure/db/migrate';
 import { tryAcquirePostgresAdvisoryLock } from '@/modules/kernel/infrastructure/db/postgres-advisory-lock';
 import { user as userTable } from '@/modules/kernel/infrastructure/db/schema';
+import { unwrapParseResult } from '@/modules/kernel/testing';
+import { createNoOpTelemetry } from '@/platform/telemetry';
 
 type TableRow = {
   schemaname: string;
@@ -285,7 +285,7 @@ describe('PostgreSQL database integration', () => {
     });
     await initializedDb.$client.query('ANALYZE "user"');
     await initializedDb.$client.query('ANALYZE auth_identity');
-    for (const providerId of ['provider-id', 'user-19998']) {
+    for (const providerId of ['provider-id', 'user-19997']) {
       const auth = {
         api: {
           getSession: async () => ({

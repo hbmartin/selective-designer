@@ -16,7 +16,11 @@ import {
   createAuth,
 } from '@/modules/auth/infrastructure/better-auth/auth';
 import { writeOperatorPassword } from '@/modules/auth/infrastructure/better-auth/password-credentials';
-import { UserAdminGatewayBetterAuth } from '@/modules/auth/infrastructure/better-auth/user-admin-gateway-better-auth';
+import {
+  resolveBetterAuthProviderUserId,
+  UserAdminGatewayBetterAuth,
+} from '@/modules/auth/infrastructure/better-auth/user-admin-gateway-better-auth';
+import { authIdentity } from '@/modules/auth/infrastructure/drizzle/schema';
 import { InMemorySecondaryStore } from '@/modules/auth/infrastructure/secondary-store/in-memory-secondary-store';
 import { toSessionId, toUserId } from '@/modules/kernel/domain/ids';
 import { unwrapParseResult } from '@/modules/kernel/testing';
@@ -76,9 +80,12 @@ describe('manager session list and revoke against the session store', () => {
   };
 
   const createGateway = () =>
-    new UserAdminGatewayBetterAuth(auth, createNoOpTelemetry(), {
-      now: () => new Date(now),
-    });
+    new UserAdminGatewayBetterAuth(
+      auth,
+      createNoOpTelemetry(),
+      { now: () => new Date(now) },
+      (id) => resolveBetterAuthProviderUserId(id, database.db)
+    );
 
   beforeAll(async () => {
     vi.stubEnv('AUTH_SECRET', randomBytes(32).toString('hex'));
@@ -97,6 +104,65 @@ describe('manager session list and revoke against the session store', () => {
   afterAll(async () => {
     vi.unstubAllEnvs();
     await database?.close();
+  });
+
+  it('only lists and revokes through the explicitly linked profile', async () => {
+    const manager = await provision({
+      email: 'manager@example.com',
+      role: 'admin',
+    });
+    const provider = await provision({
+      email: 'provider@example.com',
+      role: 'user',
+    });
+    const profile = await provision({
+      email: 'profile@example.com',
+      role: 'user',
+    });
+    const headers = await signIn(manager);
+    await signIn(provider);
+    await database.db.insert(authIdentity).values({
+      provider: 'better-auth',
+      providerUserId: provider.userId,
+      userId: profile.userId,
+    });
+    const gateway = createGateway();
+    const listed = okValue(
+      await gateway.listUserSessions({ userId: profile.userId, headers })
+    );
+    const [session] = listed.sessions;
+    expect(listed.sessions).toHaveLength(1);
+    if (!session) throw new Error('Missing linked session');
+    expect(
+      okValue(
+        await gateway.listUserSessions({ userId: provider.userId, headers })
+      ).sessions
+    ).toEqual([]);
+    expect(
+      okValue(
+        await gateway.revokeUserSession({
+          userId: provider.userId,
+          sessionId: session.id,
+          headers,
+        })
+      ).type
+    ).toBe('auth_user_session_not_found');
+    await gateway.revokeUserSessions({ userId: provider.userId, headers });
+    expect(
+      okValue(
+        await gateway.listUserSessions({ userId: profile.userId, headers })
+      ).sessions
+    ).toHaveLength(1);
+    expect(
+      okValue(
+        await gateway.revokeUserSessions({ userId: profile.userId, headers })
+      ).type
+    ).toBe('auth_user_sessions_revoked');
+    expect(
+      okValue(
+        await gateway.listUserSessions({ userId: profile.userId, headers })
+      ).sessions
+    ).toEqual([]);
   });
 
   it('lists a user’s sessions newest first without exposing their tokens', async () => {

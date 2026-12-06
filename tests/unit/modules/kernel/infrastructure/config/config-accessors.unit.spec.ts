@@ -15,6 +15,63 @@ describe('server config accessors', () => {
     vi.stubEnv('KV_REST_API_TOKEN', undefined);
   });
 
+  it.each([
+    [
+      'missing Redis',
+      undefined,
+      undefined,
+      'storage.example.test',
+      /UPSTASH_REDIS_REST_URL/,
+    ],
+    [
+      'malformed Redis',
+      'invalid',
+      makeTestSecret('redis'),
+      'storage.example.test',
+      /UPSTASH_REDIS_REST_URL/,
+    ],
+    [
+      'invalid S3',
+      'https://redis.example.test',
+      makeTestSecret('redis'),
+      'https://not-a-host.example.test',
+      /S3_HOST/,
+    ],
+  ] as const)(
+    'rejects hosted release configuration with %s',
+    async (_name, url, token, host, message) => {
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('UPSTASH_REDIS_REST_URL', url);
+      vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', token);
+      vi.stubEnv('STORAGE_MODE', 's3');
+      vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('storage-access'));
+      vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('storage-secret'));
+      vi.stubEnv('S3_HOST', host);
+      const { validateHostedRuntimeConfig } =
+        await import('@/modules/kernel/infrastructure/config/server');
+      expect(validateHostedRuntimeConfig).toThrow(message);
+    }
+  );
+
+  it('validates hosted runtime configuration without contacting a service', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('UPSTASH_REDIS_REST_URL', 'https://redis.example.test');
+    vi.stubEnv('UPSTASH_REDIS_REST_TOKEN', makeTestSecret('redis'));
+    vi.stubEnv('STORAGE_MODE', 's3');
+    vi.stubEnv('S3_ACCESS_KEY_ID', makeTestSecret('storage-access'));
+    vi.stubEnv('S3_SECRET_ACCESS_KEY', makeTestSecret('storage-secret'));
+    vi.stubEnv('S3_HOST', 'storage.example.test');
+    const fetch = vi.spyOn(globalThis, 'fetch');
+    try {
+      const { validateHostedRuntimeConfig } =
+        await import('@/modules/kernel/infrastructure/config/server');
+      expect(validateHostedRuntimeConfig).not.toThrow();
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
   it('caches parsed database config', async () => {
     const firstDatabaseUrl = makeTestDatabaseUrl({
       credentialLabel: 'first',

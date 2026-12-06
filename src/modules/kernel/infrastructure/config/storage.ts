@@ -94,7 +94,9 @@ const storageEnvSchema = baseEnvSchema
   .extend({
     S3_ACCESS_KEY_ID: zNonEmptyEnvString(),
     S3_SECRET_ACCESS_KEY: zNonEmptyEnvString(),
-    S3_BUCKET_NAME: zNonEmptyEnvString().default('default'),
+    S3_BUCKET_NAME: zNonEmptyEnvString()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u, 'Use a valid bucket name')
+      .default('default'),
     S3_REGION: zNonEmptyEnvString().default('auto'),
     S3_HOST: zNonEmptyEnvString().transform((host) => {
       let end = host.length;

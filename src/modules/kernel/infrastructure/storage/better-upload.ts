@@ -27,6 +27,7 @@ import type {
 import type { ApplicationResult } from '@/modules/kernel/application/result';
 import { safeAttachmentFileName } from '@/modules/kernel/domain/attachment-file-name';
 import { AppError } from '@/modules/kernel/domain/errors/app-error';
+import { ConfigurationError } from '@/modules/kernel/domain/errors/configuration-error';
 import { getS3StorageConfig } from '@/modules/kernel/infrastructure/config/storage';
 
 import { OBJECT_COPY_TIMEOUT_MS, readCopySource } from './copy-source';
@@ -52,6 +53,26 @@ const createUploadClient = () => {
     forcePathStyle: config.forcePathStyle,
     secure: config.secure,
   });
+};
+
+/** Browser CSP must allow the same endpoint used by both kinds of presign. */
+export const getS3BucketOrigin = () => {
+  try {
+    const bucketUrl = new URL(
+      createUploadClient().buildBucketUrl(getS3StorageConfig().bucketName)
+    );
+    if (
+      (bucketUrl.protocol === 'https:' || bucketUrl.protocol === 'http:') &&
+      !bucketUrl.username &&
+      !bucketUrl.password
+    )
+      return bucketUrl.origin;
+  } catch (error) {
+    if (error instanceof ConfigurationError) throw error;
+  }
+  throw new ConfigurationError(
+    'Invalid S3 bucket URL. Check S3_HOST and S3_BUCKET_NAME.'
+  );
 };
 
 const toBetterUploadRoute = (definition: ObjectUploadRouteDefinition) =>

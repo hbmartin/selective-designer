@@ -12,6 +12,7 @@ import { getLoggerConfig } from './logger';
 import { getRedisConfig, validateSessionStoreConfig } from './redis';
 import { getStorageMode, validateStorageConfig } from './storage';
 import { getTelemetryConfig } from './telemetry';
+import { getBrowserObjectStorageOrigin } from '../storage/create-object-storage';
 import { ConfigurationError } from '../../domain/errors/configuration-error';
 
 function validateInfrastructureConfig() {
@@ -59,6 +60,13 @@ export function validateServerConfig() {
   validateInfrastructureConfig();
   validateProviderStoragePairing();
   validateSessionStoreConfig();
+  getBrowserObjectStorageOrigin();
+}
+
+/** Check hosted runtime prerequisites before a build can change the database. */
+export function validateHostedRuntimeConfig() {
+  validateSessionStoreConfig();
+  getBrowserObjectStorageOrigin();
 }
 
 export function validateServerBuildConfig() {

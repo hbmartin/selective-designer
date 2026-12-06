@@ -48,7 +48,10 @@ try {
   }
   if (target === 'preview')
     console.log('Preview release: database migrations are disabled.');
-  if (target === 'preview' || runScript('db:validate-migration-config')) {
+  if (
+    runScript('validate:hosted-runtime') &&
+    (target === 'preview' || runScript('db:validate-migration-config'))
+  ) {
     if (runScript('build') && target === 'production') runScript('db:migrate');
   }
 } catch (error) {

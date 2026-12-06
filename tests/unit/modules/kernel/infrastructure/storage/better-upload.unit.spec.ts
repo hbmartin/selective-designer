@@ -1,9 +1,12 @@
+import { Result } from '@bloodyowl/boxed';
 import { okValue } from '@tests/support/result';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { ATTACHMENT_FILE_NAME_MAX_LENGTH } from '@/modules/kernel';
 import { ObjectCopySourceError } from '@/modules/kernel/application/ports/object-storage';
 import { BetterUploadObjectStorage } from '@/modules/kernel/backend';
+import { getS3BucketOrigin } from '@/modules/kernel/infrastructure/storage/better-upload';
+import { buildContentSecurityPolicy } from '@/platform/http/security-headers';
 
 const config = vi.hoisted(() => vi.fn());
 vi.mock(
@@ -77,6 +80,68 @@ const storageConfig = ({ host = 'storage.example.test', secure = true } = {}) =>
     secure,
     bucketName: 'test-bucket',
   });
+
+it.each([
+  {
+    host: 'storage.example.test:9443/prefix',
+    forcePathStyle: true,
+    origin: 'https://storage.example.test:9443',
+  },
+  {
+    host: 'storage.example.test:9443/prefix',
+    forcePathStyle: false,
+    origin: 'https://test-bucket.storage.example.test:9443',
+  },
+  {
+    host: '[::1]:9443/prefix',
+    forcePathStyle: true,
+    origin: 'https://[::1]:9443',
+  },
+])(
+  'allows the origins used by signed reads and browser uploads ($origin)',
+  async ({ host, forcePathStyle, origin }) => {
+    storageConfig({ host });
+    config.mockReturnValue({ ...config(), forcePathStyle });
+    const storage = new BetterUploadObjectStorage();
+    const objectKey = 'region-masks/mask.png';
+    const read = okValue(
+      await storage.createSignedReadUrl({ objectKey, expiresInSeconds: 60 })
+    );
+    const response = await storage.createUploadRequestHandler({
+      mask: {
+        maxFileSize: 1024,
+        fileTypes: ['image/png'],
+        prepare: async () => Result.Ok({ objectKey }),
+      },
+    })(
+      new Request('https://app.example/api/upload', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          route: 'mask',
+          files: [{ name: 'mask.png', size: 4, type: 'image/png' }],
+        }),
+      })
+    );
+    expect(response.status).toBe(200);
+    const uploaded = (await response.json()) as {
+      files: { signedUrl: string }[];
+    };
+    expect(new URL(read.url).origin).toBe(origin);
+    expect(new URL(uploaded.files[0]!.signedUrl).origin).toBe(origin);
+    const policy = buildContentSecurityPolicy({
+      s3BucketUrl: getS3BucketOrigin(),
+    });
+    expect(
+      policy.split('; ').find((directive) => directive.startsWith('img-src'))
+    ).toContain(origin);
+    expect(
+      policy
+        .split('; ')
+        .find((directive) => directive.startsWith('connect-src'))
+    ).toContain(origin);
+  }
+);
 
 it.each([
   { host: '[::1]:9000', origin: 'http://[::1]:9000', prefix: '' },

@@ -41,7 +41,12 @@ const makeAuth = (sessions: StoredSession[] = [storedSession()]) => ({
 });
 
 const makeGateway = (auth: ReturnType<typeof makeAuth>) =>
-  new UserAdminGatewayBetterAuth(auth as unknown as Auth, telemetry, clock);
+  new UserAdminGatewayBetterAuth(
+    auth as unknown as Auth,
+    telemetry,
+    clock,
+    async (id) => id
+  );
 
 describe('UserAdminGatewayBetterAuth', () => {
   beforeEach(() => {

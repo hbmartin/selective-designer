@@ -131,7 +131,7 @@ export function setupAuthenticatedUser() {
   mockDb.select.mockImplementation((selection) =>
     chainResult(
       selection && 'identityUserId' in selection
-        ? [{ user: mockUser, identityUserId: null }]
+        ? [{ user: mockUser, identityUserId: mockUser.id }]
         : []
     )
   );

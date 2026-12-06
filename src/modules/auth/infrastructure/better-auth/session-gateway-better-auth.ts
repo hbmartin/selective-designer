@@ -167,19 +167,32 @@ export class SessionGatewayBetterAuth implements SessionGateway {
         )
       )
       .limit(1);
-    const appUser = resolved?.user;
-    const identity = resolved?.identityUserId;
-    if (!identity && appUser) {
-      await this.db
-        .insert(authIdentity)
-        .values({
-          provider: 'better-auth',
-          providerUserId: providerUser.id,
-          userId: providerUser.id,
-        })
-        .onConflictDoNothing();
-    }
-    return Option.fromNullable(appUser);
+    if (!resolved) return Option.None();
+    if (resolved.identityUserId) return Option.Some(resolved.user);
+
+    // A same-ID account can establish a legacy link only if neither side
+    // already belongs to a different identity.
+    const [linked] = await this.db
+      .insert(authIdentity)
+      .values({
+        provider: 'better-auth',
+        providerUserId: providerUser.id,
+        userId: providerUser.id,
+      })
+      .onConflictDoNothing()
+      .returning({ userId: authIdentity.userId });
+    if (linked) return Option.Some(resolved.user);
+
+    const existing = await this.db.query.authIdentity.findFirst({
+      where: and(
+        eq(authIdentity.provider, 'better-auth'),
+        eq(authIdentity.providerUserId, providerUser.id)
+      ),
+      columns: { userId: true },
+    });
+    return existing?.userId === resolved.user.id
+      ? Option.Some(resolved.user)
+      : Option.None();
   }
 
   async getSession(input: {

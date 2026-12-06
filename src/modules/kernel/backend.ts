@@ -25,6 +25,7 @@ export {
   validateSessionStoreConfig,
 } from './infrastructure/config/redis';
 export {
+  validateHostedRuntimeConfig,
   validateMigrationConfig,
   validateServerBuildConfig,
   validateServerConfig,

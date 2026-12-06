@@ -1,8 +1,11 @@
 import type { ObjectStoragePort } from '@/modules/kernel/application/ports/object-storage';
 import { getStorageMode } from '@/modules/kernel/infrastructure/config/storage';
 
-import { BetterUploadObjectStorage } from './better-upload';
+import { BetterUploadObjectStorage, getS3BucketOrigin } from './better-upload';
 import { FilesystemObjectStorage } from './filesystem-object-storage';
+
+export const getBrowserObjectStorageOrigin = () =>
+  getStorageMode() === 's3' ? getS3BucketOrigin() : undefined;
 
 /** Name of the store behind the port, for telemetry attributes. */
 export const getObjectStorageProvider = () =>
