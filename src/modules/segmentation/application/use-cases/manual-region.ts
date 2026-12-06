@@ -135,13 +135,17 @@ export async function createManualRegion(
     now: deps.clock.now(),
   });
 
-  const replay = async (): Promise<
-    SegmentationResultOf<ManualRegionOutcome>
-  > => {
+  const replay = async (
+    expectedMaskKey?: string
+  ): Promise<SegmentationResultOf<ManualRegionOutcome>> => {
     const found = await findPublishedRegion(deps, regionId, input.imageId);
     if (found.isError()) return Result.Error(found.getError());
     const outcome = found.get();
-    if (outcome.type === 'region_not_found') {
+    if (
+      outcome.type === 'region_not_found' ||
+      (expectedMaskKey !== undefined &&
+        outcome.region.maskKey !== expectedMaskKey)
+    ) {
       return Result.Ok({ type: 'region_upload_unowned' });
     }
     return (await toRegionView(deps, outcome.region)).map((view) => ({
@@ -152,12 +156,24 @@ export async function createManualRegion(
 
   const intent = await deps.uploadIntentStore.inspect(upload());
   if (intent.isError()) return Result.Error(intent.getError());
-  if (intent.get().type === 'upload_intent_unowned') {
-    return Result.Ok({ type: 'region_upload_unowned' });
-  }
   if (managedUploadId) {
     const key = toObjectKey(`${MANUAL_MASK_PREFIX}${managedUploadId}.png`);
     if (key.isError()) return Result.Error(key.getError());
+    const finalKey = key.get();
+    const replayRetained = async (): Promise<
+      SegmentationResultOf<ManualRegionOutcome>
+    > => {
+      const retained = await deps.manualMasks.findRetainedPublication(
+        input.maskKey
+      );
+      if (retained.isError()) return Result.Error(retained.getError());
+      const publication = retained.get();
+      return publication.type === 'publication_retained' &&
+        publication.finalKey === finalKey
+        ? replay(finalKey)
+        : Result.Ok({ type: 'region_upload_unowned' });
+    };
+    if (intent.get().type === 'upload_intent_unowned') return replayRetained();
     const label =
       input.label.trim().slice(0, REGION_LABEL_MAX_LENGTH) || input.source;
     const outcome = await publishManualMask(
@@ -176,7 +192,7 @@ export async function createManualRegion(
         imageId: access.image.imageId,
         source: input.source,
         label,
-        maskKey: key.get(),
+        maskKey: finalKey,
         box: input.box,
         score: null,
         isSuggestion: false,
@@ -186,7 +202,13 @@ export async function createManualRegion(
     );
     if (outcome.isError()) return Result.Error(outcome.getError());
     const { type } = outcome.get();
-    return type === 'mask_published' ? replay() : Result.Ok({ type });
+    if (type === 'region_upload_unowned') return replayRetained();
+    if (type !== 'mask_published') return Result.Ok({ type });
+    await removeMask(deps, input.maskKey);
+    return replay(finalKey);
+  }
+  if (intent.get().type === 'upload_intent_unowned') {
+    return Result.Ok({ type: 'region_upload_unowned' });
   }
   if (intent.get().type === 'upload_intent_spent') return replay();
 

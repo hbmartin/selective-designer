@@ -88,6 +88,9 @@ export type RenderingEditorProps = {
   allowOfflineLoopback?: boolean;
   guardNavigation?: { baseImageId: ImageId };
   items: readonly EditorItem[];
+  itemsUnavailable?:
+    | { type: 'loading' }
+    | { type: 'error'; retryAction: () => Promise<unknown>; retrying: boolean };
   regions: readonly EditorRegion[];
   /** Create a region by clicking an object (segmentation). */
   onSegmentAt: (point: FractionalPoint) => Promise<void>;
@@ -295,6 +298,10 @@ type ManualSelection =
   | { source: 'brush'; strokes: MaskShape[] }
   | { source: 'lasso'; points: number[] };
 
+type ManualSave =
+  | { type: 'idle' | 'saved' }
+  | { type: 'saving' | 'failed'; selection: ManualSelection };
+
 const EditorBody = (
   props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
 ) => {
@@ -302,7 +309,7 @@ const EditorBody = (
   const hydrated = useHydrated();
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
-  const { store, source } = props;
+  const { itemsUnavailable, store, source } = props;
   const editSet = useStore(store, (state) => state.editSet);
   const draftRevision = useStore(store, (state) => state.revision);
   const draftLoadVersion = useStore(store, (state) => state.loadVersion);
@@ -312,8 +319,10 @@ const EditorBody = (
   const [tool, setTool] = useState<EditorTool>('select');
   const [brushWidth, setBrushWidth] = useState(0.03);
   const [strokes, setStrokes] = useState<MaskShape[]>([]);
-  const [pendingSelection, setPendingSelection] =
-    useState<ManualSelection | null>(null);
+  const [manualSave, setManualSave] = useState<ManualSave>({ type: 'idle' });
+  const pendingSelection =
+    'selection' in manualSave ? manualSave.selection : null;
+  const saveFailed = manualSave.type === 'failed';
   const [savingRegion, startRegionSave] = useTransition();
   const savingRegionRef = useRef(false);
   const preparedRegion =
@@ -348,6 +357,8 @@ const EditorBody = (
       : null;
   }, []);
   const moveTool = useRef<HTMLButtonElement>(null);
+  const toolBar = useRef<HTMLDivElement>(null);
+  const selectionControls = useRef<HTMLDivElement>(null);
   const reloadButtonRef = useDraftReloadFocus(moveTool, !renderOpen);
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
@@ -536,16 +547,26 @@ const EditorBody = (
     setTool('select');
   };
 
-  const clearPendingSelection = (selection: ManualSelection) => {
+  const finishSelection = (
+    selection: ManualSelection,
+    type: 'saved' | 'idle'
+  ) => {
+    if (selectionControls.current?.contains(document.activeElement)) {
+      toolBar.current
+        ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+        ?.focus();
+    }
     preparedRegion.current = null;
-    setPendingSelection(null);
+    setManualSave({ type });
     if (selection.source === 'brush') setStrokes([]);
   };
 
   const saveRegion = (selection: ManualSelection) => {
     if (savingRegionRef.current) return;
     savingRegionRef.current = true;
-    setPendingSelection(selection);
+    setManualSave((current) =>
+      current.type === 'failed' ? current : { type: 'saving', selection }
+    );
     startRegionSave(async () => {
       try {
         const shapes: MaskShape[] =
@@ -555,7 +576,8 @@ const EditorBody = (
         const mask =
           preparedRegion.current ?? (await rasterizeMask(shapes, size));
         if (!mask) {
-          if (selection.source === 'lasso') clearPendingSelection(selection);
+          if (selection.source === 'lasso') finishSelection(selection, 'idle');
+          else setManualSave({ type: 'failed', selection });
           return;
         }
         preparedRegion.current = mask;
@@ -564,12 +586,27 @@ const EditorBody = (
           box: mask.box,
           source: selection.source,
         });
-        if (outcome.type === 'region_saved') clearPendingSelection(selection);
+        if (outcome.type === 'region_saved')
+          finishSelection(selection, 'saved');
+        else setManualSave({ type: 'failed', selection });
+      } catch {
+        setManualSave({ type: 'failed', selection });
       } finally {
         savingRegionRef.current = false;
       }
     });
   };
+  const showBrushControls = tool === 'brush' && !pendingSelection;
+  const showSaveControl =
+    showBrushControls || pendingSelection?.source === 'brush' || saveFailed;
+  const selectionStatus =
+    savingRegion || manualSave.type === 'saving'
+      ? t('rendering:tools.savingSelection')
+      : saveFailed
+        ? t('rendering:tools.pendingSelection')
+        : manualSave.type === 'saved'
+          ? t('rendering:tools.selectionSaved')
+          : '';
 
   const status = autosave.isSaving
     ? t('rendering:editor.saving')
@@ -600,6 +637,7 @@ const EditorBody = (
       <div className="flex min-w-0 flex-col gap-2">
         {props.header}
         <div
+          ref={toolBar}
           className="flex flex-wrap items-center gap-1"
           role="toolbar"
           aria-label={t('rendering:tools.title')}
@@ -685,66 +723,79 @@ const EditorBody = (
         {!pendingSelection && (
           <p className="text-xs text-muted-foreground">{hint}</p>
         )}
-        {tool === 'brush' && !pendingSelection && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="flex items-center gap-2">
-              {t('rendering:tools.brushSize')}
-              <input
-                type="range"
-                min={0.005}
-                max={0.1}
-                step={0.005}
-                value={brushWidth}
-                onChange={(event) => setBrushWidth(Number(event.target.value))}
-                className="w-32 accent-primary"
-              />
-            </label>
+        <p
+          role="status"
+          aria-atomic="true"
+          className={
+            pendingSelection ? 'text-xs text-muted-foreground' : 'sr-only'
+          }
+        >
+          {selectionStatus}
+        </p>
+        {showSaveControl && (
+          <div
+            ref={selectionControls}
+            className="flex flex-wrap items-center gap-2 text-xs"
+          >
+            {showBrushControls && (
+              <label className="flex items-center gap-2">
+                {t('rendering:tools.brushSize')}
+                <input
+                  type="range"
+                  min={0.005}
+                  max={0.1}
+                  step={0.005}
+                  value={brushWidth}
+                  onChange={(event) =>
+                    setBrushWidth(Number(event.target.value))
+                  }
+                  className="w-32 accent-primary"
+                />
+              </label>
+            )}
             <Button
               size="xs"
-              disabled={strokes.length === 0 || busy}
-              onClick={() => saveRegion({ source: 'brush', strokes })}
+              focusableWhenDisabled
+              disabled={
+                pendingSelection
+                  ? savingRegion || !saveFailed
+                  : strokes.length === 0 || busy
+              }
+              loading={savingRegion}
+              onClick={() =>
+                saveRegion(pendingSelection ?? { source: 'brush', strokes })
+              }
             >
-              {t('rendering:tools.saveBrush')}
+              {t(
+                saveFailed
+                  ? 'rendering:tools.retrySelection'
+                  : 'rendering:tools.saveBrush'
+              )}
             </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              disabled={strokes.length === 0}
-              onClick={() => setStrokes([])}
-            >
-              {t('rendering:tools.clearBrush')}
-            </Button>
-          </div>
-        )}
-        {pendingSelection && (
-          <div className="flex flex-col items-start gap-2">
-            <p role="status" className="text-xs text-muted-foreground">
-              {savingRegion
-                ? t('rendering:tools.savingSelection')
-                : t('rendering:tools.pendingSelection')}
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
+            {showBrushControls && (
               <Button
                 size="xs"
-                loading={savingRegion}
-                disabled={savingRegion}
-                onClick={() => saveRegion(pendingSelection)}
+                variant="ghost"
+                disabled={strokes.length === 0}
+                onClick={() => setStrokes([])}
               >
-                {t('rendering:tools.retrySelection')}
+                {t('rendering:tools.clearBrush')}
               </Button>
+            )}
+            {saveFailed && pendingSelection && (
               <Button
                 size="xs"
                 variant="ghost"
                 disabled={savingRegion}
                 onClick={() => {
                   if (savingRegionRef.current) return;
-                  clearPendingSelection(pendingSelection);
+                  finishSelection(pendingSelection, 'idle');
                   props.onDiscardRegion?.();
                 }}
               >
                 {t('rendering:tools.discardSelection')}
               </Button>
-            </div>
+            )}
           </div>
         )}
         <Suspense
@@ -814,11 +865,46 @@ const EditorBody = (
           <h2 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
             {t('rendering:items.title')}
           </h2>
-          {props.items.length === 0 ? (
+          {itemsUnavailable?.type === 'loading' && (
+            <div
+              aria-busy="true"
+              aria-label={t('rendering:items.loading')}
+              role="group"
+              className="grid grid-cols-4 gap-2"
+            >
+              {[0, 1, 2, 3].map((column) => (
+                <div
+                  key={column}
+                  className="flex flex-col gap-1 rounded-lg border p-1"
+                  aria-hidden
+                >
+                  <Skeleton className="aspect-square w-full rounded-md" />
+                  <Skeleton className="h-4 w-full" />
+                </div>
+              ))}
+            </div>
+          )}
+          {itemsUnavailable?.type === 'error' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs text-muted-foreground">
+                {t('rendering:items.loadFailed')}
+              </p>
+              <Button
+                size="xs"
+                variant="secondary"
+                loading={itemsUnavailable.retrying}
+                onClick={() => void itemsUnavailable.retryAction()}
+              >
+                {t('rendering:items.retry')}
+              </Button>
+            </div>
+          )}
+          {!itemsUnavailable && props.items.length === 0 && (
             <p className="text-xs text-muted-foreground">
               {t('rendering:items.empty')}
             </p>
-          ) : (
+          )}
+          {props.items.length > 0 && (
             <ul className="grid grid-cols-4 gap-2">
               {props.items.map((item) => {
                 const placeable = item.kind !== 'swatch' && item.ready;

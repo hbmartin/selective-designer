@@ -29,8 +29,19 @@ export type MaskCleanupEligibility = {
   type: 'mask_eligible' | 'mask_protected' | 'mask_unknown';
 };
 
+export type RetainedMaskPublication =
+  | { type: 'publication_retained'; finalKey: string }
+  | { type: 'publication_missing' };
+
 export interface ManualMaskReservations {
   find(uploadKey: ObjectKey): Promise<ApplicationResult<ManualMaskLookup>>;
+  findRetainedPublication(
+    uploadKey: ObjectKey
+  ): Promise<ApplicationResult<RetainedMaskPublication>>;
+  compactExpired(input: {
+    before: number;
+    dryRun: boolean;
+  }): Promise<ApplicationResult<{ count: number; hasMore: boolean }>>;
   reserve(
     input: Omit<ManualMaskReservation, 'state' | 'expiresAt'>,
     now: Date

@@ -49,19 +49,42 @@ export async function publishManualMask(
   }>
 > {
   const store = deps.manualMasks;
+  const canReplay = (reservation: ManualMaskReservation) =>
+    reservation.state === 'published' &&
+    reservation.finalKey === region.maskKey &&
+    (reservation.expiresAt <= deps.clock.now() ||
+      sameSelection(reservation, selection));
+  const publicationConfirmed = async () => {
+    const latest = await store.find(selection.uploadKey);
+    if (latest.isError()) return false;
+    const outcome = latest.get();
+    if (outcome.type === 'reservation_found')
+      return canReplay(outcome.reservation);
+    const retained = await store.findRetainedPublication(selection.uploadKey);
+    if (retained.isError()) return false;
+    const publication = retained.get();
+    return (
+      publication.type === 'publication_retained' &&
+      publication.finalKey === region.maskKey
+    );
+  };
   const current = await store.find(selection.uploadKey);
   if (current.isError()) return Result.Error(current.getError());
   const initial = current.get();
   if (initial.type === 'reservation_found') {
+    if (canReplay(initial.reservation)) return published();
     if (!sameSelection(initial.reservation, selection)) return invalid();
-    if (initial.reservation.state === 'published') return published();
     if (initial.reservation.state === 'retired') return unowned();
   }
 
   const staged = await inspect();
-  if (staged.isError()) return Result.Error(staged.getError());
+  if (staged.isError())
+    return (await publicationConfirmed())
+      ? published()
+      : Result.Error(staged.getError());
   const mask = staged.get();
-  if (mask.type === 'mask_rejected') return invalid();
+  if (mask.type === 'mask_rejected')
+    return (await publicationConfirmed()) ? published() : invalid();
   const digest = await sha256(mask.bytes);
   const reserved =
     initial.type === 'reservation_found'
@@ -79,8 +102,8 @@ export async function publishManualMask(
   const outcome = reserved.get();
   if (outcome.type === 'reservation_missing') return unowned();
   const reservation = outcome.reservation;
+  if (canReplay(reservation)) return published();
   if (!sameSelection(reservation, selection)) return invalid();
-  if (reservation.state === 'published') return published();
   if (reservation.state === 'retired') return unowned();
   if (
     reservation.sha256 !== digest ||
@@ -126,15 +149,7 @@ export async function publishManualMask(
     deps.clock.now()
   );
   if (saved.isError()) {
-    const recovered = await store.find(selection.uploadKey);
-    if (recovered.isOk()) {
-      const found = recovered.get();
-      if (
-        found.type === 'reservation_found' &&
-        found.reservation.state === 'published'
-      )
-        return published();
-    }
+    if (await publicationConfirmed()) return published();
     return Result.Error(saved.getError());
   }
   return saved.get().type === 'mask_published' ? published() : unowned();

@@ -20,7 +20,17 @@ async function pageStep(input: ManualMaskCleanupPageInput) {
   );
 }
 
+async function compactExpiredStep(input: { before: number; dryRun: boolean }) {
+  'use step';
+  return unwrapStepResult(
+    await (await loadModule()).getManualMaskCleanup().compactExpired(input)
+  );
+}
+
 export async function manualMaskCleanupWorkflow() {
   'use workflow';
-  return runManualMaskSweep({ cutoff: cutoffStep, page: pageStep }, false);
+  return runManualMaskSweep(
+    { cutoff: cutoffStep, compactExpired: compactExpiredStep, page: pageStep },
+    false
+  );
 }

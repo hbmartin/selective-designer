@@ -192,6 +192,10 @@ const setup = (segmenter: Segmenter = createFakeSegmenter()) => {
     uploadIntentStore: intents.store,
     manualMasks: {
       find: vi.fn(),
+      findRetainedPublication: vi
+        .fn()
+        .mockResolvedValue(Result.Ok({ type: 'publication_missing' })),
+      compactExpired: vi.fn(),
       reserve: vi.fn(),
       publish: vi.fn(),
       expiredStage: vi.fn(),

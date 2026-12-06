@@ -54,6 +54,9 @@ _Avoid_: Parent image
 A selectable area of an image, made by the user or by a detection.
 _Avoid_: Mask, selection, segment
 
+**Region mask**:
+The image data that marks which pixels belong to a Region. A render recipe can retain the mask it used after the Region changes or is removed.
+
 **Detection**:
 A region found automatically by segmentation.
 _Avoid_: Auto-region

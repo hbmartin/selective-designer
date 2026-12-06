@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -50,8 +52,7 @@ export const region = pgTable(
 );
 
 /**
- * Publication records deliberately outlive Regions and upload intents. Carried
- * Regions and immutable render recipes can still refer to published masks.
+ * The selection and owner metadata needed to publish and replay within a grant.
  */
 export const manualMaskReservation = pgTable('manual_mask_reservation', {
   uploadKey: text('uploadKey').primaryKey(),
@@ -68,6 +69,23 @@ export const manualMaskReservation = pgTable('manual_mask_reservation', {
   expiresAt: timestamp('expiresAt', { precision: 3, mode: 'date' }).notNull(),
   state: text('state').$type<'reserved' | 'published' | 'retired'>().notNull(),
 });
+
+/** The keys still needed after an upload intent and its reservation expire. */
+export const manualMaskCleanupRecord = pgTable(
+  'manual_mask_cleanup_record',
+  {
+    uploadKey: text('uploadKey').primaryKey(),
+    expiresAt: timestamp('expiresAt', { precision: 3, mode: 'date' }).notNull(),
+    finalKey: text('finalKey').unique(),
+    state: text('state').$type<'staged' | 'published' | 'retired'>().notNull(),
+  },
+  (table) => [
+    check(
+      'manual_mask_cleanup_record_state',
+      sql`(${table.state} = 'staged' AND ${table.finalKey} IS NULL) OR (${table.state} IN ('published', 'retired') AND ${table.finalKey} IS NOT NULL)`
+    ),
+  ]
+);
 
 export type RegionRow = typeof region.$inferSelect;
 

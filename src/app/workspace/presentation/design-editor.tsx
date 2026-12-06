@@ -55,8 +55,10 @@ export const DesignEditor = (props: {
     { refreshIdleOnMount: false }
   );
   const regions = useQuery(regionsOptions);
-  // The regions prefetch is secondary and can settle after SSR has rendered.
-  const regionData = useHydrated() ? regions.data : undefined;
+  // Secondary prefetches can settle between the server render and hydration.
+  const hydrated = useHydrated();
+  const itemData = hydrated ? items.data : undefined;
+  const regionData = hydrated ? regions.data : undefined;
   const retryDetection = useMutation({
     ...segmentationQueries.retryDetection(),
     onSettled: () =>
@@ -86,7 +88,7 @@ export const DesignEditor = (props: {
     onSuccess: invalidateRegions,
   });
 
-  const editorItems: EditorItem[] = (items.data ?? []).map((item) => ({
+  const editorItems: EditorItem[] = (itemData ?? []).map((item) => ({
     id: item.id,
     name: item.name,
     kind: item.kind,
@@ -143,6 +145,17 @@ export const DesignEditor = (props: {
           allowOfflineLoopback={props.allowOfflineLoopback}
           guardNavigation={{ baseImageId: props.baseImageId }}
           items={editorItems}
+          itemsUnavailable={
+            itemData
+              ? undefined
+              : hydrated && items.isError
+                ? {
+                    type: 'error',
+                    retryAction: () => items.refetch(),
+                    retrying: items.isFetching,
+                  }
+                : { type: 'loading' }
+          }
           regions={editorRegions}
           header={
             <>

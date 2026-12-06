@@ -63,7 +63,12 @@ import {
   createUploadIntentStore,
 } from '@/modules/kernel/backend';
 import { createDbClient } from '@/modules/kernel/infrastructure/db/client';
-import { user as userTable } from '@/modules/kernel/infrastructure/db/schema';
+import {
+  manualMaskCleanupRecord,
+  manualMaskReservation,
+  uploadIntent,
+  user as userTable,
+} from '@/modules/kernel/infrastructure/db/schema';
 import {
   type BackgroundRemover,
   createMoodboardPipelineUseCases,
@@ -1220,6 +1225,7 @@ describe('atomic image and detection writes', () => {
     const objectStorage = createFakeObjectStorage();
     const now = ctx.kernel.clock.now();
     const expiresAt = new Date(now.getTime() + 1000);
+    let requestTime = now;
     const staged = okValue(toObjectKey('region-masks/staged-v2/staged.png'));
     const finalKey = okValue(toObjectKey('region-masks/manual-v2/staged.png'));
     const bytes = encode({
@@ -1284,6 +1290,7 @@ describe('atomic image and detection writes', () => {
       );
     const useCases = createSegmentationUseCases({
       ...ctx.kernel,
+      clock: { now: () => requestTime },
       objectStorage: objectStorage.storage,
       providerAccounting: createFakeProviderCallLog().accounting,
       regionRepository: repository,
@@ -1321,6 +1328,9 @@ describe('atomic image and detection writes', () => {
       reservations,
       now,
       expiresAt,
+      expire: () => {
+        requestTime = expiresAt;
+      },
       staged,
       finalKey,
       useCases,
@@ -1377,6 +1387,7 @@ describe('atomic image and detection writes', () => {
     expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
       'regions_created'
     );
+    expect(ctx.objectStorage.objects.has(ctx.staged)).toBe(false);
     expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
       'regions_created'
     );
@@ -1395,10 +1406,121 @@ describe('atomic image and detection writes', () => {
     ).toBe('mask_protected');
   });
 
+  it('replays a saved Region after its owner and selection metadata expire', async () => {
+    const ctx = await managedMask();
+    const { storage, objects } = ctx.objectStorage;
+    const stagedRead = storage.getObjectMetadata;
+    vi.spyOn(storage, 'getObjectMetadata').mockImplementationOnce(
+      async (key) => {
+        // A concurrent save can publish and remove staging after a retry
+        // observes an active upload but before it loads the staged object.
+        expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+          'regions_created'
+        );
+        return stagedRead(key);
+      }
+    );
+    expect(okValue(await ctx.useCases.createManual(ctx.request)).type).toBe(
+      'regions_created'
+    );
+    expect(objects.has(ctx.staged)).toBe(false);
+    expect(objects.has(ctx.finalKey)).toBe(true);
+    const retry = { ...ctx.request, label: 'Changed label' };
+    expect(okValue(await ctx.useCases.createManual(retry)).type).toBe(
+      'region_invalid'
+    );
+    ctx.expire();
+    expect(okValue(await ctx.useCases.createManual(retry)).type).toBe(
+      'regions_created'
+    );
+    expect(
+      okValue(
+        await ctx.reservations.compactExpired({
+          before: ctx.expiresAt.getTime(),
+          dryRun: false,
+        })
+      )
+    ).toEqual({ count: 1, hasMore: false });
+    expect(await database.db.select().from(manualMaskReservation)).toEqual([]);
+    expect(await database.db.select().from(uploadIntent)).toEqual([]);
+    expect(await database.db.select().from(manualMaskCleanupRecord)).toEqual([
+      {
+        uploadKey: ctx.staged,
+        finalKey: ctx.finalKey,
+        expiresAt: ctx.expiresAt,
+        state: 'published',
+      },
+    ]);
+    expect(okValue(await ctx.useCases.createManual(retry)).type).toBe(
+      'regions_created'
+    );
+    expect(
+      okValue(
+        await ctx.useCases.createManual({
+          ...retry,
+          imageId: image('other').id,
+        })
+      ).type
+    ).toBe('region_upload_unowned');
+    expect(
+      okValue(
+        await ctx.useCases.createManual({
+          ...retry,
+          currentUserId: okValue(toUserId('other')),
+        })
+      ).type
+    ).toBe('image_not_found');
+    expect(
+      okValue(await ctx.repository.listByImage(ctx.region.imageId)).regions
+    ).toHaveLength(1);
+    okValue(await ctx.repository.remove(ctx.region.id));
+    expect(
+      okValue(
+        await ctx.reservations.retire({
+          key: ctx.finalKey,
+          before: ctx.expiresAt.getTime(),
+          dryRun: false,
+        })
+      ).type
+    ).toBe('mask_protected');
+    expect(okValue(await ctx.useCases.createManual(retry)).type).toBe(
+      'region_upload_unowned'
+    );
+  });
+
   it('rescans late masks and only deletes from managed prefixes with durable eligibility', async () => {
     const ctx = await managedMask();
-    okValue(await ctx.reserve());
+    const reserved = okValue(await ctx.reserve());
+    if (reserved.type !== 'reservation_found')
+      throw new Error('Expected a reservation');
     const { objects, storage } = ctx.objectStorage;
+    const missing = okValue(
+      toObjectKey('region-masks/staged-v2/no-upload.png')
+    );
+    for (const key of [
+      missing,
+      okValue(toObjectKey('region-masks/legacy.png')),
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- a PGlite fixture uses one session.
+      okValue(
+        await ctx.grant.remember({
+          objectKey: key,
+          userId: ownerId,
+          purpose: 'region_mask',
+          expiresAt: ctx.expiresAt,
+          contentType: 'image/png',
+        })
+      );
+    }
+    await database.db.insert(uploadIntent).values(
+      Array.from({ length: 100 }, (_, index) => ({
+        objectKey: `region-masks/staged-v2/expired-grant-${index}.png`,
+        userId: ownerId,
+        purpose: 'region_mask',
+        expiresAt: ctx.expiresAt,
+        contentType: 'image/png',
+      }))
+    );
     const old = 'region-masks/manual/manual-staged/old.png';
     const unknown = 'region-masks/manual-v2/unknown.png';
     objects.set(old, ctx.stored);
@@ -1416,11 +1538,14 @@ describe('atomic image and detection writes', () => {
       runManualMaskSweep(
         {
           cutoff: async () => cleanup.cutoff(),
+          compactExpired: async (input) =>
+            okValue(await cleanup.compactExpired(input)),
           page: async (input) => okValue(await cleanup.page(input)),
         },
         dryRun
       );
     expect(await run(true)).toMatchObject({
+      expiredGrants: 102,
       completed: 2,
       unknown: 101,
       failed: 0,
@@ -1439,28 +1564,45 @@ describe('atomic image and detection writes', () => {
         })
       )
     );
-    expect(await run(false)).toMatchObject({ completed: 1, failed: 1 });
-    expect(await run(false)).toMatchObject({ completed: 1, failed: 0 });
+    expect(await run(false)).toMatchObject({
+      expiredGrants: 102,
+      completed: 1,
+      failed: 1,
+    });
+    expect(await run(false)).toMatchObject({
+      expiredGrants: 0,
+      completed: 1,
+      failed: 0,
+    });
     expect(objects.has(ctx.staged)).toBe(false);
     expect(objects.has(ctx.finalKey)).toBe(false);
 
     objects.set(ctx.finalKey, ctx.stored);
     objects.set(ctx.staged, ctx.stored);
-    expect(await run(false)).toMatchObject({ completed: 2, failed: 0 });
+    objects.set(missing, ctx.stored);
+    expect(await run(false)).toMatchObject({ completed: 3, failed: 0 });
     expect(objects.has(old)).toBe(true);
     expect(objects.has(unknown)).toBe(true);
-    const retired = okValue(await ctx.reservations.find(ctx.staged));
-    expect(retired).toMatchObject({ reservation: { state: 'retired' } });
-    if (retired.type !== 'reservation_found')
-      throw new Error('Expected a reservation');
+    expect(okValue(await ctx.reservations.find(ctx.staged)).type).toBe(
+      'reservation_missing'
+    );
+    expect(
+      await database.db
+        .select({ objectKey: uploadIntent.objectKey })
+        .from(uploadIntent)
+    ).toEqual([{ objectKey: 'region-masks/legacy.png' }]);
     expect(
       okValue(
-        await ctx.reservations.publish(retired.reservation, ctx.region, ctx.now)
+        await ctx.reservations.publish(
+          reserved.reservation,
+          ctx.region,
+          ctx.now
+        )
       ).type
     ).toBe('reservation_missing');
   });
 
-  it.skipIf(!nativeUrl).each(['publish', 'retire'] as const)(
+  it.skipIf(!nativeUrl).each(['publish', 'retire', 'compact'] as const)(
     'serializes a competing reservation decision when %s locks the grant first',
     async (first) => {
       const ctx = await managedMask();
@@ -1496,9 +1638,13 @@ describe('atomic image and detection writes', () => {
                 okValue(await leading.publish(reservation, ctx.region, ctx.now))
                   .type
               ).toBe('mask_published');
-            else
+            else if (first === 'retire')
               expect(okValue(await leading.retire(retirement)).type).toBe(
                 'mask_eligible'
+              );
+            else
+              expect(okValue(await leading.compactExpired(retirement))).toEqual(
+                { count: 1, hasMore: false }
               );
           },
           submissions: [
@@ -1608,6 +1754,8 @@ describe('atomic image and detection writes', () => {
         },
         manualMasks: {
           find: vi.fn(),
+          findRetainedPublication: vi.fn(),
+          compactExpired: vi.fn(),
           reserve: vi.fn(),
           publish: vi.fn(),
           expiredStage: vi.fn(),

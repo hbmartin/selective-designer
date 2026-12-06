@@ -41,7 +41,11 @@ it('keeps the database through a temporary command and shuts down on final relea
   }>[] = [];
   const url = `postgres://local@127.0.0.1:${database.port}/postgres`;
   const script = path.join(fixture, 'scripts', 'local-database.mjs');
-  const spawnCli = (args: string[], databaseUrl = url) => {
+  const spawnCli = (
+    args: string[],
+    databaseUrl = url,
+    env: NodeJS.ProcessEnv = {}
+  ) => {
     const child = spawn(process.execPath, [script, ...args], {
       cwd: fixture,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -49,6 +53,7 @@ it('keeps the database through a temporary command and shuts down on final relea
         ...process.env,
         DATABASE_URL: databaseUrl,
         DATABASE_MIGRATION_URL: '',
+        ...env,
       },
     });
     children.push(child);
@@ -75,6 +80,7 @@ it('keeps the database through a temporary command and shuts down on final relea
     '-e',
     "console.log('lease child ready'); process.stdin.resume();",
   ];
+  const ownerLog = path.join(fixture, '.local-database', 'owner.log');
   try {
     const lib = path.join(fixture, 'scripts', 'lib');
     await mkdir(lib, { recursive: true });
@@ -95,7 +101,14 @@ it('keeps the database through a temporary command and shuts down on final relea
       ),
       writeFile(
         path.join(fixture, 'run-jiti.js'),
-        '// No migrations or seed needed for this lifecycle test.\n'
+        `if (process.argv[2].endsWith('migrate-cli.ts')) {
+          console.error('fixture migration started');
+          if (process.env.FIXTURE_MIGRATION_FAIL === '1') {
+            console.error('fixture SQL error');
+            process.exit(7);
+          }
+          setTimeout(() => {}, 1000);
+        }`
       ),
     ]);
     const [target, owner] = await Promise.all([
@@ -117,14 +130,26 @@ it('keeps the database through a temporary command and shuts down on final relea
       ),
     ]);
 
+    const interrupted = spawnCli(['run', ...hold]);
+    await expect
+      .poll(() => readFile(ownerLog, 'utf8').catch(() => ''), {
+        timeout: 10_000,
+      })
+      .toContain('fixture migration started');
+    interrupted.child.kill('SIGTERM');
+    expect(await interrupted.finished).toMatchObject({ signal: 'SIGTERM' });
+
     const temporary = spawnCli(['run', ...hold]);
+    const dev = spawnCli(['serve']);
     await expect
       .poll(temporary.output, { timeout: 10_000 })
       .toContain('lease child ready');
-    const dev = spawnCli(['serve']);
     const app = spawnCli(['run-ready', ...hold]);
     await expect.poll(dev.output).toContain('Ready on');
     await expect.poll(app.output).toContain('lease child ready');
+    expect(
+      (await readFile(ownerLog, 'utf8')).match(/fixture migration started/gu)
+    ).toHaveLength(1);
 
     temporary.child.kill('SIGTERM');
     expect(await temporary.finished).toMatchObject({ code: 143 });
@@ -141,6 +166,14 @@ it('keeps the database through a temporary command and shuts down on final relea
     );
     app.child.kill('SIGTERM');
     expect(await app.finished).toMatchObject({ code: 143 });
+    const broken = spawnCli(['serve'], url, { FIXTURE_MIGRATION_FAIL: '1' });
+    expect(await broken.finished).toMatchObject({ code: 1 });
+    expect(broken.output()).toContain(ownerLog);
+    expect(await readFile(ownerLog, 'utf8')).toContain('fixture SQL error');
+    expect(await readFile(ownerLog + '.1', 'utf8')).toContain('Ready.');
+    await expect(
+      requireUnusedDatabasePort(ownership.port)
+    ).resolves.toBeUndefined();
     expect(await spawnCli(['reset']).finished).toMatchObject({ code: 0 });
     await expect(
       requireUnusedDatabasePort(database.port)

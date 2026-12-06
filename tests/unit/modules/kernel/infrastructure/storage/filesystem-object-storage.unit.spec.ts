@@ -1,7 +1,8 @@
 import { Result } from '@bloodyowl/boxed';
 import { okValue } from '@tests/support/result';
 import { makeTestSecret } from '@tests/support/test-secrets';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -79,6 +80,65 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllGlobals();
   await rm(parent, { recursive: true, force: true });
+});
+
+describe('object key listing', () => {
+  it.each(['missing newline', 'broken JSON\n', '{}\n'])(
+    'advances past an object with a malformed header (%j)',
+    async (invalidHeader) => {
+      const storage = createStorage();
+      const prefix = 'region-masks/staged-v2/';
+      const names = ['broken', 'good']
+        .map((id) => {
+          const key = prefix + id + '.png';
+          return { key, hash: createHash('sha256').update(key).digest('hex') };
+        })
+        .sort((a, b) => a.hash.localeCompare(b.hash));
+      const [broken, good] = names;
+      if (!broken || !good) throw new Error('Missing fixture key');
+      const shard = path.join(directory, 'objects', broken.hash.slice(0, 2));
+      await mkdir(shard, { recursive: true });
+      await writeFile(path.join(shard, broken.hash), invalidHeader);
+      okValue(
+        await storage.putObject({
+          objectKey: good.key,
+          contentType: 'image/png',
+          body: Uint8Array.of(1),
+        })
+      );
+      const first = okValue(await storage.listObjectKeys({ prefix, limit: 1 }));
+      expect(first).toEqual({
+        keys: [],
+        malformed: 1,
+        nextCursor: `${broken.hash.slice(0, 2)}/${broken.hash}`,
+      });
+      expect(
+        okValue(
+          await storage.listObjectKeys({
+            prefix,
+            cursor: first.nextCursor,
+            limit: 1,
+          })
+        ).keys
+      ).toEqual([good.key]);
+      expect((await storage.getObjectMetadata(broken.key)).isError()).toBe(
+        true
+      );
+      expect((await storage.getObjectBytes(broken.key)).isError()).toBe(true);
+    }
+  );
+
+  it('reports directory I/O errors', async () => {
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, 'objects'), '');
+    const result = await createStorage().listObjectKeys({
+      prefix: 'uploads/',
+      limit: 1,
+    });
+    expect(result.isError() && result.getError().code).toBe(
+      'OBJECT_STORAGE_LIST_FAILED'
+    );
+  });
 });
 
 describe('signed read URLs', () => {
