@@ -46,6 +46,14 @@ test.describe('Protected route navigation as manager', () => {
       { waitUntil: 'commit' }
     );
 
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+
     // User rows, not the "New user" action.
     const userLink = page
       .locator('a[href^="/manager/users/"]:not([href="/manager/users/new"])')
@@ -74,6 +82,13 @@ test.describe('Protected route navigation as manager', () => {
 
     await expect(page.getByText(ADMIN_EMAIL).first()).toBeVisible();
 
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
     await page.reload({ waitUntil: 'commit' });
 
     await expect(page).toHaveURL(new RegExp(`${deepLink}/?$`));
@@ -102,6 +117,13 @@ test.describe('Protected route navigation as manager', () => {
       page.getByText(`1 results for "${ADMIN_EMAIL}"`)
     ).toBeVisible();
 
+    await expect(page.getByTestId('layout-manager')).toHaveAttribute(
+      'data-hydrated',
+      'true'
+    );
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
     await page.reload({ waitUntil: 'commit' });
 
     await expect(page).toHaveURL(

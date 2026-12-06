@@ -8,7 +8,7 @@ import type { InlineConfig, Logger, ViteDevServer } from 'vite';
 
 import { configureE2EDatabase } from './e2e-database-config';
 import { createE2ERestartCancellation } from './e2e-restart-cancellation';
-import { configureE2EStorage, resetE2EStorage } from './e2e-storage-config';
+import { claimE2EStorage, configureE2EStorage } from './e2e-storage-config';
 import { createE2ETerminal, flushE2EOutput } from './e2e-terminal';
 import { inViteLifecycleHook } from './vite-close-hook';
 import { createOwnedViteConfig } from './vite-owned-config';
@@ -121,6 +121,7 @@ async function startOwnedWebserver(
   const config = configureE2EDatabase();
   const storage = configureE2EStorage();
   const terminal = commandTerminal ?? createE2ETerminal();
+  let releaseStorage: (() => void) | undefined;
   let database: PGlite | undefined;
   let socket: PGLiteSocketServer | undefined;
   let vite: ViteDevServer | undefined;
@@ -237,7 +238,11 @@ async function startOwnedWebserver(
       try {
         await socket?.stop();
       } finally {
-        await database?.close();
+        try {
+          await database?.close();
+        } finally {
+          releaseStorage?.();
+        }
       }
     })();
     return databaseCleanup;
@@ -830,7 +835,7 @@ async function startOwnedWebserver(
   process.on('SIGINT', onSigint);
   process.on('SIGTERM', onSigterm);
   try {
-    resetE2EStorage(storage.directory);
+    releaseStorage = claimE2EStorage(storage.directory);
     database = new PGlite('memory://');
     await acquire(database.waitReady, () => {});
     socket = new PGLiteSocketServer({

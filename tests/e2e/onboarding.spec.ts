@@ -57,20 +57,32 @@ for (const role of ['admin', 'user'] as const) {
       await page.screenshot({
         path: testInfo.outputPath(`onboarding-${role}.png`),
         fullPage: true,
+        caret: 'initial',
       });
       await page.getByLabel('What is your name?').fill('Completed User');
       await page.getByRole('button', { name: 'Continue', exact: true }).click();
       await expect(page).toHaveURL(/\/app\/designs$/);
-      await expect(page.getByTestId('layout-app')).toBeVisible();
+      await expect(page.getByTestId('layout-app')).toHaveAttribute(
+        'data-hydrated',
+        'true'
+      );
       const currentSession = (await page.context().cookies()).find(
         (cookie) => cookie.name === originalSession?.name
       );
       expect(currentSession?.value).toBe(originalSession?.value);
+      await page.evaluate(async () => {
+        await document.fonts.ready;
+      });
       await page.reload();
       await expect(page).toHaveURL(/\/app\/designs$/);
+      await expect(page.getByTestId('layout-app')).toHaveAttribute(
+        'data-hydrated',
+        'true'
+      );
       await page.screenshot({
         path: testInfo.outputPath(`designs-${role}.png`),
         fullPage: true,
+        caret: 'initial',
       });
     } finally {
       await db.delete(userTable).where(eq(userTable.email, email));

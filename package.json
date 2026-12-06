@@ -34,7 +34,7 @@
     "postinstall": "pnpm gen:build-info",
     "prepare": "pnpm lefthook install",
     "dev": "run-p env dev:*",
-    "dev:app": "pnpm gen:build-info && dotenv -- node scripts/local-database.mjs wait && vite dev",
+    "dev:app": "pnpm gen:build-info && dotenv -- node scripts/local-database.mjs run-ready -- vite dev",
     "dev:db": "dotenv -- node scripts/local-database.mjs serve",
     "build": "cross-env NODE_ENV=production run-p env gen:build-info && vite build",
     "build:vercel": "node scripts/build-vercel.mjs",
