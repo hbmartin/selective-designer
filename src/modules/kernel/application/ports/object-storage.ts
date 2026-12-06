@@ -107,6 +107,8 @@ export type ObjectCopyNewOutcome =
 
 export type ObjectKeyPage = {
   keys: string[];
+  /** Candidates skipped because their stored metadata could not be read. */
+  malformed?: number;
   /** Opaque cursor. A page with no matching keys can still advance. */
   nextCursor?: string;
 };

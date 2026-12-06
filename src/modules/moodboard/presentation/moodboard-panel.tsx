@@ -16,6 +16,7 @@ import { useHydrated } from '@/platform/hooks/use-hydrated';
 import { Badge } from '@/platform/components/ui/badge';
 import { Button } from '@/platform/components/ui/button';
 import { EmptyState } from '@/platform/components/ui/empty-state';
+import { Skeleton } from '@/platform/components/ui/skeleton';
 import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
@@ -155,7 +156,9 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   });
   // The secondary prefetch can reach the browser after the server rendered
   // the panel. Keep that data out of the initial hydration render.
-  const items = useHydrated() ? itemsQuery.data : undefined;
+  const hydrated = useHydrated();
+  const items = hydrated ? itemsQuery.data : undefined;
+  const loadFailed = hydrated && !items && itemsQuery.isError;
   const groups = groupByCategory(items ?? []);
 
   return (
@@ -174,7 +177,44 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           </Button>
         </ItemFormDialog>
       </div>
-      {items && itemsQuery.isSuccess && groups.length === 0 && (
+      {!items && !loadFailed && (
+        <div
+          role="group"
+          aria-busy="true"
+          aria-label={t('moodboard:panel.loading')}
+          className="flex flex-col gap-2"
+        >
+          <Skeleton className="h-4 w-20" />
+          <div className="grid grid-cols-2 gap-2" aria-hidden>
+            {[0, 1].map((column) => (
+              <div
+                key={column}
+                className="flex flex-col gap-1.5 rounded-lg border p-2"
+              >
+                <Skeleton className="aspect-square w-full rounded-md" />
+                <Skeleton className="h-4 w-3/4" />
+                <Skeleton className="h-6 w-12" />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      {loadFailed && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-sm text-muted-foreground">
+            {t('moodboard:panel.loadFailed')}
+          </p>
+          <Button
+            size="sm"
+            variant="secondary"
+            loading={itemsQuery.isFetching}
+            onClick={() => void itemsQuery.refetch()}
+          >
+            {t('moodboard:panel.retry')}
+          </Button>
+        </div>
+      )}
+      {items && groups.length === 0 && (
         <EmptyState
           size="sm"
           icon={<PackageIcon />}

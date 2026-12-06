@@ -2,15 +2,22 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { okValue } from '@tests/support/result';
 import { page } from '@tests/utils';
 import type { ReactNode } from 'react';
+import { hydrateRoot } from 'react-dom/client';
+import { renderToString } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
 import { DesignEditor } from '@/app/workspace/presentation/design-editor';
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
+import type { RenderingEditorProps } from '@/modules/rendering/presentation';
 import { segmentationQueries } from '@/modules/segmentation/client';
 import { Route } from '@/routes/app/designs/$designId/edit';
 
-const rpc = vi.hoisted(() => ({ regionsGet: vi.fn(), retry: vi.fn() }));
+const rpc = vi.hoisted(() => ({
+  regionsGet: vi.fn(),
+  retry: vi.fn(),
+  items: vi.fn(),
+}));
 vi.mock('@/modules/segmentation/client', async () => {
   const { createSegmentationQueries } =
     await import('@/modules/segmentation/presentation/queries');
@@ -57,7 +64,7 @@ vi.mock('@/modules/moodboard/client', () => ({
     byDesign: () => ({
       queryKey: ['items'],
       staleTime: Infinity,
-      queryFn: async () => [],
+      queryFn: async () => (await rpc.items()) ?? [],
     }),
   },
 }));
@@ -75,8 +82,27 @@ vi.mock('@/app/workspace/presentation', async () => ({
     .DesignEditor,
 }));
 vi.mock('@/modules/rendering/presentation', () => ({
-  RenderingEditor: ({ header }: { header: ReactNode }) => (
-    <section>{header}</section>
+  RenderingEditor: ({
+    header,
+    items,
+    itemsUnavailable,
+  }: RenderingEditorProps) => (
+    <section>
+      {header}
+      <ul data-testid="item-palette" data-unavailable={itemsUnavailable?.type}>
+        {items.map(({ id, name }) => (
+          <li key={id}>{name}</li>
+        ))}
+      </ul>
+      {itemsUnavailable?.type === 'error' && (
+        <button
+          type="button"
+          onClick={() => void itemsUnavailable.retryAction()}
+        >
+          Retry mood board
+        </button>
+      )}
+    </section>
   ),
 }));
 vi.mock('@/platform/components/page-layout', () => ({
@@ -118,16 +144,90 @@ const enterEditor = async (client: QueryClient) => {
     cause: 'enter',
   } as never);
 };
-const mountEditor = (client: QueryClient) =>
-  render(
-    <QueryClientProvider client={client}>
-      <DesignEditor
-        designId={okValue(toDesignId('design'))}
-        sourceImageId={input.imageId}
-        baseImageId={input.imageId}
-      />
-    </QueryClientProvider>
+const editor = (client: QueryClient) => (
+  <QueryClientProvider client={client}>
+    <DesignEditor
+      designId={okValue(toDesignId('design'))}
+      sourceImageId={input.imageId}
+      baseImageId={input.imageId}
+    />
+  </QueryClientProvider>
+);
+const mountEditor = (client: QueryClient) => render(editor(client));
+
+const seededItem = {
+  id: 'chair',
+  name: 'Seeded chair',
+  kind: 'product',
+  category: 'Chairs',
+  photoUrl: '/chair.png',
+  currentVersion: {
+    photo: { width: 100, height: 50 },
+    cutoutStatus: 'ready',
+  },
+};
+
+it('hydrates a direct editor load when items arrive after the server render', async () => {
+  const server = new QueryClient();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(server, client);
+  rpc.regionsGet.mockResolvedValue({
+    regions: [],
+    detection: { type: 'idle', omissions: [] },
+  });
+  await enterEditor(server);
+  client.setQueryData(['design'], server.getQueryData(['design']));
+  server.removeQueries({ queryKey: ['items'] });
+  const html = renderToString(editor(server));
+  expect(html).toContain('data-unavailable="loading"');
+  expect(html).not.toContain('Seeded chair');
+  client.setQueryData(['items'], [seededItem]);
+
+  const container = document.createElement('div');
+  container.append(
+    ...new DOMParser().parseFromString(html, 'text/html').body.childNodes
   );
+  document.body.append(container);
+  const recoverable = vi.fn();
+  const root = hydrateRoot(container, editor(client), {
+    onRecoverableError: recoverable,
+  });
+  try {
+    await expect
+      .poll(
+        () =>
+          container.querySelector('[data-testid="item-palette"]')?.textContent
+      )
+      .toBe('Seeded chair');
+    expect(recoverable).not.toHaveBeenCalled();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+it('offers a local retry after an initial mood board read fails', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  clients.push(client);
+  rpc.regionsGet.mockResolvedValue({
+    regions: [],
+    detection: { type: 'idle', omissions: [] },
+  });
+  rpc.items
+    .mockRejectedValueOnce(new Error('Items unavailable'))
+    .mockResolvedValueOnce([seededItem]);
+  mountEditor(client);
+  const retry = page.getByRole('button', { name: 'Retry mood board' });
+  await expect.element(retry).toBeVisible();
+  await retry.click();
+  await expect
+    .element(page.getByTestId('item-palette'))
+    .toHaveTextContent('Seeded chair');
+});
 
 it.each([
   { timing: 'completed', type: 'idle' },

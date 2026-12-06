@@ -1,5 +1,5 @@
 import { Result } from '@bloodyowl/boxed';
-import { and, eq } from 'drizzle-orm';
+import { and, count, eq, inArray, lte, sql } from 'drizzle-orm';
 
 import {
   AppError,
@@ -9,6 +9,7 @@ import {
   type TransactionRunner,
 } from '@/modules/kernel';
 import { createUploadIntentStore } from '@/modules/kernel/backend';
+import { REGION_MASK_STAGING_PREFIX } from '@/modules/kernel/domain/upload-policy';
 import { uploadIntent } from '@/modules/kernel/infrastructure/db/schema/upload-intent';
 import type {
   DbLike,
@@ -16,12 +17,21 @@ import type {
 } from '@/modules/kernel/infrastructure/db/types';
 
 import { createRegionRepository } from './region-repository-drizzle';
-import { manualMaskReservation as reservationTable } from './schema';
+import {
+  manualMaskCleanupRecord as cleanupTable,
+  manualMaskReservation as reservationTable,
+} from './schema';
 import type {
   ManualMaskLookup,
   ManualMaskReservations,
   MaskCleanupEligibility,
 } from '../../application/ports/manual-mask-reservations';
+import {
+  MANUAL_MASK_FILENAME,
+  MANUAL_MASK_PREFIX,
+} from '../../domain/manual-mask-keys';
+
+const COMPACTION_BATCH_SIZE = 100;
 
 const maskPersistenceError = (cause: unknown) =>
   new AppError({
@@ -73,6 +83,36 @@ const lockGrant = async (db: DbTransaction, key: string) => {
   return grant;
 };
 
+const expiredManagedGrants = (before: number) =>
+  and(
+    eq(uploadIntent.purpose, 'region_mask'),
+    lte(uploadIntent.expiresAt, new Date(before)),
+    sql<boolean>`${uploadIntent.objectKey} ~ ${`^${REGION_MASK_STAGING_PREFIX}${MANUAL_MASK_FILENAME}$`}`
+  );
+
+const retainedRecord = (
+  grant: typeof uploadIntent.$inferSelect,
+  reservation: typeof reservationTable.$inferSelect | undefined
+): typeof cleanupTable.$inferInsert => {
+  const key = {
+    uploadKey: grant.objectKey,
+    expiresAt: grant.expiresAt,
+  };
+  const filename = grant.objectKey.slice(REGION_MASK_STAGING_PREFIX.length);
+  if (
+    !reservation ||
+    reservation.userId !== grant.userId ||
+    reservation.expiresAt.getTime() !== grant.expiresAt.getTime() ||
+    reservation.finalKey !== `${MANUAL_MASK_PREFIX}${filename}`
+  )
+    return { ...key, state: 'staged' };
+  return {
+    ...key,
+    finalKey: reservation.finalKey,
+    state: reservation.state === 'published' ? 'published' : 'retired',
+  };
+};
+
 export function createManualMaskReservations(
   database: DbLike,
   transactions: TransactionRunner<DbTransaction>
@@ -85,6 +125,83 @@ export function createManualMaskReservations(
           .from(reservationTable)
           .where(eq(reservationTable.uploadKey, uploadKey));
         return lookup(row);
+      } catch (error) {
+        return Result.Error(maskPersistenceError(error));
+      }
+    },
+
+    async findRetainedPublication(uploadKey) {
+      try {
+        const [record] = await database
+          .select({ finalKey: cleanupTable.finalKey })
+          .from(cleanupTable)
+          .where(
+            and(
+              eq(cleanupTable.uploadKey, uploadKey),
+              eq(cleanupTable.state, 'published')
+            )
+          );
+        return Result.Ok(
+          record?.finalKey
+            ? { type: 'publication_retained', finalKey: record.finalKey }
+            : { type: 'publication_missing' }
+        );
+      } catch (error) {
+        return Result.Error(maskPersistenceError(error));
+      }
+    },
+
+    async compactExpired({ before, dryRun }) {
+      try {
+        const expired = expiredManagedGrants(before);
+        if (dryRun) {
+          const [summary] = await database
+            .select({ count: count() })
+            .from(uploadIntent)
+            .where(expired);
+          return Result.Ok({ count: summary?.count ?? 0, hasMore: false });
+        }
+        return await transactions.run(async (db) => {
+          // Publication takes the same locks in this order. Delete the intent
+          // only after storing the key evidence a later sweep needs.
+          const grants = await db
+            .select()
+            .from(uploadIntent)
+            .where(expired)
+            .orderBy(uploadIntent.expiresAt, uploadIntent.objectKey)
+            .limit(COMPACTION_BATCH_SIZE)
+            .for('update');
+          if (!grants.length) return Result.Ok({ count: 0, hasMore: false });
+          const keys = grants.map((grant) => grant.objectKey);
+          const reservations = await db
+            .select()
+            .from(reservationTable)
+            .where(inArray(reservationTable.uploadKey, keys))
+            .for('update');
+          const byKey = new Map(
+            reservations.map((reservation) => [
+              reservation.uploadKey,
+              reservation,
+            ])
+          );
+          await db
+            .insert(cleanupTable)
+            .values(
+              grants.map((grant) =>
+                retainedRecord(grant, byKey.get(grant.objectKey))
+              )
+            );
+          await db
+            .delete(reservationTable)
+            .where(inArray(reservationTable.uploadKey, keys));
+          await db
+            .delete(uploadIntent)
+            .where(inArray(uploadIntent.objectKey, keys));
+          return Result.Ok({
+            count: grants.length,
+            hasMore: grants.length === COMPACTION_BATCH_SIZE,
+          });
+        });
       } catch (error) {
         return Result.Error(maskPersistenceError(error));
       }
@@ -168,9 +285,15 @@ export function createManualMaskReservations(
           .select({ expiresAt: uploadIntent.expiresAt })
           .from(uploadIntent)
           .where(regionGrant(key));
-        if (!grant) return eligibility('mask_unknown');
+        const [record] = grant
+          ? [grant]
+          : await database
+              .select({ expiresAt: cleanupTable.expiresAt })
+              .from(cleanupTable)
+              .where(eq(cleanupTable.uploadKey, key));
+        if (!record) return eligibility('mask_unknown');
         return eligibility(
-          grant.expiresAt.getTime() <= before
+          record.expiresAt.getTime() <= before
             ? 'mask_eligible'
             : 'mask_protected'
         );
@@ -186,14 +309,30 @@ export function createManualMaskReservations(
             .select({ uploadKey: reservationTable.uploadKey })
             .from(reservationTable)
             .where(eq(reservationTable.finalKey, key));
-          if (!owner) return eligibility('mask_unknown');
-          const grant = await lockGrant(db, owner.uploadKey);
+          const grant = owner
+            ? await lockGrant(db, owner.uploadKey)
+            : undefined;
+          if (!grant) {
+            const [record] = await db
+              .select({
+                expiresAt: cleanupTable.expiresAt,
+                state: cleanupTable.state,
+              })
+              .from(cleanupTable)
+              .where(eq(cleanupTable.finalKey, key));
+            if (!record) return eligibility('mask_unknown');
+            return eligibility(
+              record.state === 'retired' && record.expiresAt.getTime() <= before
+                ? 'mask_eligible'
+                : 'mask_protected'
+            );
+          }
           const [row] = await db
             .select()
             .from(reservationTable)
             .where(eq(reservationTable.finalKey, key))
             .for('update');
-          if (!grant || !row || grant.userId !== row.userId)
+          if (!row || grant.userId !== row.userId)
             return eligibility('mask_unknown');
           if (
             !['reserved', 'retired'].includes(row.state) ||
@@ -206,7 +345,7 @@ export function createManualMaskReservations(
             await db
               .update(reservationTable)
               .set({ state: 'retired' })
-              .where(eq(reservationTable.uploadKey, owner.uploadKey));
+              .where(eq(reservationTable.uploadKey, row.uploadKey));
           }
           return eligibility('mask_eligible');
         });

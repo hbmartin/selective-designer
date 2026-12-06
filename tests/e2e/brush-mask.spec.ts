@@ -26,6 +26,10 @@ test('retries a saved brush selection after losing the reply', async ({
       .poll(() => Array.from(inFlight, (request) => request.resourceType()))
       .toEqual([]);
   let uploads = 0;
+  let firstReply:
+    | { ok: boolean; status: number }
+    | { error: string }
+    | undefined;
   const submittedMasks: string[] = [];
   page.on('request', (request) => {
     if (
@@ -51,14 +55,25 @@ test('retries a saved brush selection after losing the reply', async ({
     }
 
     // Preserve the server commit while the editor receives an unreadable reply.
-    const saved = await route.fetch();
-    expect(saved.ok()).toBe(true);
-    await saved.dispose();
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: '{',
+    const saved = await route.fetch().catch(async (error: unknown) => {
+      firstReply = { error: String(error) };
+      await route.abort();
     });
+    if (!saved) return;
+    try {
+      firstReply = { ok: saved.ok(), status: saved.status() };
+      if (!saved.ok()) {
+        await route.fulfill({ response: saved });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: '{',
+      });
+    } finally {
+      await saved.dispose();
+    }
   });
 
   await page.goto(`${designUrl}/edit`);
@@ -77,6 +92,9 @@ test('retries a saved brush selection after losing the reply', async ({
     position: { x: bounds.width / 2, y: bounds.height / 2 },
   });
   await page.getByRole('button', { name: 'Save brushed region' }).click();
+  await expect
+    .poll(() => firstReply, { message: 'Original Region save response' })
+    .toMatchObject({ ok: true });
   const retry = page.getByRole('button', { name: 'Retry saving selection' });
   const discard = page.getByRole('button', { name: 'Discard selection' });
   await expect(retry).toBeEnabled();

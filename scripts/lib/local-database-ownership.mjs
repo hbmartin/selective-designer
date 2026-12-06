@@ -15,7 +15,11 @@ const PROTOCOL_VERSION = 2;
 export const checkoutIdentity = (root) =>
   createHash('sha256').update(realpathSync(root)).digest('hex');
 
-export async function claimLocalDatabase(checkout, port = OWNERSHIP_PORT) {
+export async function claimLocalDatabase(
+  checkout,
+  port = OWNERSHIP_PORT,
+  reportError = (message) => console.error('[local-database]', message)
+) {
   let state = 'starting';
   let initialLease;
   let stopDatabase;
@@ -75,10 +79,7 @@ export async function claimLocalDatabase(checkout, port = OWNERSHIP_PORT) {
           if (socket !== released) socket.destroy();
         await closed;
       } catch (error) {
-        console.error(
-          '[local-database] Could not close the database:',
-          error.message
-        );
+        reportError(`Could not close the database: ${error.message}`);
         released?.destroy();
         process.exitCode = 1;
         await close();

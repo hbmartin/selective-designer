@@ -64,8 +64,12 @@ const INLINE_CONTENT_TYPES = new Set([
 const storageError = (code: string, message: string, cause?: unknown) =>
   new AppError({ code, category: 'system', status: 502, message, cause });
 
-const malformedObject = () =>
-  storageError('OBJECT_STORAGE_MALFORMED', 'Stored object has no header');
+const malformedObject = (cause?: unknown) =>
+  storageError(
+    'OBJECT_STORAGE_MALFORMED',
+    'Stored object has an invalid header',
+    cause
+  );
 
 const hasErrorCode = (error: unknown, code: string) =>
   typeof error === 'object' &&
@@ -84,6 +88,21 @@ const objectHeaderSchema = z.object({
   cacheControl: z.string().optional(),
 });
 type ObjectHeader = z.infer<typeof objectHeaderSchema>;
+
+const parseObjectHeader = (buffer: Buffer) => {
+  const end = buffer.subarray(0, MAX_HEADER_BYTES).indexOf(NEWLINE);
+  if (end === -1) throw malformedObject();
+  try {
+    return {
+      header: objectHeaderSchema.parse(
+        JSON.parse(buffer.subarray(0, end).toString('utf8'))
+      ),
+      headerBytes: end + 1,
+    };
+  } catch (error) {
+    throw malformedObject(error);
+  }
+};
 
 const uploadRequestSchema = z.object({
   route: z.string().min(1),
@@ -211,13 +230,8 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
         handle.read(buffer, 0, MAX_HEADER_BYTES, 0),
         handle.stat(),
       ]);
-      const end = buffer.subarray(0, bytesRead).indexOf(NEWLINE);
-      if (end === -1) throw malformedObject();
       return {
-        header: objectHeaderSchema.parse(
-          JSON.parse(buffer.subarray(0, end).toString('utf8'))
-        ),
-        headerBytes: end + 1,
+        ...parseObjectHeader(buffer.subarray(0, bytesRead)),
         totalBytes: size,
       };
     } finally {
@@ -243,6 +257,13 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
         .sort();
       const keys: string[] = [];
       let visited = 0;
+      let malformed = 0;
+      const page = (nextCursor?: string) =>
+        Result.Ok({
+          keys,
+          ...(malformed ? { malformed } : {}),
+          ...(nextCursor ? { nextCursor } : {}),
+        });
       for (const shard of shards) {
         if (input.cursor && shard < input.cursor.slice(0, 2)) continue;
         const directory = path.join(root, shard);
@@ -258,7 +279,13 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
           if (input.cursor && cursor <= input.cursor) continue;
           const filename = path.join(directory, file);
           // oxlint-disable-next-line no-await-in-loop -- keep the bounded header scan sequential.
-          const stored = await this.readHeaderFile(filename);
+          const stored = await this.readHeaderFile(filename).catch(
+            (error: unknown) => {
+              if (!hasErrorCode(error, 'OBJECT_STORAGE_MALFORMED')) throw error;
+              malformed += 1;
+              return undefined;
+            }
+          );
           const key = stored?.header.key;
           if (
             key?.startsWith(input.prefix) &&
@@ -266,11 +293,10 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
           )
             keys.push(key);
           visited += 1;
-          if (visited >= input.limit)
-            return Result.Ok({ keys, nextCursor: cursor });
+          if (visited >= input.limit) return page(cursor);
         }
       }
-      return Result.Ok({ keys });
+      return page();
     } catch (error) {
       return Result.Error(
         storageError(
@@ -336,19 +362,16 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
       if (hasErrorCode(error, 'ENOENT')) return undefined;
       throw error;
     }
-    const end = file.subarray(0, MAX_HEADER_BYTES).indexOf(NEWLINE);
-    if (end === -1) throw malformedObject();
-    if (maxBytes !== undefined && file.byteLength - end - 1 > maxBytes)
+    const { header, headerBytes } = parseObjectHeader(file);
+    if (maxBytes !== undefined && file.byteLength - headerBytes > maxBytes)
       throw storageError(
         'OBJECT_STORAGE_READ_LIMIT',
         'Stored object exceeds read limit'
       );
     return {
-      header: objectHeaderSchema.parse(
-        JSON.parse(file.subarray(0, end).toString('utf8'))
-      ),
+      header,
       // Copy so callers never hold a view into the whole file buffer.
-      bytes: new Uint8Array(file.subarray(end + 1)),
+      bytes: new Uint8Array(file.subarray(headerBytes)),
     };
   }
 

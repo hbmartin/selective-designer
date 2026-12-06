@@ -31,6 +31,7 @@ export type ManualMaskCleanupPage = {
   failed: number;
   unknown: number;
   protected: number;
+  malformed: number;
 };
 
 export function createManualMaskCleanup(deps: {
@@ -41,6 +42,8 @@ export function createManualMaskCleanup(deps: {
 }) {
   return {
     cutoff: () => deps.clock.now().getTime(),
+    compactExpired: (input: { before: number; dryRun: boolean }) =>
+      deps.reservations.compactExpired(input),
     async page(
       input: ManualMaskCleanupPageInput
     ): Promise<ApplicationResult<ManualMaskCleanupPage>> {
@@ -54,7 +57,12 @@ export function createManualMaskCleanup(deps: {
         limit: 100,
       });
       if (listed.isError()) return Result.Error(listed.getError());
-      const { keys, nextCursor } = listed.get();
+      const { keys, nextCursor, malformed = 0 } = listed.get();
+      if (malformed)
+        deps.logger.warn({
+          event: 'segmentation.mask.cleanup_malformed_objects',
+          details: { malformed },
+        });
       const before = input.cutoff;
       let unknown = 0;
       let protectedCount = 0;
@@ -102,6 +110,7 @@ export function createManualMaskCleanup(deps: {
         failed: eligible.failed + reportedFailures,
         unknown,
         protected: protectedCount,
+        malformed,
       });
     },
   };

@@ -2,6 +2,8 @@
   "panel": {
     "title": "Mood board",
     "addButton": "Add item",
+    "loading": "Loading mood board items",
+    "loadFailed": "Mood board items couldn’t be loaded.",
     "emptyTitle": "Your mood board is empty",
     "empty": "Add product photos, swatches or extracts to place them in renders.",
     "removingBackground": "Removing background…",

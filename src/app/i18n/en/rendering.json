@@ -74,6 +74,7 @@
     "saveBrush": "Save brushed region",
     "clearBrush": "Clear",
     "savingSelection": "Saving selection…",
+    "selectionSaved": "Selection saved.",
     "pendingSelection": "Retry or discard this selection before drawing another.",
     "retrySelection": "Retry saving selection",
     "discardSelection": "Discard selection",
@@ -84,6 +85,9 @@
   },
   "items": {
     "title": "Mood board",
+    "loading": "Loading mood board items",
+    "loadFailed": "Mood board items couldn’t be loaded.",
+    "retry": "Retry",
     "empty": "Add items to the mood board first.",
     "place": "Place {{name}}",
     "notReady": "Cut-out not ready",
