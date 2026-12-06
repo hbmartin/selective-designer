@@ -19,6 +19,11 @@ export function configureE2EStorage(env: NodeJS.ProcessEnv = process.env) {
   return runId;
 }
 
+export function resolveE2ERunnerPort(env: NodeJS.ProcessEnv = process.env) {
+  const port = Number(env.E2E_RUNNER_PORT);
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
+}
+
 const isMissing = (error: unknown) =>
   error instanceof Error && 'code' in error && error.code === 'ENOENT';
 
