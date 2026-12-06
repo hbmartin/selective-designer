@@ -343,7 +343,7 @@ it.each([
 );
 
 it.each(['focus moved', 'query changed'] as const)(
-  'keeps the current focus when an editor Retry completes after %s',
+  'puts focus in the right place when an editor Retry completes after %s',
   async (action) => {
     const failure = {
       type: 'error',
@@ -372,8 +372,10 @@ it.each(['focus moved', 'query changed'] as const)(
       .element(panel.getByRole('button', { name: 'Place chair-a' }))
       .toBeVisible();
     const expectedFocus =
-      action === 'focus moved' ? move.element() : document.body;
-    await expect.poll(() => document.activeElement).toBe(expectedFocus);
+      action === 'focus moved'
+        ? move
+        : panel.getByRole('heading', { name: 'Mood board' });
+    await expect.element(expectedFocus).toHaveFocus();
   }
 );
 

@@ -13,7 +13,7 @@ import {
   ScissorsIcon,
   Trash2Icon,
 } from 'lucide-react';
-import { useRef } from 'react';
+import { type RefCallback, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
@@ -40,8 +40,20 @@ import type { ItemView } from '../application/use-cases/item-view';
 const POLL_MS = 1500;
 const EXPIRED_ATTEMPT_POLL_MS = 15_000;
 
-const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
+const CARD_SELECTOR = '[data-moodboard-card]';
+
+const ItemCard = ({
+  item,
+  designId,
+  removeButtonRef,
+}: {
+  item: ItemView;
+  designId: DesignId;
+  removeButtonRef: RefCallback<HTMLButtonElement>;
+}) => {
   const { t } = useTranslation(['moodboard']);
+  const card = useRef<HTMLLIElement>(null);
+  const retryCutoutRef = useFocusAfterButtonRemoval(card, { enabled: true });
   const queryClient = useQueryClient();
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: moodboardQueries.all() });
@@ -56,13 +68,15 @@ const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
     ...moodboardQueries.retryCutout(),
     onSettled: invalidate,
   });
-  const { item } = props;
   const status = item.currentVersion.cutoutStatus;
   const imageUrl = item.cutoutUrl ?? item.photoUrl;
 
   return (
     <li
-      className="flex flex-col gap-1.5 rounded-lg border bg-card p-2"
+      ref={card}
+      tabIndex={-1}
+      className="flex flex-col gap-1.5 rounded-lg border bg-card p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      data-moodboard-card
       data-testid="moodboard-item"
       data-cutout-status={status}
     >
@@ -102,7 +116,9 @@ const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
           <Button
             size="xs"
             variant="ghost"
+            focusableWhenDisabled
             loading={retry.isPending}
+            ref={retryCutoutRef}
             onClick={() => retry.mutate({ itemId: item.id })}
           >
             <RotateCwIcon />
@@ -111,7 +127,7 @@ const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
         </div>
       )}
       <div className="flex gap-1">
-        <ItemFormDialog designId={props.designId} item={item}>
+        <ItemFormDialog designId={designId} item={item}>
           <Button
             size="icon-xs"
             variant="ghost"
@@ -136,7 +152,9 @@ const ItemCard = (props: { item: ItemView; designId: DesignId }) => {
           variant="ghost"
           className="ml-auto"
           aria-label={t('moodboard:panel.remove')}
+          focusableWhenDisabled
           loading={remove.isPending}
+          ref={removeButtonRef}
           onClick={() => remove.mutate({ itemId: item.id })}
         >
           <Trash2Icon />
@@ -173,15 +191,27 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   const loadFailed = hydrated && !items && itemsQuery.errorUpdateCount > 0;
   const loadFailureMessage = t('moodboard:panel.loadFailed');
   const itemsQueryKey = hashKey(itemsOptions.queryKey);
+  const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const retryItemsRef = useFocusAfterButtonRemoval(heading, {
     enabled: items !== undefined,
-    scopeKey: itemsQueryKey,
+  });
+  const findNeighbourCard = useCallback((button: HTMLButtonElement) => {
+    const cards = [
+      ...(panel.current?.querySelectorAll<HTMLElement>(CARD_SELECTOR) ?? []),
+    ];
+    const index = cards.findIndex((card) => card.contains(button));
+    return index < 0 ? null : (cards[index + 1] ?? cards[index - 1] ?? null);
+  }, []);
+  const removeItemRef = useFocusAfterButtonRemoval(heading, {
+    enabled: items !== undefined,
+    findTarget: findNeighbourCard,
   });
   const groups = groupByCategory(items ?? []);
 
   return (
     <aside
+      ref={panel}
       className="flex flex-col gap-4 self-start rounded-xl border bg-card p-4 shadow-soft"
       aria-label={t('moodboard:panel.title')}
     >
@@ -259,7 +289,12 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           </h3>
           <ul className="grid grid-cols-2 gap-2">
             {group.items.map((item) => (
-              <ItemCard key={item.id} item={item} designId={props.designId} />
+              <ItemCard
+                key={item.id}
+                item={item}
+                designId={props.designId}
+                removeButtonRef={removeItemRef}
+              />
             ))}
           </ul>
         </section>
