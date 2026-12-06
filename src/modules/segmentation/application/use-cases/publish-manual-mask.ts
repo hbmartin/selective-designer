@@ -1,6 +1,7 @@
 import { Result } from '@bloodyowl/boxed';
 
 import { AppError } from '@/modules/kernel';
+import { safeErrorDiagnostics } from '@/modules/kernel/domain/errors/safe-error-diagnostics';
 import { IMMUTABLE_OBJECT_CACHE_CONTROL } from '@/modules/kernel/domain/upload-policy';
 
 import type { SegmentationResultOf, SegmentationUseCaseDeps } from './types';
@@ -78,10 +79,24 @@ export async function publishManualMask(
     );
   };
   const reconcile = async (
+    trigger: 'staged_read' | 'staged_rejected' | 'publish',
     fallback: SegmentationResultOf<{ type: 'region_invalid' }>
   ) => {
     const confirmed = await publicationConfirmed();
-    if (confirmed.isError()) return Result.Error(confirmed.getError());
+    if (confirmed.isError()) {
+      const error = confirmed.getError();
+      deps.logger.warn({
+        event: 'segmentation.mask.publication_confirmation_failed',
+        details: {
+          trigger,
+          confirmation: safeErrorDiagnostics(error),
+          ...(fallback.isError() && {
+            original: safeErrorDiagnostics(fallback.getError()),
+          }),
+        },
+      });
+      return Result.Error(error);
+    }
     return confirmed.get().type === 'publication_confirmed'
       ? published()
       : fallback;
@@ -96,9 +111,11 @@ export async function publishManualMask(
   }
 
   const staged = await inspect();
-  if (staged.isError()) return reconcile(Result.Error(staged.getError()));
+  if (staged.isError())
+    return reconcile('staged_read', Result.Error(staged.getError()));
   const mask = staged.get();
-  if (mask.type === 'mask_rejected') return reconcile(invalid());
+  if (mask.type === 'mask_rejected')
+    return reconcile('staged_rejected', invalid());
   const digest = await sha256(mask.bytes);
   const reserved =
     initial.type === 'reservation_found'
@@ -162,6 +179,7 @@ export async function publishManualMask(
     { ...region, maskKey: reservation.finalKey },
     deps.clock.now()
   );
-  if (saved.isError()) return reconcile(Result.Error(saved.getError()));
+  if (saved.isError())
+    return reconcile('publish', Result.Error(saved.getError()));
   return saved.get().type === 'mask_published' ? published() : unowned();
 }

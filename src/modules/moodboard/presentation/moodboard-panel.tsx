@@ -13,9 +13,11 @@ import {
   ScissorsIcon,
   Trash2Icon,
 } from 'lucide-react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
+import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { Badge } from '@/platform/components/ui/badge';
@@ -170,6 +172,12 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   const items = hydrated ? itemsQuery.data : undefined;
   const loadFailed = hydrated && !items && itemsQuery.errorUpdateCount > 0;
   const loadFailureMessage = t('moodboard:panel.loadFailed');
+  const itemsQueryKey = hashKey(itemsOptions.queryKey);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const retryItemsRef = useFocusAfterButtonRemoval(heading, {
+    enabled: items !== undefined,
+    scopeKey: itemsQueryKey,
+  });
   const groups = groupByCategory(items ?? []);
 
   return (
@@ -178,7 +186,11 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
       aria-label={t('moodboard:panel.title')}
     >
       <div className="flex items-center justify-between gap-2">
-        <h2 className="font-display text-lg font-medium tracking-tight">
+        <h2
+          ref={heading}
+          tabIndex={-1}
+          className="rounded-sm font-display text-lg font-medium tracking-tight focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        >
           {t('moodboard:panel.title')}
         </h2>
         <ItemFormDialog designId={props.designId}>
@@ -211,7 +223,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
         </div>
       )}
       <LiveStatus
-        key={hashKey(itemsOptions.queryKey)}
+        key={itemsQueryKey}
         message={loadFailureMessage}
         revision={loadFailed ? itemsQuery.errorUpdateCount : undefined}
       />
@@ -225,6 +237,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
             variant="secondary"
             focusableWhenDisabled
             loading={itemsQuery.isFetching}
+            ref={retryItemsRef}
             onClick={() => void itemsQuery.refetch()}
           >
             {t('moodboard:panel.retry')}

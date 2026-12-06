@@ -18,6 +18,8 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
+import { useFocusAfterButtonRemoval } from '@/platform/hooks/use-focus-after-button-removal';
+
 import { Button } from '@/platform/components/ui/button';
 import { Checkbox } from '@/platform/components/ui/checkbox';
 import {
@@ -51,7 +53,6 @@ import type {
   DraftSubmissionSnapshot,
   FlushDraftOutcome,
 } from './use-draft-autosave';
-import { useDraftReloadFocus } from './use-draft-reload-focus';
 import { renderingQueries } from '../wired-queries';
 import {
   type EditSet,
@@ -193,11 +194,10 @@ export const RenderDialog = (props: {
   const renderButton = useRef<HTMLButtonElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
   const dialogContent = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useDraftReloadFocus(
-    dialogTitle,
-    props.open,
-    dialogContent
-  );
+  const reloadButtonRef = useFocusAfterButtonRemoval(dialogTitle, {
+    enabled: props.open,
+    container: dialogContent,
+  });
   useLayoutEffect(() => {
     if (confirmingRepeat) repeatNotice.current?.focus();
   }, [confirmingRepeat]);
