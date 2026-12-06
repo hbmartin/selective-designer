@@ -2,17 +2,10 @@ import { Result } from '@bloodyowl/boxed';
 
 import {
   type ImageId,
-  type ObjectKey,
   type RegionId,
-  toRegionId,
   type UserId,
 } from '@/modules/kernel/domain/ids';
-import { readPngHeader } from '@/modules/kernel/domain/png-header';
 import { providerCallIdentity } from '@/modules/kernel/domain/provider-call-identity';
-import {
-  objectKeyMatchesPurpose,
-  uploadPurposePolicies,
-} from '@/modules/kernel/domain/upload-policy';
 
 import { discardUnpublishedMasks, storeSegmentedMasks } from './store-masks';
 import {
@@ -27,8 +20,6 @@ import type {
   SegmentableImage,
 } from '../ports/ports';
 import {
-  type FractionalBox,
-  isValidFractionalBox,
   type Region,
   REGION_LABEL_MAX_LENGTH,
   type SegmentationPrompt,
@@ -42,7 +33,7 @@ type ImageNotFound = { type: 'image_not_found' };
 
 const MAX_INTERACTIVE_MASKS = 3;
 
-const loadOwnedImage = async (
+export const loadOwnedImage = async (
   deps: SegmentationUseCaseDeps,
   input: { currentUserId: UserId; imageId: ImageId; action: 'read' | 'update' }
 ): Promise<
@@ -278,127 +269,6 @@ export async function segmentByPrompt(
   );
   if (views.isError()) return Result.Error(views.getError());
   return Result.Ok({ type: 'regions_created', regions: views.get() });
-}
-
-export type CreateManualRegionOutcome =
-  | { type: 'regions_created'; regions: RegionView[] }
-  | { type: 'region_upload_unowned' }
-  | { type: 'region_invalid' }
-  | Forbidden
-  | ImageNotFound;
-
-/**
- * The browser uploads a drawn mask straight to storage, so nothing has looked
- * at it yet. A region's mask must be a PNG with exactly its image's pixel
- * size: the editor draws it at that size, and anything else is either not an
- * image or a file built to be expensive to decode later.
- */
-const inspectUploadedMask = async (
-  deps: Pick<SegmentationUseCaseDeps, 'objectStorage'>,
-  input: { maskKey: ObjectKey; image: SegmentableImage }
-): Promise<
-  SegmentationResultOf<{ type: 'mask_accepted' } | { type: 'mask_rejected' }>
-> => {
-  // Size first, from metadata, so an oversized object is never downloaded.
-  const metadata = await deps.objectStorage.getObjectMetadata(input.maskKey);
-  if (metadata.isError()) return Result.Error(metadata.getError());
-  const stored = metadata.get();
-  if (
-    stored.type === 'object_not_found' ||
-    stored.byteLength === undefined ||
-    stored.byteLength > uploadPurposePolicies.region_mask.maxFileSizeBytes
-  ) {
-    return Result.Ok({ type: 'mask_rejected' });
-  }
-  const object = await deps.objectStorage.getObjectBytes(input.maskKey);
-  if (object.isError()) return Result.Error(object.getError());
-  const found = object.get();
-  if (found.type === 'object_not_found') {
-    return Result.Ok({ type: 'mask_rejected' });
-  }
-  const header = readPngHeader(found.bytes);
-  if (
-    header.type === 'not_png' ||
-    header.width !== input.image.width ||
-    header.height !== input.image.height
-  ) {
-    return Result.Ok({ type: 'mask_rejected' });
-  }
-  return Result.Ok({ type: 'mask_accepted' });
-};
-
-/** A brush or lasso mask drawn in the browser and uploaded as a PNG. */
-export async function createManualRegion(
-  deps: SegmentationUseCaseDeps,
-  input: {
-    currentUserId: UserId;
-    imageId: ImageId;
-    source: 'brush' | 'lasso';
-    label: string;
-    maskKey: ObjectKey;
-    box: FractionalBox;
-  }
-): Promise<SegmentationResultOf<CreateManualRegionOutcome>> {
-  const owned = await loadOwnedImage(deps, { ...input, action: 'update' });
-  if (owned.isError()) return Result.Error(owned.getError());
-  const ownedOutcome = owned.get();
-  if (ownedOutcome.type !== 'ok') return Result.Ok(ownedOutcome);
-  if (
-    !isValidFractionalBox(input.box) ||
-    !objectKeyMatchesPurpose(input.maskKey, 'region_mask')
-  ) {
-    return Result.Ok({ type: 'region_invalid' });
-  }
-  const consumed = await deps.uploadIntentStore.consume({
-    objectKey: input.maskKey,
-    userId: input.currentUserId,
-    purpose: 'region_mask',
-    now: deps.clock.now(),
-  });
-  if (consumed.isError()) return Result.Error(consumed.getError());
-  if (consumed.get().type === 'upload_intent_unowned') {
-    return Result.Ok({ type: 'region_upload_unowned' });
-  }
-  const mask = await inspectUploadedMask(deps, {
-    maskKey: input.maskKey,
-    image: ownedOutcome.image,
-  });
-  if (mask.isError()) return Result.Error(mask.getError());
-  if (mask.get().type === 'mask_rejected') {
-    // The upload is spent and will never back a region.
-    const deleted = await deps.objectStorage.deleteObject(input.maskKey);
-    if (deleted.isError()) {
-      deps.logger.warn({
-        event: 'segmentation.mask.cleanup_failed',
-        details: { objectKey: input.maskKey, code: deleted.getError().code },
-      });
-    }
-    return Result.Ok({ type: 'region_invalid' });
-  }
-  const raw = deps.idGenerator.createId();
-  if (raw.isError()) return Result.Error(raw.getError());
-  const regionId = toRegionId(raw.get());
-  if (regionId.isError()) return Result.Error(regionId.getError());
-  const region = {
-    id: regionId.get(),
-    designId: ownedOutcome.image.designId,
-    imageId: ownedOutcome.image.imageId,
-    source: input.source,
-    label: input.label.trim().slice(0, REGION_LABEL_MAX_LENGTH) || input.source,
-    maskKey: input.maskKey,
-    box: input.box,
-    score: null,
-    isSuggestion: false,
-    carriedFromRegionId: null,
-  };
-  const saved = await deps.regionRepository.insertMany([region]);
-  if (saved.isError()) return Result.Error(saved.getError());
-  const view = await toRegionView(deps, {
-    ...region,
-    createdAt: deps.clock.now(),
-  });
-  if (view.isError()) return Result.Error(view.getError());
-  return Result.Ok({ type: 'regions_created', regions: [view.get()] });
 }
 
 export type UpdateRegionOutcome =

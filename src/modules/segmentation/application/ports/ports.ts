@@ -46,6 +46,17 @@ type WriteRegionsOutcome =
   | { type: 'regions_saved' }
   | { type: 'detection_superseded' };
 
+export type ManualRegionWriter = (
+  upload: Parameters<
+    import('@/modules/kernel').UploadIntentStore['consume']
+  >[0],
+  region: NewRegion
+) => Promise<
+  ApplicationResult<{
+    type: 'regions_saved' | 'upload_intent_unowned';
+  }>
+>;
+
 export interface RegionRepository {
   listByImage(imageId: ImageId): Promise<
     ApplicationResult<{

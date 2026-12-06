@@ -1,5 +1,6 @@
 export {
   type FractionalBox,
+  isBrushDot,
   type MaskShape,
   rasterizeMask,
   shapesBox,

@@ -1,10 +1,12 @@
 /* oxlint-disable @tanstack/query/exhaustive-deps -- Keyed by the immutable result; signed URLs rotate per fetch and must not re-run the check. */
-import { queryOptions, useQuery } from '@tanstack/react-query';
+import { queryOptions, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
-import type { ScopeKey } from '@/modules/kernel';
+import type { RenderId, ScopeKey } from '@/modules/kernel';
 
 import { runChangeCheck } from './change-check';
+import { renderingQueries } from '../wired-queries';
 
 type ChangeCheckInput = {
   resultId: string;
@@ -31,18 +33,70 @@ export const changeCheckQueryKey = (scopeKey: ScopeKey, resultId: string) =>
 const changeCheckQuery = (scopeKey: ScopeKey, input: ChangeCheckInput) =>
   queryOptions({
     queryKey: changeCheckQueryKey(scopeKey, input.resultId),
-    queryFn: () =>
-      runChangeCheck({
+    queryFn: async () => {
+      const check = await runChangeCheck({
         sourceUrl: input.sourceUrl ?? '',
         resultUrl: input.resultUrl ?? '',
         maskUrl: input.maskUrl,
         framingChanged: input.framingChanged,
-      }),
+      });
+      return {
+        check,
+        failedInput:
+          check.status === 'unavailable' && check.reason === 'image_unreadable'
+            ? {
+                sourceUrl: input.sourceUrl,
+                resultUrl: input.resultUrl,
+                maskUrl: input.maskUrl,
+              }
+            : undefined,
+      };
+    },
     enabled: Boolean(input.sourceUrl && input.resultUrl),
     staleTime: Infinity,
     gcTime: 30 * 60 * 1000,
   });
 
-/** The checker runs when a result is viewed, once per result per session. */
-export const useChangeCheck = (input: ChangeCheckInput) =>
-  useQuery(changeCheckQuery(useCurrentScopeKey(), input));
+export const useChangeCheck = (
+  input: ChangeCheckInput & { renderId: RenderId }
+) => {
+  const scopeKey = useCurrentScopeKey();
+  const client = useQueryClient();
+  const { data, refetch } = useQuery(changeCheckQuery(scopeKey, input));
+  const { sourceUrl, resultUrl, maskUrl } = input;
+  const failedInput = data?.failedInput;
+  useEffect(() => {
+    if (
+      failedInput &&
+      sourceUrl &&
+      resultUrl &&
+      (failedInput.sourceUrl !== sourceUrl ||
+        failedInput.resultUrl !== resultUrl ||
+        failedInput.maskUrl !== maskUrl)
+    ) {
+      void refetch({ cancelRefetch: false });
+    }
+  }, [failedInput, sourceUrl, resultUrl, maskUrl, refetch]);
+
+  return {
+    data: data?.check,
+    retryAction: async () => {
+      const render = await client.fetchQuery({
+        ...renderingQueries.render({ renderId: input.renderId, scopeKey }),
+        staleTime: 0,
+      });
+      const result = render.results.find((item) => item.id === input.resultId);
+      if (!render.sourceUrl || !result?.outputUrl) return;
+      await client.fetchQuery({
+        ...changeCheckQuery(scopeKey, {
+          resultId: input.resultId,
+          sourceUrl: render.sourceUrl,
+          resultUrl: result.outputUrl,
+          maskUrl: render.editMaskUrl,
+          framingChanged: result.framingChanged,
+        }),
+        staleTime: 0,
+      });
+    },
+  };
+};

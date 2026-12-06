@@ -32,6 +32,14 @@ export type UploadIntentConsumeOutcome =
  * different serverless instances.
  */
 export interface UploadIntentStore {
+  inspect(input: ConsumeUploadIntentInput): Promise<
+    ApplicationResult<{
+      type:
+        | 'upload_intent_active'
+        | 'upload_intent_spent'
+        | 'upload_intent_unowned';
+    }>
+  >;
   remember(
     input: RememberUploadIntentInput
   ): Promise<ApplicationResult<UploadIntentRememberedOutcome>>;

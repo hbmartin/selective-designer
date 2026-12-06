@@ -9,13 +9,13 @@ import type {
   ClaimedDetectionRun,
   DetectionRun,
 } from './application/ports/ports';
+import { createManualRegion } from './application/use-cases/manual-region';
 import {
   carryOverRegions,
   detectConcept,
   detectionConceptsFor,
 } from './application/use-cases/pipeline';
 import {
-  createManualRegion,
   listRegions,
   removeRegion,
   retryDetection,

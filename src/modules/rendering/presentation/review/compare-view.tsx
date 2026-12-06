@@ -112,6 +112,7 @@ const CompareWithCheck = (
     (r) => r.id === props.check.resultId
   );
   const check = useChangeCheck({
+    renderId: props.check.renderId,
     resultId: props.check.resultId,
     sourceUrl: render.data?.sourceUrl ?? null,
     resultUrl: result?.outputUrl ?? null,
@@ -124,7 +125,7 @@ const CompareWithCheck = (
   if (shown && !heatmapUrl) setShown(false);
   const controls = (
     <div className="ml-auto flex items-center gap-2">
-      <ChangeCheckBadge check={check.data} />
+      <ChangeCheckBadge check={check.data} retryAction={check.retryAction} />
       {heatmapUrl && (
         <Button
           size="xs"

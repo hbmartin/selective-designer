@@ -19,6 +19,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useTransition,
 } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
@@ -91,11 +92,12 @@ export type RenderingEditorProps = {
   /** Create a region by clicking an object (segmentation). */
   onSegmentAt: (point: FractionalPoint) => Promise<void>;
   /** Save a drawn region (mask PNG at the source's native size). */
-  onCreateRegion: (input: {
+  createRegionAction: (input: {
     mask: Blob;
     box: FractionalBox;
     source: 'lasso' | 'brush';
-  }) => Promise<void>;
+  }) => Promise<{ type: 'region_saved' | 'region_save_failed' }>;
+  onDiscardRegion?: () => void;
   onSubmitted: (renderIds: string[]) => void;
   /** Slot above the canvas (e.g. a back link). */
   header?: ReactNode;
@@ -306,6 +308,14 @@ const EditorBody = (
   const [tool, setTool] = useState<EditorTool>('select');
   const [brushWidth, setBrushWidth] = useState(0.03);
   const [strokes, setStrokes] = useState<MaskShape[]>([]);
+  const [pendingLasso, setPendingLasso] = useState<number[] | null>(null);
+  const [savingRegion, startRegionSave] = useTransition();
+  const savingRegionRef = useRef(false);
+  const preparedRegion = useRef<{
+    shape: object;
+    mask: Blob;
+    box: FractionalBox;
+  } | null>(null);
   const [activeRegionId, setActiveRegionId] = useState<string | null>(null);
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
   const [renderOpen, setRenderOpen] = useState(false);
@@ -524,20 +534,41 @@ const EditorBody = (
     setTool('select');
   };
 
-  const saveRegion = async (shapes: MaskShape[], kind: 'lasso' | 'brush') => {
-    const raster = await rasterizeMask(shapes, size);
-    if (!raster) return;
-    setBusy(true);
-    try {
-      await props.onCreateRegion({
-        mask: raster.blob,
-        box: raster.box,
-        source: kind,
-      });
-      if (kind === 'brush') setStrokes([]);
-    } finally {
-      setBusy(false);
-    }
+  const saveRegion = (
+    shapes: MaskShape[],
+    shape: object,
+    source: 'lasso' | 'brush'
+  ) => {
+    if (savingRegionRef.current) return;
+    savingRegionRef.current = true;
+    startRegionSave(async () => {
+      try {
+        let prepared = preparedRegion.current;
+        if (prepared?.shape !== shape) {
+          const raster = await rasterizeMask(shapes, size);
+          if (!raster) return;
+          prepared = { shape, mask: raster.blob, box: raster.box };
+          preparedRegion.current = prepared;
+        }
+        const outcome = await props.createRegionAction({
+          mask: prepared.mask,
+          box: prepared.box,
+          source,
+        });
+        if (outcome.type === 'region_saved') {
+          preparedRegion.current = null;
+          if (source === 'brush') setStrokes([]);
+          else setPendingLasso(null);
+        }
+      } finally {
+        savingRegionRef.current = false;
+      }
+    });
+  };
+
+  const discardPreparedRegion = () => {
+    preparedRegion.current = null;
+    props.onDiscardRegion?.();
   };
 
   const status = autosave.isSaving
@@ -668,19 +699,50 @@ const EditorBody = (
             </label>
             <Button
               size="xs"
-              disabled={strokes.length === 0}
-              loading={busy}
-              onClick={() => saveRegion(strokes, 'brush')}
+              loading={savingRegion}
+              disabled={strokes.length === 0 || busy || pendingLasso !== null}
+              onClick={() => saveRegion(strokes, strokes, 'brush')}
             >
               {t('rendering:tools.saveBrush')}
             </Button>
             <Button
               size="xs"
               variant="ghost"
-              disabled={strokes.length === 0}
-              onClick={() => setStrokes([])}
+              disabled={strokes.length === 0 || savingRegion}
+              onClick={() => {
+                if (!pendingLasso) discardPreparedRegion();
+                setStrokes([]);
+              }}
             >
               {t('rendering:tools.clearBrush')}
+            </Button>
+          </div>
+        )}
+        {pendingLasso && (
+          <div className="flex items-center gap-2">
+            <Button
+              size="xs"
+              loading={savingRegion}
+              onClick={() =>
+                saveRegion(
+                  [{ kind: 'polygon', points: pendingLasso }],
+                  pendingLasso,
+                  'lasso'
+                )
+              }
+            >
+              {t('rendering:tools.retrySelection')}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={savingRegion}
+              onClick={() => {
+                discardPreparedRegion();
+                setPendingLasso(null);
+              }}
+            >
+              {t('rendering:tools.discardSelection')}
             </Button>
           </div>
         )}
@@ -702,6 +764,7 @@ const EditorBody = (
             tool={tool}
             brushWidth={brushWidth}
             brushStrokes={strokes}
+            pendingLasso={pendingLasso}
             labels={{
               canvas: t('rendering:editor.canvasLabel'),
               loading: t('rendering:editor.loadingImage'),
@@ -725,12 +788,25 @@ const EditorBody = (
                 .finally(() => setBusy(false))
                 .catch(() => undefined);
             }}
-            onLasso={(points) =>
-              saveRegion([{ kind: 'polygon', points }], 'lasso')
-            }
-            onBrushStroke={(stroke) =>
-              setStrokes((current) => [...current, stroke])
-            }
+            onLasso={(points) => {
+              if (
+                savingRegionRef.current ||
+                pendingLasso ||
+                preparedRegion.current
+              )
+                return;
+              setPendingLasso(points);
+              saveRegion([{ kind: 'polygon', points }], points, 'lasso');
+            }}
+            onBrushStroke={(stroke) => {
+              if (
+                savingRegionRef.current ||
+                pendingLasso ||
+                preparedRegion.current
+              )
+                return;
+              setStrokes((current) => [...current, stroke]);
+            }}
           />
         </Suspense>
       </div>

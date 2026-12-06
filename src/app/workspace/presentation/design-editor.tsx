@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { ArrowLeftIcon } from 'lucide-react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
+import { isMatching } from 'ts-pattern';
 
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
@@ -74,6 +76,11 @@ export const DesignEditor = (props: {
     ...segmentationQueries.segment(),
     onSuccess: invalidateRegions,
   });
+  const stagedRegion = useRef<{
+    mask: Blob;
+    key: string;
+    imageId: ImageId;
+  } | null>(null);
   const createManual = useMutation({
     ...segmentationQueries.createManual(),
     onSuccess: invalidateRegions,
@@ -195,22 +202,39 @@ export const DesignEditor = (props: {
               toast.error(t('segmentation:errors.segmentFailed'));
             }
           }}
-          onCreateRegion={async ({ mask, box, source }) => {
+          createRegionAction={async ({ mask, box, source }) => {
             try {
-              const maskKey = await uploadFileToRoute({
-                file: new File([mask], 'region.png', { type: 'image/png' }),
-                route: 'region_mask',
-              });
+              let staged = stagedRegion.current;
+              if (
+                staged?.mask !== mask ||
+                staged.imageId !== props.sourceImageId
+              ) {
+                const key = await uploadFileToRoute({
+                  file: new File([mask], 'region.png', { type: 'image/png' }),
+                  route: 'region_mask',
+                });
+                staged = { mask, key, imageId: props.sourceImageId };
+                stagedRegion.current = staged;
+              }
               await createManual.mutateAsync({
-                imageId: props.sourceImageId,
+                imageId: staged.imageId,
                 source,
                 label: '',
-                maskKey,
+                maskKey: staged.key,
                 box,
               });
-            } catch {
+              stagedRegion.current = null;
+              return { type: 'region_saved' };
+            } catch (error) {
+              if (isMatching({ data: { discardRegionUpload: true } }, error)) {
+                stagedRegion.current = null;
+              }
               toast.error(t('segmentation:errors.segmentFailed'));
+              return { type: 'region_save_failed' };
             }
+          }}
+          onDiscardRegion={() => {
+            stagedRegion.current = null;
           }}
           onSubmitted={() =>
             navigate({

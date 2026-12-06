@@ -205,11 +205,13 @@ node_rendering_transport --> node_rendering_application
 node_rendering_transport --> node_rendering_domain
 node_segmentation_application --> node_kernel_application
 node_segmentation_application --> node_kernel_domain
+node_segmentation_application --> node_kernel_public
 node_segmentation_application --> node_segmentation_domain
 node_segmentation_domain --> node_kernel_domain
 node_segmentation_infrastructure --> node_design_infrastructure
 node_segmentation_infrastructure --> node_kernel_domain
 node_segmentation_infrastructure --> node_kernel_infrastructure
+node_segmentation_infrastructure --> node_kernel_public
 node_segmentation_infrastructure --> node_segmentation_domain
 node_segmentation_presentation --> node_auth_public
 node_segmentation_presentation --> node_segmentation_application
@@ -267,13 +269,13 @@ linkStyle 112 stroke-dasharray: 1 4
 linkStyle 114 stroke-dasharray: 1 4
 linkStyle 115 stroke-dasharray: 1 4
 linkStyle 116 stroke-dasharray: 6 4
-linkStyle 136 stroke-dasharray: 1 4
-linkStyle 137 stroke-dasharray: 1 4
-linkStyle 138 stroke-dasharray: 6 4
-linkStyle 150 stroke-dasharray: 1 4
-linkStyle 151 stroke-dasharray: 1 4
+linkStyle 138 stroke-dasharray: 1 4
+linkStyle 139 stroke-dasharray: 1 4
+linkStyle 140 stroke-dasharray: 6 4
 linkStyle 152 stroke-dasharray: 1 4
-linkStyle 153 stroke-dasharray: 6 4
+linkStyle 153 stroke-dasharray: 1 4
+linkStyle 154 stroke-dasharray: 1 4
+linkStyle 155 stroke-dasharray: 6 4
 ```
 
 ## Edge Styles

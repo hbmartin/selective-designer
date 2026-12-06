@@ -26,10 +26,10 @@ import { toast } from 'sonner';
 import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render, renderHook } from 'vitest-browser-react';
 
-import { Sonner } from '@/platform/components/ui/sonner';
 import i18n from '@/platform/lib/i18n';
 import { createAppQueryClient } from '@/platform/lib/tanstack-query/query-client';
-import { frontendLogger } from '@/platform/telemetry/frontend-logger';
+
+import { Sonner } from '@/platform/components/ui/sonner';
 
 import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
 import { type Draft, modelIds } from '@/modules/rendering';
@@ -40,6 +40,7 @@ import type { DraftReloadOutcome } from '@/modules/rendering/presentation/editor
 import { RenderDialog } from '@/modules/rendering/presentation/editor/render-dialog';
 import { useDraftAutosave } from '@/modules/rendering/presentation/editor/use-draft-autosave';
 import { renderingQueries } from '@/modules/rendering/presentation/wired-queries';
+import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 const rpc = vi.hoisted(() => ({
   source: vi.fn(),
@@ -218,7 +219,9 @@ const mountEditor = async ({
           }))}
           regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
           onSegmentAt={vi.fn()}
-          onCreateRegion={vi.fn()}
+          createRegionAction={vi.fn(async () => ({
+            type: 'region_saved' as const,
+          }))}
           onSubmitted={onSubmitted}
         />
       )}

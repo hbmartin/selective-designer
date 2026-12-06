@@ -1,6 +1,7 @@
 import { createFakeObjectStorage } from '@tests/support/fake-kernel-ports';
 import { okValue } from '@tests/support/result';
 import { decode, encode } from 'fast-png';
+import { crc32 } from 'node:zlib';
 import { describe, expect, it, vi } from 'vitest';
 
 import { toObjectKey } from '@/modules/kernel/domain/ids';
@@ -51,6 +52,29 @@ describe('toBinaryMask', () => {
     });
 
     expect(bitsOf(png)).toEqual(expected);
+  });
+
+  it('leaves a transparent bright packed grayscale sample unselected', () => {
+    const png = encode({
+      width: 4,
+      height: 1,
+      data: Uint8Array.of(0b00_01_10_11),
+      channels: 1,
+      depth: 2,
+    });
+    // The encoder only emits transparency for palettes. Add a grayscale
+    // tRNS chunk with a two-byte sample and CRC after the IHDR.
+    const transparency = Buffer.alloc(14);
+    transparency.writeUInt32BE(2);
+    transparency.write('tRNS', 4);
+    transparency.writeUInt16BE(3, 8);
+    transparency.writeUInt32BE(crc32(transparency.subarray(4, 10)), 10);
+    const withTransparency = Buffer.concat([
+      png.subarray(0, 33),
+      transparency,
+      png.subarray(33),
+    ]);
+    expect(bitsOf(withTransparency)).toEqual([0, 0, 1, 0]);
   });
 
   it('reads palette indexes through the palette, not as brightness', () => {

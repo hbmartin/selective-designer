@@ -4,7 +4,10 @@ import {
   type RegionRepository,
   type Segmenter,
 } from '@/modules/segmentation';
-import { createRegionRepository } from '@/modules/segmentation/backend';
+import {
+  createManualRegionWriter,
+  createRegionRepository,
+} from '@/modules/segmentation/backend';
 
 import { createAccountingScope } from './accounting-delivery';
 import { getKernel, type Kernel } from './kernel';
@@ -30,6 +33,7 @@ const build = (overrides?: SegmentationOverrides) => {
     objectStorage: kernel.objectStorage,
     providerAccounting: kernel.providerAccounting,
     uploadIntentStore: kernel.uploadIntentStore,
+    writeManualRegion: createManualRegionWriter(kernel.transactionRunner),
     permissionChecker: kernel.permissionChecker,
     idGenerator: kernel.idGenerator,
     clock: kernel.clock,

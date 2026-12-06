@@ -51,13 +51,13 @@ const open = async () => {
   if (!canvas) throw new Error('canvas missing');
 
   /** A pointer event at a point of the photo, in photo pixels. */
-  const pointer = (type: string, x: number, y: number) => {
+  const pointer = (type: string, x: number, y: number, pointerId = 1) => {
     const rect = canvas.getBoundingClientRect();
     canvas.dispatchEvent(
       new PointerEvent(type, {
         bubbles: true,
         cancelable: true,
-        pointerId: 1,
+        pointerId,
         pointerType: 'mouse',
         button: 0,
         clientX: rect.left + (x / 200) * rect.width,
@@ -129,3 +129,16 @@ test.each(['pointercancel', 'lostpointercapture'])(
     expect(alphaAt(180, 180)).toBe(255);
   }
 );
+
+test('a second pointer cannot paint or end the first stroke', async () => {
+  const { pointer, alphaAt } = await open();
+  pointer('pointerdown', 20, 100);
+  pointer('pointerdown', 180, 180, 2);
+  pointer('pointermove', 180, 180, 2);
+  pointer('pointerup', 180, 180, 2);
+  pointer('pointermove', 180, 100);
+  pointer('pointerup', 180, 100);
+
+  expect(alphaAt(100, 100)).toBeLessThan(100);
+  expect(alphaAt(180, 180)).toBe(255);
+});
