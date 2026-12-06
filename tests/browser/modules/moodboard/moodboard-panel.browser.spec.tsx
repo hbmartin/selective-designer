@@ -202,6 +202,51 @@ it.each(['focus moved', 'design changed'] as const)(
   }
 );
 
+it('moves focus to the heading while an uncached design loads', async () => {
+  await i18n.changeLanguage('en');
+  const retryRead = Promise.withResolvers<[]>();
+  const replacement = Promise.withResolvers<[]>();
+  onTestFinished(() => {
+    retryRead.resolve([]);
+    replacement.resolve([]);
+  });
+  listItems
+    .mockReset()
+    .mockRejectedValueOnce(new Error('Items unavailable'))
+    .mockReturnValueOnce(retryRead.promise)
+    .mockReturnValue(replacement.promise);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  onTestFinished(() => client.clear());
+  const panelFor = (id: DesignId) => (
+    <QueryClientProvider client={client}>
+      <MoodboardPanel designId={id} />
+    </QueryClientProvider>
+  );
+  const view = await render(panelFor(designId));
+  const panel = page.getByRole('complementary', { name: 'Mood board' });
+  const retry = panel.getByRole('button', { name: 'Retry' });
+  const heading = panel.getByRole('heading', { name: 'Mood board' });
+  await expect.element(retry).toBeEnabled();
+  (retry.element() as HTMLButtonElement).focus();
+  await setupUser().keyboard('{Enter}');
+  await expect.element(retry).toHaveAttribute('aria-busy', 'true');
+  await expect.element(retry).toHaveFocus();
+
+  await view.rerender(panelFor(okValue(toDesignId('another-design'))));
+  await expect
+    .element(panel.getByRole('group', { name: 'Loading mood board items' }))
+    .toBeVisible();
+  await expect.element(heading).toHaveFocus();
+
+  replacement.resolve([]);
+  await expect
+    .element(panel.getByText('Your mood board is empty'))
+    .toBeVisible();
+  await expect.element(heading).toHaveFocus();
+});
+
 const mountItems = async () => {
   await i18n.changeLanguage('en');
   const client = new QueryClient({
@@ -222,6 +267,12 @@ const mountItems = async () => {
   return { panel, card };
 };
 
+const itemsInOrder = [
+  itemNamed('Oak finish', 'Materials'),
+  itemNamed('Linen weave', 'Materials'),
+  itemNamed('Brass lamp', 'Lighting'),
+] as const;
+
 it.each([
   { removed: 'Oak finish', focus: 'Linen weave' },
   { removed: 'Linen weave', focus: 'Brass lamp' },
@@ -229,18 +280,15 @@ it.each([
 ])(
   'focuses the neighbouring card after removing $removed',
   async ({ removed, focus }) => {
-    const items = [
-      itemNamed('Oak finish', 'Materials'),
-      itemNamed('Linen weave', 'Materials'),
-      itemNamed('Brass lamp', 'Lighting'),
-    ];
     const removal = Promise.withResolvers<void>();
     onTestFinished(() => removal.resolve());
     removeItem.mockReset().mockReturnValueOnce(removal.promise);
     listItems
       .mockReset()
-      .mockResolvedValueOnce(items)
-      .mockResolvedValue(items.filter((entry) => entry.name !== removed));
+      .mockResolvedValueOnce(itemsInOrder)
+      .mockResolvedValue(
+        itemsInOrder.filter((entry) => entry.name !== removed)
+      );
     const { panel, card } = await mountItems();
 
     const remove = card(removed).getByRole('button', { name: 'Remove' });
@@ -252,6 +300,86 @@ it.each([
 
     await expect.element(panel.getByText(removed)).not.toBeInTheDocument();
     await expect.element(card(focus)).toHaveFocus();
+  }
+);
+
+const startRemovingOakFinish = async () => {
+  const removal = Promise.withResolvers<void>();
+  onTestFinished(() => removal.resolve());
+  const [oak, linen] = itemsInOrder;
+  removeItem.mockReset().mockReturnValueOnce(removal.promise);
+  listItems
+    .mockReset()
+    .mockResolvedValueOnce([oak, linen])
+    .mockResolvedValue([linen]);
+  const { panel, card } = await mountItems();
+  const remove = card('Oak finish').getByRole('button', { name: 'Remove' });
+  const user = setupUser();
+  (remove.element() as HTMLButtonElement).focus();
+  await user.keyboard('{Enter}');
+  await expect.element(remove).toHaveAttribute('aria-busy', 'true');
+  const completeRemoval = async () => {
+    removal.resolve();
+    await expect.element(panel.getByText('Oak finish')).not.toBeInTheDocument();
+  };
+  return { card, user, completeRemoval };
+};
+
+it('recovers focus after removal when Shift+Tab moves to Edit on the deleted card', async () => {
+  const { card, user, completeRemoval } = await startRemovingOakFinish();
+  await user.tab({ shift: true });
+  await expect
+    .element(card('Oak finish').getByRole('button', { name: 'Edit' }))
+    .toHaveFocus();
+
+  await completeRemoval();
+
+  await expect.element(card('Linen weave')).toHaveFocus();
+});
+
+it('keeps focus on Edit when the user tabs to the surviving card during removal', async () => {
+  const { card, user, completeRemoval } = await startRemovingOakFinish();
+  const edit = card('Linen weave').getByRole('button', { name: 'Edit' });
+  await user.tab();
+  await expect.element(edit).toHaveFocus();
+
+  await completeRemoval();
+
+  await expect.element(edit).toHaveFocus();
+});
+
+it.each([
+  { pending: 'Linen weave', focused: 'Oak finish', survivor: 'Brass lamp' },
+  { pending: 'Brass lamp', focused: 'Linen weave', survivor: 'Oak finish' },
+])(
+  'focuses $survivor when a single refresh removes two cards',
+  async ({ pending, focused, survivor }) => {
+    const removal = Promise.withResolvers<void>();
+    onTestFinished(() => removal.resolve());
+    removeItem.mockReset().mockReturnValue(removal.promise);
+    listItems
+      .mockReset()
+      .mockResolvedValueOnce(itemsInOrder)
+      .mockResolvedValue(
+        itemsInOrder.filter((entry) => entry.name === survivor)
+      );
+    const { panel, card } = await mountItems();
+    const pendingRemove = card(pending).getByRole('button', { name: 'Remove' });
+    const focusedRemove = card(focused).getByRole('button', { name: 'Remove' });
+    const user = setupUser();
+
+    (pendingRemove.element() as HTMLButtonElement).focus();
+    await user.keyboard('{Enter}');
+    await expect.element(pendingRemove).toHaveAttribute('aria-busy', 'true');
+    (focusedRemove.element() as HTMLButtonElement).focus();
+    await user.keyboard('{Enter}');
+    await expect.element(focusedRemove).toHaveAttribute('aria-busy', 'true');
+    await expect.element(focusedRemove).toHaveFocus();
+    removal.resolve();
+
+    await expect.element(panel.getByText(pending)).not.toBeInTheDocument();
+    await expect.element(panel.getByText(focused)).not.toBeInTheDocument();
+    await expect.element(card(survivor)).toHaveFocus();
   }
 );
 

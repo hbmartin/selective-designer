@@ -379,6 +379,38 @@ it.each(['focus moved', 'query changed'] as const)(
   }
 );
 
+it('moves focus to the heading while an uncached item query loads', async () => {
+  const failure = {
+    type: 'error',
+    errorUpdateCount: 1,
+    retryAction: vi.fn(async () => {}),
+    retrying: false,
+  } as const;
+  const editor = await mountEditor({ initialItemsUnavailable: failure });
+  const panel = page.getByRole('complementary', { name: 'Edits' });
+  const retry = panel.getByRole('button', { name: 'Retry' });
+  const heading = panel.getByRole('heading', { name: 'Mood board' });
+  await expect.element(retry).toBeEnabled();
+  (retry.element() as HTMLButtonElement).focus();
+  await setupUser().keyboard('{Enter}');
+  expect(failure.retryAction).toHaveBeenCalledOnce();
+  await editor.changeItems([], { ...failure, retrying: true });
+  await expect.element(retry).toHaveFocus();
+
+  const nextQueryKey = 'items-for-another-design';
+  await editor.changeItems([], { type: 'loading' }, nextQueryKey);
+  await expect
+    .element(panel.getByRole('group', { name: 'Loading mood board items' }))
+    .toBeVisible();
+  await expect.element(heading).toHaveFocus();
+
+  await editor.changeItems(['chair-a'], undefined, nextQueryKey);
+  await expect
+    .element(panel.getByRole('button', { name: 'Place chair-a' }))
+    .toBeVisible();
+  await expect.element(heading).toHaveFocus();
+});
+
 it('reannounces cached item failures and keeps the same focused Retry while fetching', async () => {
   const retryAction = vi.fn(async () => {});
   const failure = {
