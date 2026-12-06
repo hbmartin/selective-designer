@@ -1,4 +1,4 @@
-import { expect, test } from '@tests/e2e/utils';
+import { expect, type Request, test } from '@tests/e2e/utils';
 import { installConsoleErrorGuard } from '@tests/e2e/utils/console-error-guard';
 import { USER_EMAIL, USER_FILE } from '@tests/e2e/utils/constants';
 import {
@@ -16,6 +16,12 @@ test('retries a saved brush selection after losing the reply', async ({
   test.setTimeout(60_000);
   const designId = await seedEditorDesign(USER_EMAIL);
   const designUrl = `/app/designs/${designId}`;
+  const inFlight = new Set<Request>();
+  context.on('request', (request) => {
+    if (request.resourceType() !== 'eventsource') inFlight.add(request);
+  });
+  context.on('requestfinished', (request) => inFlight.delete(request));
+  context.on('requestfailed', (request) => inFlight.delete(request));
   let uploads = 0;
   const submittedMasks: string[] = [];
   page.on('request', (request) => {
@@ -112,4 +118,11 @@ test('retries a saved brush selection after losing the reply', async ({
     (Math.floor(height / 2) * width + Math.floor(width / 2)) * channels;
   expect(data[center]).toBe(255);
   expect(data[0]).toBe(0);
+
+  // Finish both documents' reads before teardown closes their connections.
+  // Vite broadcasts aborted HTTP requests to the next browser test.
+  await expect
+    .poll(() => Array.from(inFlight, (request) => request.resourceType()))
+    .toEqual([]);
+  await reopened.close();
 });
