@@ -310,6 +310,8 @@ const EditorBody = (
   const scopeKey = useCurrentScopeKey();
   const queryClient = useQueryClient();
   const { itemsUnavailable, store, source } = props;
+  const itemLoadFailure =
+    itemsUnavailable?.type === 'error' ? itemsUnavailable : undefined;
   const editSet = useStore(store, (state) => state.editSet);
   const draftRevision = useStore(store, (state) => state.revision);
   const draftLoadVersion = useStore(store, (state) => state.loadVersion);
@@ -726,6 +728,7 @@ const EditorBody = (
         <p
           role="status"
           aria-atomic="true"
+          data-testid="region-save-status"
           className={
             pendingSelection ? 'text-xs text-muted-foreground' : 'sr-only'
           }
@@ -884,21 +887,29 @@ const EditorBody = (
               ))}
             </div>
           )}
-          {itemsUnavailable?.type === 'error' && (
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-xs text-muted-foreground">
-                {t('rendering:items.loadFailed')}
-              </p>
+          <div
+            className={
+              itemLoadFailure ? 'flex flex-wrap items-center gap-2' : 'sr-only'
+            }
+          >
+            <p
+              role="status"
+              aria-atomic="true"
+              className="text-xs text-muted-foreground"
+            >
+              {itemLoadFailure ? t('rendering:items.loadFailed') : ''}
+            </p>
+            {itemLoadFailure && (
               <Button
                 size="xs"
                 variant="secondary"
-                loading={itemsUnavailable.retrying}
-                onClick={() => void itemsUnavailable.retryAction()}
+                loading={itemLoadFailure.retrying}
+                onClick={() => void itemLoadFailure.retryAction()}
               >
                 {t('rendering:items.retry')}
               </Button>
-            </div>
-          )}
+            )}
+          </div>
           {!itemsUnavailable && props.items.length === 0 && (
             <p className="text-xs text-muted-foreground">
               {t('rendering:items.empty')}

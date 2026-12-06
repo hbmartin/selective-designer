@@ -82,6 +82,60 @@ afterEach(async () => {
   await rm(parent, { recursive: true, force: true });
 });
 
+describe('object write header limit', () => {
+  const objectKey = 'uploads/base.png';
+  const contentType = 'image/png';
+  const body = Uint8Array.of(42);
+  const cacheControl = 'é'.repeat(100);
+  const headerBytes = Buffer.byteLength(
+    JSON.stringify({ key: objectKey, contentType, cacheControl }) + '\n'
+  );
+  const atLimit = {
+    objectKey,
+    contentType,
+    body,
+    cacheControl: cacheControl + 'x'.repeat(8192 - headerBytes),
+  };
+  const oversized = { ...atLimit, cacheControl: atLimit.cacheControl + 'x' };
+
+  it.each(['putObject', 'createObject'] as const)(
+    '%s enforces the encoded header limit before writing',
+    async (write) => {
+      const storage = createStorage();
+      const writeHeader = (input: typeof atLimit) =>
+        write === 'putObject'
+          ? storage.putObject(input).then((result) => result.map(() => null))
+          : storage
+              .createObject(input)
+              .then((result) => result.map(() => null));
+      expect((await writeHeader(oversized)).isError()).toBe(true);
+      expect(await readdir(parent)).toEqual([]);
+
+      okValue(await writeHeader(atLimit));
+      expect(okValue(await storage.getObjectBytes(objectKey, 1))).toEqual({
+        type: 'object_found',
+        bytes: body,
+        contentType,
+      });
+    }
+  );
+
+  it('leaves the previous object readable after rejecting a replacement', async () => {
+    const storage = createStorage();
+    okValue(await storage.putObject(atLimit));
+    expect(
+      (
+        await storage.putObject({ ...oversized, body: Uint8Array.of(9) })
+      ).isError()
+    ).toBe(true);
+    const response = await storage.handleRequest(
+      new Request(await signedReadUrl(storage, objectKey))
+    );
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(body);
+  });
+});
+
 describe('object key listing', () => {
   it.each(['missing newline', 'broken JSON\n', '{}\n'])(
     'advances past an object with a malformed header (%j)',

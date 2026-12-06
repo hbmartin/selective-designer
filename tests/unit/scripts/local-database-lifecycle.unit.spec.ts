@@ -81,6 +81,7 @@ it('keeps the database through a temporary command and shuts down on final relea
     "console.log('lease child ready'); process.stdin.resume();",
   ];
   const ownerLog = path.join(fixture, '.local-database', 'owner.log');
+  const migrationRelease = path.join(fixture, 'continue-migration');
   try {
     const lib = path.join(fixture, 'scripts', 'lib');
     await mkdir(lib, { recursive: true });
@@ -107,7 +108,12 @@ it('keeps the database through a temporary command and shuts down on final relea
             console.error('fixture SQL error');
             process.exit(7);
           }
-          setTimeout(() => {}, 1000);
+          if (process.env.FIXTURE_HOLD_MIGRATION === '1') {
+            const { existsSync } = require('node:fs');
+            const poll = setInterval(() => {
+              if (existsSync('continue-migration')) clearInterval(poll);
+            }, 20);
+          }
         }`
       ),
     ]);
@@ -130,7 +136,9 @@ it('keeps the database through a temporary command and shuts down on final relea
       ),
     ]);
 
-    const interrupted = spawnCli(['run', ...hold]);
+    const interrupted = spawnCli(['run', ...hold], url, {
+      FIXTURE_HOLD_MIGRATION: '1',
+    });
     await expect
       .poll(() => readFile(ownerLog, 'utf8').catch(() => ''), {
         timeout: 10_000,
@@ -141,6 +149,7 @@ it('keeps the database through a temporary command and shuts down on final relea
 
     const temporary = spawnCli(['run', ...hold]);
     const dev = spawnCli(['serve']);
+    await writeFile(migrationRelease, '');
     await expect
       .poll(temporary.output, { timeout: 10_000 })
       .toContain('lease child ready');
@@ -179,6 +188,13 @@ it('keeps the database through a temporary command and shuts down on final relea
       requireUnusedDatabasePort(database.port)
     ).resolves.toBeUndefined();
 
+    await writeFile(path.dirname(ownerLog), 'Block creation of the directory');
+    const unavailableLog = spawnCli(['serve']);
+    expect(await unavailableLog.finished).toMatchObject({ code: 1 });
+    expect(unavailableLog.output()).toContain(ownerLog);
+    expect(unavailableLog.output()).toContain('Could not write owner log');
+    expect(unavailableLog.output()).toMatch(/EEXIST.*mkdir/u);
+
     const external = 'postgres://dummy@remote.invalid/app';
     const passThrough = spawnCli(
       [
@@ -196,6 +212,7 @@ it('keeps the database through a temporary command and shuts down on final relea
       requireUnusedDatabasePort(ownership.port)
     ).resolves.toBeUndefined();
   } finally {
+    await writeFile(migrationRelease, '');
     for (const child of children) child.kill('SIGTERM');
     await Promise.allSettled(exits);
     await rm(fixture, { recursive: true, force: true });
