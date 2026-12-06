@@ -46,6 +46,7 @@ const dataDirectory = path.join(directory, 'data');
 const ownerLog = path.join(directory, 'owner.log');
 const checkout = checkoutIdentity(root);
 const WAIT_TIMEOUT_MS = 120_000;
+const STARTUP_STDERR_LIMIT = 4 * 1024;
 
 const log = (message) => console.log(`[local-database] ${message}`);
 const withOwnerLog = (message) => `${message} See ${ownerLog}.`;
@@ -226,48 +227,66 @@ function launchOwner() {
     [fileURLToPath(import.meta.url), 'own'],
     {
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       windowsHide: true,
     }
   );
+  const stderr = child.stderr;
+  let stderrTail = Buffer.alloc(0);
+  stderr?.on('data', (chunk) => {
+    stderrTail = Buffer.concat([
+      stderrTail,
+      chunk.subarray(-STARTUP_STDERR_LIMIT),
+    ]).subarray(-STARTUP_STDERR_LIMIT);
+  });
+  stderr?.unref();
   let failure;
   let exited = false;
-  child.on('exit', (code, signal) => {
+  // Wait for stderr to drain before reporting the startup error.
+  child.once('close', (code, signal) => {
     exited = true;
-    if (code !== 0 && !failure)
-      failure = new Error(
-        withOwnerLog(
-          `The local database owner exited during startup (${signal ?? code}).`
-        )
-      );
+    if (code === 0 || failure) return;
+    const message = withOwnerLog(
+      `The local database owner exited during startup (${signal ?? code}).`
+    );
+    failure = new Error(
+      [message, stderrTail.toString('utf8').trim()].filter(Boolean).join('\n')
+    );
   });
-  child.on('error', (error) => {
+  child.once('error', (error) => {
     failure = new Error(withOwnerLog(error.message), { cause: error });
   });
   child.unref();
-  return () => {
-    if (failure) throw failure;
-    return exited;
+  return {
+    hasExited: () => {
+      if (failure) throw failure;
+      return exited;
+    },
+    closeDiagnostics: () => stderr?.destroy(),
   };
 }
 
 const openLocalDatabase = async (mayStart) => {
   const deadline = Date.now() + WAIT_TIMEOUT_MS;
-  let checkLaunch;
-  while (Date.now() < deadline) {
-    // oxlint-disable-next-line no-await-in-loop -- serial ownership handshake.
-    const existing = await leaseLocalDatabase(checkout);
-    if (existing.state === 'ready') return existing;
-    if (checkLaunch?.()) checkLaunch = undefined;
-    if (existing.state === 'absent' && !mayStart) {
-      // oxlint-disable-next-line no-await-in-loop -- fail clearly on a foreign listener.
-      await requireUnusedDatabasePort();
+  let launch;
+  try {
+    while (Date.now() < deadline) {
+      // oxlint-disable-next-line no-await-in-loop -- serial ownership handshake.
+      const existing = await leaseLocalDatabase(checkout);
+      if (existing.state === 'ready') return existing;
+      if (launch?.hasExited()) launch = undefined;
+      if (existing.state === 'absent' && !mayStart) {
+        // oxlint-disable-next-line no-await-in-loop -- fail clearly on a foreign listener.
+        await requireUnusedDatabasePort();
+      }
+      if (existing.state === 'absent' && mayStart) launch ??= launchOwner();
+      // oxlint-disable-next-line no-await-in-loop -- wait for the owner to publish readiness.
+      await delay(250);
     }
-    if (existing.state === 'absent' && mayStart) checkLaunch ??= launchOwner();
-    // oxlint-disable-next-line no-await-in-loop -- wait for the owner to publish readiness.
-    await delay(250);
+    throw new Error(withOwnerLog('The local database did not start in time.'));
+  } finally {
+    launch?.closeDiagnostics();
   }
-  throw new Error(withOwnerLog('The local database did not start in time.'));
 };
 
 const serve = async () => {

@@ -187,6 +187,13 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
       contentType: input.contentType,
       ...(input.cacheControl ? { cacheControl: input.cacheControl } : {}),
     };
+    const headerBytes = Buffer.from(`${JSON.stringify(header)}\n`, 'utf8');
+    if (headerBytes.byteLength > MAX_HEADER_BYTES) {
+      throw storageError(
+        'OBJECT_STORAGE_HEADER_TOO_LARGE',
+        'Stored object header exceeds the byte limit'
+      );
+    }
     const temporaryDirectory = path.join(this.root(), 'tmp');
     await Promise.all([
       mkdir(temporaryDirectory, { recursive: true }),
@@ -195,13 +202,7 @@ export class FilesystemObjectStorage implements ObjectStoragePort {
       }),
     ]);
     const temporaryPath = path.join(temporaryDirectory, randomUUID());
-    await writeFile(
-      temporaryPath,
-      Buffer.concat([
-        Buffer.from(`${JSON.stringify(header)}\n`, 'utf8'),
-        input.body,
-      ])
-    );
+    await writeFile(temporaryPath, Buffer.concat([headerBytes, input.body]));
     return temporaryPath;
   }
 

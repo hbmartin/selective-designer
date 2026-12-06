@@ -202,6 +202,7 @@ const mountEditor = async ({
   guardNavigation = false,
   createRegionAction = async () => ({ type: 'region_saved' }),
   onDiscardRegion,
+  initialItemsUnavailable,
 }: {
   showNotifications?: boolean;
   client?: QueryClient;
@@ -210,9 +211,13 @@ const mountEditor = async ({
   guardNavigation?: boolean;
   createRegionAction?: RenderingEditorProps['createRegionAction'];
   onDiscardRegion?: RenderingEditorProps['onDiscardRegion'];
+  initialItemsUnavailable?: RenderingEditorProps['itemsUnavailable'];
 } = {}) => {
   const onSubmitted = vi.fn();
-  const editor = (itemIds: string[]) => (
+  const editor = (
+    itemIds: string[],
+    itemsUnavailable?: RenderingEditorProps['itemsUnavailable']
+  ) => (
     <QueryClientProvider client={client}>
       {wrapEditor(
         <RenderingEditor
@@ -230,6 +235,7 @@ const mountEditor = async ({
             imageSize: null,
             ready: true,
           }))}
+          itemsUnavailable={itemsUnavailable}
           regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
           onSegmentAt={vi.fn()}
           createRegionAction={createRegionAction}
@@ -240,7 +246,10 @@ const mountEditor = async ({
       {showNotifications && <Sonner />}
     </QueryClientProvider>
   );
-  const initialEditor = editor(['chair-a', 'chair-b']);
+  const initialEditor = editor(
+    initialItemsUnavailable ? [] : ['chair-a', 'chair-b'],
+    initialItemsUnavailable
+  );
   const root = createRootRoute();
   const router = guardNavigation
     ? createRouter({
@@ -270,9 +279,48 @@ const mountEditor = async ({
     history: router?.history,
     onSubmitted,
     unmount: view.unmount,
-    changeItems: (itemIds: string[]) => view.rerender(editor(itemIds)),
+    changeItems: (
+      itemIds: string[],
+      itemsUnavailable?: RenderingEditorProps['itemsUnavailable']
+    ) => view.rerender(editor(itemIds, itemsUnavailable)),
   };
 };
+
+it('announces an initial item-load failure in the same status region through Retry', async () => {
+  const editor = await mountEditor({
+    initialItemsUnavailable: { type: 'loading' },
+  });
+  const editPanel = page.getByRole('complementary', { name: 'Edits' });
+  await expect
+    .element(editPanel.getByRole('group', { name: 'Loading mood board items' }))
+    .toBeVisible();
+  const status = editPanel.getByRole('status');
+  const originalStatus = status.element();
+  expect(originalStatus).toBeEmptyDOMElement();
+
+  const move = page.getByRole('button', { name: 'Move', exact: true });
+  (move.element() as HTMLButtonElement).focus();
+  await editor.changeItems([], {
+    type: 'error',
+    retryAction: () => editor.changeItems(['chair-a']),
+    retrying: false,
+  });
+  await expect
+    .element(status)
+    .toHaveTextContent('Mood board items couldn’t be loaded.');
+  expect(status.element()).toBe(originalStatus);
+  await expect.element(move).toHaveFocus();
+
+  const retry = editPanel.getByRole('button', { name: 'Retry' });
+  expect(originalStatus.contains(retry.element())).toBe(false);
+  (retry.element() as HTMLButtonElement).focus();
+  await setupUser().keyboard('{Enter}');
+  await expect
+    .element(editPanel.getByRole('button', { name: 'Place chair-a' }))
+    .toBeVisible();
+  expect(status.element()).toBe(originalStatus);
+  expect(originalStatus).toBeEmptyDOMElement();
+});
 
 const drawBrushDot = async () => {
   await page.getByRole('button', { name: 'Brush', exact: true }).click();
@@ -296,7 +344,8 @@ it('keeps brush recovery available after switching tools and retries the same ma
     .mockReturnValueOnce(reply.promise);
   await mountEditor({ createRegionAction });
   await drawBrushDot();
-  const status = page.getByRole('status').element();
+  const selectionStatus = page.getByTestId('region-save-status');
+  const status = selectionStatus.element();
   const save = page.getByRole('button', { name: 'Save brushed region' });
   const retry = page.getByRole('button', { name: 'Retry saving selection' });
   const discard = page.getByRole('button', { name: 'Discard selection' });
@@ -304,7 +353,7 @@ it('keeps brush recovery available after switching tools and retries the same ma
   (save.element() as HTMLButtonElement).focus();
   await setupUser().keyboard('{Enter}');
   await expect.element(page.getByText('Saving selection…')).toBeVisible();
-  expect(page.getByRole('status').element()).toBe(status);
+  expect(selectionStatus.element()).toBe(status);
   await expect.element(save).toHaveFocus();
   await expect.element(retry).not.toBeInTheDocument();
   await expect.element(discard).not.toBeInTheDocument();

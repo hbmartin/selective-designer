@@ -199,11 +199,17 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           </div>
         </div>
       )}
-      {loadFailed && (
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="text-sm text-muted-foreground">
-            {t('moodboard:panel.loadFailed')}
-          </p>
+      <div
+        className={loadFailed ? 'flex flex-wrap items-center gap-2' : 'sr-only'}
+      >
+        <p
+          role="status"
+          aria-atomic="true"
+          className="text-sm text-muted-foreground"
+        >
+          {loadFailed ? t('moodboard:panel.loadFailed') : ''}
+        </p>
+        {loadFailed && (
           <Button
             size="sm"
             variant="secondary"
@@ -212,8 +218,8 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
           >
             {t('moodboard:panel.retry')}
           </Button>
-        </div>
-      )}
+        )}
+      </div>
       {items && groups.length === 0 && (
         <EmptyState
           size="sm"
