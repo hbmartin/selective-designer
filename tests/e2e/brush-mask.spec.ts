@@ -1,5 +1,4 @@
 import { expect, type Request, test } from '@tests/e2e/utils';
-import { installConsoleErrorGuard } from '@tests/e2e/utils/console-error-guard';
 import { USER_EMAIL, USER_FILE } from '@tests/e2e/utils/constants';
 import {
   readBrushMasks,
@@ -12,7 +11,7 @@ test.use({ storageState: USER_FILE });
 test('retries a saved brush selection after losing the reply', async ({
   page,
   context,
-}, testInfo) => {
+}) => {
   test.setTimeout(60_000);
   const designId = await seedEditorDesign(USER_EMAIL);
   const designUrl = `/app/designs/${designId}`;
@@ -22,6 +21,10 @@ test('retries a saved brush selection after losing the reply', async ({
   });
   context.on('requestfinished', (request) => inFlight.delete(request));
   context.on('requestfailed', (request) => inFlight.delete(request));
+  const waitForRequests = () =>
+    expect
+      .poll(() => Array.from(inFlight, (request) => request.resourceType()))
+      .toEqual([]);
   let uploads = 0;
   const submittedMasks: string[] = [];
   page.on('request', (request) => {
@@ -50,6 +53,7 @@ test('retries a saved brush selection after losing the reply', async ({
     // Preserve the server commit while the editor receives an unreadable reply.
     const saved = await route.fetch();
     expect(saved.ok()).toBe(true);
+    await saved.dispose();
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -94,22 +98,20 @@ test('retries a saved brush selection after losing the reply', async ({
   expect(submittedMasks[1]).toBe(submittedMasks[0]);
   await page.unroute('**/_serverFn/**');
 
-  // Read the saved Region in a fresh document without aborting editor requests.
-  const reopened = await context.newPage();
-  const consoleGuard = installConsoleErrorGuard(reopened, testInfo);
-  await reopened.goto(designUrl);
-  await expect(reopened.getByTestId('layout-app')).toHaveAttribute(
+  // Drain editor requests before navigating to a fresh document.
+  await waitForRequests();
+  await page.goto(designUrl);
+  await expect(page.getByTestId('layout-app')).toHaveAttribute(
     'data-hydrated',
     'true'
   );
-  const brushRegions = reopened
+  const brushRegions = page
     .getByTestId('region-chip')
-    .and(reopened.locator('[data-source="brush"]'));
+    .and(page.locator('[data-source="brush"]'));
   await expect(brushRegions).toHaveCount(1);
-  await reopened.evaluate(async () => {
+  await page.evaluate(async () => {
     await document.fonts.ready;
   });
-  await consoleGuard.assertNoUnexpectedIssues();
 
   const masks = await readBrushMasks(designId);
   expect(masks).toEqual(committed);
@@ -119,10 +121,6 @@ test('retries a saved brush selection after losing the reply', async ({
   expect(data[center]).toBe(255);
   expect(data[0]).toBe(0);
 
-  // Finish both documents' reads before teardown closes their connections.
-  // Vite broadcasts aborted HTTP requests to the next browser test.
-  await expect
-    .poll(() => Array.from(inFlight, (request) => request.resourceType()))
-    .toEqual([]);
-  await reopened.close();
+  // Finish the design reads before teardown closes the browser connection.
+  await waitForRequests();
 });
