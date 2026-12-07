@@ -300,7 +300,12 @@ export const CutoutEditorDialog = (props: {
           </div>
         </DialogBody>
         <DialogFooter>
-          <Button className="w-full" loading={saving} onClick={save}>
+          <Button
+            className="w-full"
+            focusableWhenDisabled
+            loading={saving}
+            onClick={save}
+          >
             {t('moodboard:cutout.save')}
           </Button>
         </DialogFooter>

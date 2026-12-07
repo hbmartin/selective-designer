@@ -45,13 +45,11 @@ async function managedRoot(root: string, create: boolean) {
   ]) {
     if (create)
       await mkdir(directory).catch((error: unknown) => {
-        if (
-          !(
-            error instanceof Error &&
-            'code' in error &&
-            error.code === 'EEXIST'
-          )
-        )
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'EEXIST'
+        ))
           throw error;
       });
     if (!(await directoryExists(directory))) return false;

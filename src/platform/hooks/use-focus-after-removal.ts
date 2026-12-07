@@ -7,8 +7,8 @@ import {
   useRef,
 } from 'react';
 
-/** Elements whose React tree, portals included, holds focus. */
-const focusedTrees = new WeakSet<Element>();
+/** Last focused target in each tracked React tree, including portals. */
+const focusedTargets = new WeakMap<Element, EventTarget>();
 
 /**
  * Spread on an element so that focus inside content it portals elsewhere,
@@ -18,10 +18,12 @@ const focusedTrees = new WeakSet<Element>();
  */
 export const trackFocusThroughPortals = {
   onFocus: (event: FocusEvent<HTMLElement>) => {
-    focusedTrees.add(event.currentTarget);
+    focusedTargets.set(event.currentTarget, event.target);
   },
   onBlur: (event: FocusEvent<HTMLElement>) => {
-    focusedTrees.delete(event.currentTarget);
+    if (focusedTargets.get(event.currentTarget) === event.target) {
+      focusedTargets.delete(event.currentTarget);
+    }
   },
 };
 
@@ -32,7 +34,11 @@ export const trackFocusThroughPortals = {
 const holdsFocus = (element: HTMLElement) => {
   const { activeElement, body } = element.ownerDocument;
   if (!activeElement || activeElement === body) return false;
-  return element.contains(activeElement) || focusedTrees.has(element);
+  // Unmounting a focused portal can leave the record behind without a blur.
+  return (
+    element.contains(activeElement) ||
+    focusedTargets.get(element) === activeElement
+  );
 };
 
 /**

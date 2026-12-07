@@ -17,11 +17,12 @@ import {
 import { type ItemView, toItemCategory, toItemName } from '@/modules/moodboard';
 import { MoodboardPanel } from '@/modules/moodboard/presentation';
 
-// The real item dialog, unlike moodboard-panel.browser.spec.tsx: these cases
+// The real item dialogs, unlike moodboard-panel.browser.spec.tsx: these cases
 // need focus inside its portaled popup when the card that owns it goes away.
 
 const listItems = vi.hoisted(() => vi.fn());
 const updateItem = vi.hoisted(() => vi.fn());
+const correctCutout = vi.hoisted(() => vi.fn());
 const designId = okValue(toDesignId('design'));
 const itemsKey = (id: DesignId) => ['moodboard-items', id];
 const timestamp = new Date(0);
@@ -67,6 +68,9 @@ vi.mock('@/modules/auth/client', () => ({
 vi.mock('@/modules/moodboard/presentation/source-photos', () => ({
   SourcePhotos: () => null,
 }));
+vi.mock('@/platform/components/upload/upload-file', () => ({
+  uploadFileToRoute: async () => 'items/cutout-fixture.png',
+}));
 vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
   moodboardQueries: {
     all: () => ['moodboard-items'],
@@ -82,6 +86,7 @@ vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
     updateItem: () => ({ mutationFn: updateItem }),
     removeItem: () => ({ mutationFn: vi.fn() }),
     retryCutout: () => ({ mutationFn: vi.fn() }),
+    correctCutout: () => ({ mutationFn: correctCutout }),
   },
 }));
 
@@ -90,11 +95,14 @@ const linen = itemNamed('Linen weave', 'Materials');
 const brass = itemNamed('Brass lamp', 'Lighting');
 const movedOak = { ...oak, category: brass.category };
 
-const openOakEditor = async (refreshed: readonly ItemView[]) => {
+const mountBoard = async (
+  initial: readonly ItemView[],
+  refreshed: readonly ItemView[]
+) => {
   await i18n.changeLanguage('en');
   listItems
     .mockReset()
-    .mockResolvedValueOnce([oak, linen, brass])
+    .mockResolvedValueOnce(initial)
     .mockResolvedValue(refreshed);
   updateItem.mockReset().mockResolvedValue(undefined);
   const client = new QueryClient({
@@ -109,6 +117,11 @@ const openOakEditor = async (refreshed: readonly ItemView[]) => {
   const panel = page.getByRole('complementary', { name: 'Mood board' });
   const card = (name: string) =>
     panel.getByTestId('moodboard-item').filter({ hasText: name });
+  return { client, card };
+};
+
+const openOakEditor = async (refreshed: readonly ItemView[]) => {
+  const { client, card } = await mountBoard([oak, linen, brass], refreshed);
   const edit = card('Oak finish').getByRole('button', { name: 'Edit' });
   await expect.element(edit).toBeVisible();
   const originalCard = card('Oak finish').element();
@@ -143,6 +156,77 @@ it('focuses the moved card after saving a new category in its Edit dialog', asyn
   );
   expect(originalCard.isConnected).toBe(false);
   await expect.element(card('Oak finish')).toHaveFocus();
+});
+
+it('keeps the Edit Save button focused while submitting and focuses the moved card', async () => {
+  const { user, dialog, category, card, originalCard } = await openOakEditor([
+    linen,
+    brass,
+    movedOak,
+  ]);
+  const submission = Promise.withResolvers<void>();
+  onTestFinished(() => submission.resolve());
+  updateItem.mockReturnValue(submission.promise);
+
+  await user.clear(category);
+  await user.type(category, 'Lighting');
+  const save = dialog.getByRole('button', { name: 'Save', exact: true });
+  (save.element() as HTMLButtonElement).focus();
+  await user.keyboard('{Enter}');
+
+  await expect.element(save).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(save).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(updateItem).toHaveBeenCalledTimes(1);
+
+  submission.resolve();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(originalCard.isConnected).toBe(false);
+  await expect.element(card('Oak finish')).toHaveFocus();
+});
+
+it('recovers focus if a refresh moves the card while its cut-out Save is pending', async () => {
+  const photo = document.createElement('canvas');
+  photo.width = 2;
+  photo.height = 2;
+  const product: ItemView = {
+    ...oak,
+    kind: 'product',
+    photoUrl: photo.toDataURL(),
+    currentVersion: { ...oak.currentVersion, cutoutStatus: 'ready' },
+  };
+  const submission = Promise.withResolvers<void>();
+  onTestFinished(() => submission.resolve());
+  correctCutout.mockReset().mockReturnValue(submission.promise);
+  const { client, card } = await mountBoard(
+    [product, linen, brass],
+    [linen, brass, { ...product, category: brass.category }]
+  );
+  const oakCard = card('Oak finish');
+  const trigger = oakCard.getByRole('button', { name: 'Correct cut-out' });
+  await expect.element(trigger).toBeVisible();
+  const originalCard = oakCard.element();
+  (trigger.element() as HTMLButtonElement).focus();
+  const user = setupUser();
+  await user.keyboard('{Enter}');
+  const dialog = page.getByRole('dialog', { name: 'Correct cut-out' });
+  const canvas = dialog.getByTestId('cutout-editor-canvas');
+  await expect.element(canvas).toHaveAttribute('width', '2');
+
+  const save = dialog.getByRole('button', { name: 'Save new version' });
+  (save.element() as HTMLButtonElement).focus();
+  await user.keyboard('{Enter}');
+  await expect.poll(() => correctCutout.mock.calls.length).toBe(1);
+  await expect.element(save).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(save).toHaveFocus();
+  await user.keyboard('{Enter}');
+  expect(correctCutout).toHaveBeenCalledTimes(1);
+
+  await client.invalidateQueries({ queryKey: itemsKey(designId) });
+
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(originalCard.isConnected).toBe(false);
+  await expect.element(oakCard).toHaveFocus();
 });
 
 it.each([

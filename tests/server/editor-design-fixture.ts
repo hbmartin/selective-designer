@@ -6,7 +6,10 @@ import { FilesystemObjectStorage } from '@/modules/kernel/infrastructure/storage
 import { resolveE2EDatabase } from './e2e-database-config';
 import { resolveE2EStorageDirectory } from './e2e-storage-config';
 
-export const seedEditorDesign = async (ownerEmail: string) => {
+export const seedEditorDesign = async (
+  ownerEmail: string,
+  swatches: readonly { name: string; category: string }[] = []
+) => {
   const designId = crypto.randomUUID();
   const key = `e2e-fixtures/editor/${designId}.png`;
   const storage = new FilesystemObjectStorage({
@@ -37,6 +40,26 @@ export const seedEditorDesign = async (ownerEmail: string) => {
     );
     if (inserted.rowCount !== 1)
       throw new Error('Editor fixture owner is missing');
+    for (const { name, category } of swatches) {
+      await db.query(
+        `WITH seeded_item AS (
+          INSERT INTO item (id, "designId", kind, name, category, "currentVersionId")
+          VALUES ($1, $2, 'swatch', $3, $4, $5)
+          RETURNING id, "currentVersionId"
+        )
+        INSERT INTO item_version (
+          id, "itemId", number, "photoKey", "photoContentType", "photoWidth", "photoHeight", "cutoutStatus"
+        ) SELECT "currentVersionId", id, 1, $6, 'image/png', 512, 512, 'not_needed' FROM seeded_item`,
+        [
+          crypto.randomUUID(),
+          designId,
+          name,
+          category,
+          crypto.randomUUID(),
+          key,
+        ]
+      );
+    }
   } finally {
     await db.end();
   }

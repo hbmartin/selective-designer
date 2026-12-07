@@ -5,6 +5,7 @@ import {
   type ReactElement,
   useCallback,
   useId,
+  useRef,
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -84,6 +85,7 @@ export const ItemFormDialog = (props: Props) => {
   const queryClient = useQueryClient();
   const scopeKey = useCurrentScopeKey();
   const inputId = useId();
+  const popupRef = useRef<HTMLDivElement>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = props.open ?? uncontrolledOpen;
   const setOpen = props.onOpenChange ?? setUncontrolledOpen;
@@ -130,6 +132,18 @@ export const ItemFormDialog = (props: Props) => {
             vendor: value.vendor || null,
             productUrl: value.productUrl || null,
           });
+          const popup = popupRef.current;
+          const activeElement = popup?.ownerDocument.activeElement;
+          if (
+            value.category.trim() !== props.item.category &&
+            popup?.hasAttribute('data-open') &&
+            activeElement instanceof HTMLInputElement &&
+            popup.contains(activeElement)
+          ) {
+            // Base UI blurs inputs during WebKit's close transition. Keep
+            // focus in the dialog until the old card can hand it to the new one.
+            popup.focus({ preventScroll: true });
+          }
         } else {
           if (!file) {
             toast.error(t('moodboard:form.missingPhoto'));
@@ -193,7 +207,7 @@ export const ItemFormDialog = (props: Props) => {
       }}
     >
       {props.children && <DialogTrigger render={props.children} />}
-      <DialogContent className="sm:max-w-md" onPaste={onPaste}>
+      <DialogContent ref={popupRef} className="sm:max-w-md" onPaste={onPaste}>
         <Form form={form} className="flex flex-col gap-4">
           <DialogHeader>
             <DialogTitle>
@@ -299,7 +313,11 @@ export const ItemFormDialog = (props: Props) => {
             </FormField>
           </DialogBody>
           <DialogFooter>
-            <form.SubmitButton className="w-full" disabled={!isEdit && !file}>
+            <form.SubmitButton
+              className="w-full"
+              disabled={!isEdit && !file}
+              focusableWhenDisabled={isEdit}
+            >
               {isEdit
                 ? t('moodboard:form.saveButton')
                 : t('moodboard:form.createButton')}
