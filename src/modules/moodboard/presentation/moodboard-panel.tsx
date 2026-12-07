@@ -149,12 +149,13 @@ const ItemCard = ({
             size="icon-xs"
             variant="ghost"
             aria-label={t('moodboard:panel.edit')}
+            data-moodboard-edit
           >
             <PencilIcon />
           </Button>
         </ItemFormDialog>
         {item.kind !== 'swatch' && status === 'ready' && (
-          <CutoutEditorTrigger editor={cutoutEditor} item={item}>
+          <CutoutEditorTrigger editor={cutoutEditor} itemId={item.id}>
             <Button
               size="icon-xs"
               variant="ghost"
@@ -231,7 +232,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
     findTargets: findCardTargets,
     findReplacement: findCardReplacement,
   });
-  const cutoutEditor = useCutoutEditor();
+  const cutoutEditor = useCutoutEditor(itemsOptions.queryKey, items);
   const groups = groupByCategory(items ?? []);
 
   return (
@@ -328,7 +329,11 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
       <SourcePhotos designId={props.designId} />
       <CutoutEditorDialog
         editor={cutoutEditor}
-        fallbackFocus={(itemId) => cardFor(itemId) ?? heading.current}
+        fallbackFocus={(itemId) =>
+          cardFor(itemId)?.querySelector<HTMLButtonElement>(
+            '[data-moodboard-edit]'
+          ) ?? heading.current
+        }
       />
     </aside>
   );

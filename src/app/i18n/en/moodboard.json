@@ -54,6 +54,7 @@
     "brushSize": "Brush size",
     "save": "Save new version",
     "saved": "Cut-out saved as a new version",
+    "itemUnavailable": "This item is no longer available in the mood board.",
     "error": "The cut-out could not be saved."
   }
 }

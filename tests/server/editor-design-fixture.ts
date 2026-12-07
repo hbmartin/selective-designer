@@ -74,6 +74,22 @@ export const seedEditorDesign = async (
   return designId;
 };
 
+export const readCurrentItemVersions = async (designId: string) => {
+  const db = new Client({ connectionString: resolveE2EDatabase().databaseUrl });
+  await db.connect();
+  try {
+    const { rows } = await db.query<{ id: string; number: number }>(
+      `SELECT item.id, item_version.number
+       FROM item JOIN item_version ON item."currentVersionId" = item_version.id
+       WHERE item."designId" = $1 AND item."removedAt" IS NULL`,
+      [designId]
+    );
+    return rows;
+  } finally {
+    await db.end();
+  }
+};
+
 export const readBrushMasks = async (designId: string) => {
   const db = new Client({ connectionString: resolveE2EDatabase().databaseUrl });
   await db.connect();

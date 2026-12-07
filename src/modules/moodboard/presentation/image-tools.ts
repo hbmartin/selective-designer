@@ -46,6 +46,12 @@ export const canvasToPngFile = async (
   return new File([blob], name, { type: 'image/png' });
 };
 
+/** Free a canvas's pixel buffer now rather than at the next collection. */
+export const releaseCanvas = (canvas: HTMLCanvasElement) => {
+  canvas.width = 0;
+  canvas.height = 0;
+};
+
 export type CropBox = { x: number; y: number; width: number; height: number };
 
 /** Crop a region (in natural pixels) of a loaded image into a PNG file. */

@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { okValue } from '@tests/support/result';
 import { page, setupUser } from '@tests/utils';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { toast, Toaster } from 'sonner';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
 import i18n from '@/platform/lib/i18n';
@@ -14,6 +15,7 @@ import {
   toObjectKey,
   toScopeKey,
 } from '@/modules/kernel';
+import { ServerFnError } from '@/modules/kernel/client';
 import { type ItemView, toItemCategory, toItemName } from '@/modules/moodboard';
 import { MoodboardPanel } from '@/modules/moodboard/presentation';
 
@@ -23,6 +25,9 @@ import { MoodboardPanel } from '@/modules/moodboard/presentation';
 const listItems = vi.hoisted(() => vi.fn());
 const updateItem = vi.hoisted(() => vi.fn());
 const correctCutout = vi.hoisted(() => vi.fn());
+const uploadFile = vi.hoisted(() =>
+  vi.fn<(input: { file: File; route: string }) => Promise<string>>()
+);
 const designId = okValue(toDesignId('design'));
 const itemsKey = (id: DesignId) => ['moodboard-items', id];
 const timestamp = new Date(0);
@@ -69,7 +74,7 @@ vi.mock('@/modules/moodboard/presentation/source-photos', () => ({
   SourcePhotos: () => null,
 }));
 vi.mock('@/platform/components/upload/upload-file', () => ({
-  uploadFileToRoute: async () => 'items/cutout-fixture.png',
+  uploadFileToRoute: uploadFile,
 }));
 vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
   moodboardQueries: {
@@ -95,6 +100,12 @@ const linen = itemNamed('Linen weave', 'Materials');
 const brass = itemNamed('Brass lamp', 'Lighting');
 const movedOak = { ...oak, category: brass.category };
 
+beforeEach(() => {
+  uploadFile.mockReset().mockResolvedValue('items/cutout-fixture.png');
+  correctCutout.mockReset();
+  toast.dismiss();
+});
+
 const mountBoard = async (
   initial: readonly ItemView[],
   refreshed: readonly ItemView[]
@@ -109,15 +120,70 @@ const mountBoard = async (
     defaultOptions: { queries: { retry: false } },
   });
   onTestFinished(() => client.clear());
-  await render(
+  const board = (visible: boolean) => (
     <QueryClientProvider client={client}>
-      <MoodboardPanel designId={designId} />
+      {visible && <MoodboardPanel designId={designId} />}
+      <Toaster />
     </QueryClientProvider>
   );
+  const { rerender } = await render(board(true));
   const panel = page.getByRole('complementary', { name: 'Mood board' });
   const card = (name: string) =>
     panel.getByTestId('moodboard-item').filter({ hasText: name });
-  return { client, card };
+  return {
+    client,
+    card,
+    remount: async () => {
+      await rerender(board(false));
+      await rerender(board(true));
+    },
+  };
+};
+
+const solidImage = (width: number) => {
+  const photo = document.createElement('canvas');
+  photo.width = width;
+  photo.height = width;
+  const context = photo.getContext('2d');
+  if (!context) throw new Error('Canvas 2D context is unavailable');
+  context.fillRect(0, 0, width, width);
+  return photo.toDataURL();
+};
+
+const readyProduct = (item: ItemView, width: number): ItemView => ({
+  ...item,
+  kind: 'product',
+  photoUrl: solidImage(width),
+  currentVersion: { ...item.currentVersion, cutoutStatus: 'ready' },
+});
+
+const savedCutout = (item: ItemView, width: number): ItemView => ({
+  ...item,
+  photoUrl: solidImage(width),
+  cutoutUrl: solidImage(width),
+  currentVersion: {
+    ...item.currentVersion,
+    id: okValue(toItemVersionId(`${item.id}-corrected`)),
+    number: 2,
+  },
+});
+
+const cutoutDialog = () =>
+  page.getByRole('dialog', { name: 'Correct cut-out' });
+const saveCutoutButton = () =>
+  cutoutDialog().getByRole('button', { name: 'Save new version' });
+const cutoutCanvas = () => cutoutDialog().getByTestId('cutout-editor-canvas');
+
+const maskAlpha = async (file: File, x: number, y: number) => {
+  const image = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas 2D context is unavailable');
+  context.drawImage(image, 0, 0);
+  image.close();
+  return context.getImageData(x, y, 1, 1).data[3];
 };
 
 const openOakEditor = async (refreshed: readonly ItemView[]) => {
@@ -187,21 +253,18 @@ it('keeps the Edit Save button focused while submitting and focuses the moved ca
 
 /** Opens Oak's cut-out editor and starts a save; a refresh then moves Oak. */
 const saveCutoutWhileCardMoves = async () => {
-  const photo = document.createElement('canvas');
-  photo.width = 2;
-  photo.height = 2;
-  const product: ItemView = {
-    ...oak,
-    kind: 'product',
-    photoUrl: photo.toDataURL(),
-    currentVersion: { ...oak.currentVersion, cutoutStatus: 'ready' },
+  const product = readyProduct(oak, 100);
+  const movedProduct = {
+    ...readyProduct(movedOak, 120),
+    cutoutUrl: solidImage(120),
   };
-  const submission = Promise.withResolvers<void>();
-  onTestFinished(() => submission.resolve());
-  correctCutout.mockReset().mockReturnValue(submission.promise);
+  const saved = savedCutout(movedProduct, 100);
+  const submission = Promise.withResolvers<ItemView>();
+  onTestFinished(() => submission.resolve(saved));
+  correctCutout.mockReturnValue(submission.promise);
   const { client, card } = await mountBoard(
     [product, linen, brass],
-    [linen, brass, { ...product, category: brass.category }]
+    [linen, brass, movedProduct]
   );
   const oakCard = card('Oak finish');
   const trigger = oakCard.getByRole('button', { name: 'Correct cut-out' });
@@ -210,9 +273,10 @@ const saveCutoutWhileCardMoves = async () => {
   (trigger.element() as HTMLButtonElement).focus();
   const user = setupUser();
   await user.keyboard('{Enter}');
-  const dialog = page.getByRole('dialog', { name: 'Correct cut-out' });
-  const canvas = dialog.getByTestId('cutout-editor-canvas');
-  await expect.element(canvas).toHaveAttribute('width', '2');
+  const dialog = cutoutDialog();
+  const canvas = cutoutCanvas();
+  await expect.element(canvas).toHaveAttribute('width', '100');
+  await user.click(canvas);
   const editorCanvas = canvas.element();
 
   const save = dialog.getByRole('button', { name: 'Save new version' });
@@ -232,13 +296,24 @@ const saveCutoutWhileCardMoves = async () => {
   expect(canvas.element()).toBe(editorCanvas);
   await expect.element(save).toHaveAttribute('aria-disabled', 'true');
   await expect.element(save).toHaveFocus();
-  return { user, dialog, canvas, editorCanvas, save, submission, oakCard };
+  listItems.mockResolvedValue([linen, brass, saved]);
+  return {
+    user,
+    dialog,
+    canvas,
+    editorCanvas,
+    save,
+    submission,
+    oakCard,
+    saved,
+  };
 };
 
 it('finishes a cut-out save when a refresh moves the card, then focuses its trigger', async () => {
-  const { dialog, submission, oakCard } = await saveCutoutWhileCardMoves();
+  const { dialog, submission, oakCard, saved } =
+    await saveCutoutWhileCardMoves();
 
-  submission.resolve();
+  submission.resolve(saved);
 
   await expect.element(dialog).not.toBeInTheDocument();
   await expect
@@ -247,22 +322,153 @@ it('finishes a cut-out save when a refresh moves the card, then focuses its trig
 });
 
 it('keeps the cut-out editor open for a retry when its save fails after the card moved', async () => {
-  const { user, dialog, canvas, editorCanvas, save, submission } =
+  const { user, dialog, canvas, editorCanvas, save, submission, saved } =
     await saveCutoutWhileCardMoves();
 
-  submission.reject(new Error('upload failed'));
+  submission.reject(new Error('Correction failed'));
 
   await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
   await expect.element(dialog).toBeVisible();
   expect(canvas.element()).toBe(editorCanvas);
-  await expect.element(canvas).toHaveAttribute('width', '2');
+  await expect.element(canvas).toHaveAttribute('width', '100');
   await expect.element(save).toHaveFocus();
 
-  correctCutout.mockResolvedValue(undefined);
+  correctCutout.mockResolvedValue(saved);
   await user.keyboard('{Enter}');
 
   await expect.poll(() => correctCutout.mock.calls.length).toBe(2);
   await expect.element(dialog).not.toBeInTheDocument();
+  const masks = uploadFile.mock.calls
+    .map(([input]) => input)
+    .filter((input) => input.route === 'item_mask');
+  expect(masks).toHaveLength(2);
+  const retriedMask = masks.at(-1)?.file;
+  if (!retriedMask) throw new Error('Retried mask was not uploaded');
+  expect(await maskAlpha(retriedMask, 50, 50)).toBe(0);
+  expect(await maskAlpha(retriedMask, 0, 0)).toBe(255);
+});
+
+it('reserves the saving item across a remount while another item can save', async () => {
+  const product = readyProduct(oak, 30);
+  const other = readyProduct(brass, 40);
+  const committedProduct = savedCutout(product, 50);
+  const committedOther = savedCutout(other, 60);
+  const firstUpload = Promise.withResolvers<string>();
+  const otherCorrection = Promise.withResolvers<ItemView>();
+  onTestFinished(() => {
+    firstUpload.resolve('items/cutout-fixture.png');
+    otherCorrection.resolve(committedOther);
+  });
+  uploadFile.mockReturnValueOnce(firstUpload.promise);
+  correctCutout.mockImplementation(async ({ itemId }) =>
+    itemId === product.id ? committedProduct : otherCorrection.promise
+  );
+  const { card, remount } = await mountBoard(
+    [product, other],
+    [product, other]
+  );
+  const firstTrigger = card('Oak finish').getByRole('button', {
+    name: 'Correct cut-out',
+  });
+  const otherTrigger = card('Brass lamp').getByRole('button', {
+    name: 'Correct cut-out',
+  });
+  const user = setupUser();
+
+  await user.click(firstTrigger);
+  await expect.element(cutoutCanvas()).toHaveAttribute('width', '30');
+  await user.click(saveCutoutButton());
+  await expect.poll(() => uploadFile.mock.calls.length).toBe(2);
+  expect(correctCutout).not.toHaveBeenCalled();
+  await user.keyboard('{Escape}');
+  await expect.element(firstTrigger).toHaveFocus();
+  await expect.element(firstTrigger).toHaveAttribute('aria-disabled', 'true');
+  await user.keyboard('{Enter}');
+  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+
+  await remount();
+  await expect.element(firstTrigger).toHaveAttribute('aria-disabled', 'true');
+  (firstTrigger.element() as HTMLButtonElement).click();
+  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+  await user.click(otherTrigger);
+  await expect.element(cutoutCanvas()).toHaveAttribute('width', '40');
+  await user.click(saveCutoutButton());
+  await expect.poll(() => correctCutout.mock.calls.length).toBe(1);
+  expect(correctCutout.mock.calls[0]?.[0]).toMatchObject({ itemId: other.id });
+
+  listItems.mockRejectedValue(new Error('Board refresh failed'));
+  firstUpload.resolve('items/cutout-fixture.png');
+  await expect.poll(() => correctCutout.mock.calls.length).toBe(2);
+  expect(correctCutout.mock.calls[1]?.[0]).toMatchObject({
+    itemId: product.id,
+  });
+  await expect.element(cutoutDialog()).toBeVisible();
+  await expect
+    .element(saveCutoutButton())
+    .toHaveAttribute('aria-disabled', 'true');
+  otherCorrection.resolve(committedOther);
+  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+  await user.click(firstTrigger);
+  await expect.element(cutoutCanvas()).toHaveAttribute('width', '50');
+});
+
+it.each(['refresh', 'save'] as const)(
+  'closes the editor and announces the deletion confirmed by %s',
+  async (source) => {
+    const product = readyProduct(oak, 100);
+    const { client, card } = await mountBoard([product], []);
+    const user = setupUser();
+    await user.click(
+      card('Oak finish').getByRole('button', { name: 'Correct cut-out' })
+    );
+    await expect.element(cutoutCanvas()).toHaveAttribute('width', '100');
+
+    if (source === 'save') {
+      correctCutout.mockRejectedValue(new ServerFnError('NOT_FOUND'));
+      await user.click(saveCutoutButton());
+    } else {
+      listItems.mockRejectedValueOnce(new Error('Temporary refresh failure'));
+      await client.invalidateQueries({ queryKey: itemsKey(designId) });
+      await expect.element(cutoutDialog()).toBeVisible();
+      await client.invalidateQueries({ queryKey: itemsKey(designId) });
+    }
+
+    await expect.element(cutoutDialog()).not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole('heading', { name: 'Mood board' }))
+      .toHaveFocus();
+    const notice = page.getByText(
+      'This item is no longer available in the mood board.'
+    );
+    await expect.element(notice).toBeVisible();
+    expect(notice.elements()).toHaveLength(1);
+    expect(uploadFile).toHaveBeenCalledTimes(source === 'save' ? 2 : 0);
+  }
+);
+
+it('returns focus to Edit when the item remains and its cut-out trigger disappears', async () => {
+  const product = readyProduct(oak, 100);
+  const { client, card } = await mountBoard(
+    [product],
+    [
+      {
+        ...product,
+        currentVersion: { ...product.currentVersion, cutoutStatus: 'failed' },
+      },
+    ]
+  );
+  const user = setupUser();
+  const item = card('Oak finish');
+  const trigger = item.getByRole('button', { name: 'Correct cut-out' });
+  await user.click(trigger);
+  await expect.element(cutoutDialog()).toBeVisible();
+
+  await client.invalidateQueries({ queryKey: itemsKey(designId) });
+  await expect.element(trigger).not.toBeInTheDocument();
+  await user.keyboard('{Escape}');
+  await expect
+    .element(item.getByRole('button', { name: 'Edit' }))
+    .toHaveFocus();
 });
 
 it.each([
