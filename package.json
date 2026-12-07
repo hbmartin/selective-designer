@@ -250,7 +250,7 @@
     "@tanstack/react-devtools": "0.10.15",
     "@tanstack/react-query-devtools": "5.108.4",
     "@tanstack/react-router-devtools": "1.167.4",
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/pg": "^8.23.1",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
