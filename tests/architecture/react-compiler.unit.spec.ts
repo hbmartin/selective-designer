@@ -130,9 +130,17 @@ it('distinguishes an unrelated transform from the BackButton transform', async (
   const verifier = verifyBackButtonCompiler(entry);
   const transform = verifier.transform;
   assert(transform && typeof transform === 'object');
-  const handler = transform.handler.bind(
-    {} as ThisParameterType<typeof transform.handler>
-  );
+  const runTransform = (code: string, id: string) =>
+    transform.handler.call(
+      {} as ThisParameterType<typeof transform.handler>,
+      code,
+      id,
+      {
+        moduleType: 'tsx',
+        rawId: id,
+        attributes: {},
+      }
+    );
   const unrelated = `${entry}?unrelated`;
   const compiled = `${cacheImport} export const BackButton = () => cache(16);`;
 
@@ -155,12 +163,12 @@ it('distinguishes an unrelated transform from the BackButton transform', async (
   const unrelatedCode = 'export const BackButton = () => null;';
 
   // Simulate a host calling the handler directly without applying its filter.
-  await expect(handler(unrelatedCode, unrelated)).resolves.toBeUndefined();
+  await expect(runTransform(unrelatedCode, unrelated)).resolves.toBeUndefined();
   expect(generateClientBundle).toThrow(
     'The React Compiler verifier did not receive the BackButton transform.'
   );
-  await handler(compiled, entry);
-  await expect(handler(unrelatedCode, unrelated)).resolves.toBeUndefined();
+  await runTransform(compiled, entry);
+  await expect(runTransform(unrelatedCode, unrelated)).resolves.toBeUndefined();
   expect(generateClientBundle).not.toThrow();
 });
 
