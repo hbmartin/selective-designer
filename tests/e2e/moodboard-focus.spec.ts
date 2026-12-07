@@ -12,6 +12,7 @@ for (const { name, width, height } of [
     const designId = await seedEditorDesign(USER_EMAIL, [
       { name: 'Oak finish', category: 'Materials' },
       { name: 'Brass finish', category: 'Lighting' },
+      { name: 'Walnut chair', category: 'Furniture', kind: 'product' },
     ]);
     await page.setViewportSize({ width, height });
     await page.goto(`/app/designs/${designId}`);
@@ -60,6 +61,19 @@ for (const { name, width, height } of [
       await expect(editTrigger).toBeFocused();
       await page.reload();
       await expect(materials.getByText('Local showroom')).toBeVisible();
+    });
+
+    await test.step('return focus from the cut-out editor to its trigger', async () => {
+      const correctCutout = board
+        .getByTestId('moodboard-item')
+        .filter({ hasText: 'Walnut chair' })
+        .getByRole('button', { name: 'Correct cut-out' });
+      await correctCutout.press('Enter');
+      const editor = page.getByRole('dialog', { name: 'Correct cut-out' });
+      await expect(editor).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(editor).toBeHidden();
+      await expect(correctCutout).toBeFocused();
     });
   });
 }

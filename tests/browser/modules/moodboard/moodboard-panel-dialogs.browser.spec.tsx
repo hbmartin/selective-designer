@@ -185,7 +185,8 @@ it('keeps the Edit Save button focused while submitting and focuses the moved ca
   await expect.element(card('Oak finish')).toHaveFocus();
 });
 
-it('recovers focus if a refresh moves the card while its cut-out Save is pending', async () => {
+/** Opens Oak's cut-out editor and starts a save; a refresh then moves Oak. */
+const saveCutoutWhileCardMoves = async () => {
   const photo = document.createElement('canvas');
   photo.width = 2;
   photo.height = 2;
@@ -212,6 +213,7 @@ it('recovers focus if a refresh moves the card while its cut-out Save is pending
   const dialog = page.getByRole('dialog', { name: 'Correct cut-out' });
   const canvas = dialog.getByTestId('cutout-editor-canvas');
   await expect.element(canvas).toHaveAttribute('width', '2');
+  const editorCanvas = canvas.element();
 
   const save = dialog.getByRole('button', { name: 'Save new version' });
   (save.element() as HTMLButtonElement).focus();
@@ -223,10 +225,44 @@ it('recovers focus if a refresh moves the card while its cut-out Save is pending
   expect(correctCutout).toHaveBeenCalledTimes(1);
 
   await client.invalidateQueries({ queryKey: itemsKey(designId) });
+  await expect.poll(() => originalCard.isConnected).toBe(false);
+
+  // The editor is the same one, still open and saving.
+  await expect.element(dialog).toBeVisible();
+  expect(canvas.element()).toBe(editorCanvas);
+  await expect.element(save).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(save).toHaveFocus();
+  return { user, dialog, canvas, editorCanvas, save, submission, oakCard };
+};
+
+it('finishes a cut-out save when a refresh moves the card, then focuses its trigger', async () => {
+  const { dialog, submission, oakCard } = await saveCutoutWhileCardMoves();
+
+  submission.resolve();
 
   await expect.element(dialog).not.toBeInTheDocument();
-  expect(originalCard.isConnected).toBe(false);
-  await expect.element(oakCard).toHaveFocus();
+  await expect
+    .element(oakCard.getByRole('button', { name: 'Correct cut-out' }))
+    .toHaveFocus();
+});
+
+it('keeps the cut-out editor open for a retry when its save fails after the card moved', async () => {
+  const { user, dialog, canvas, editorCanvas, save, submission } =
+    await saveCutoutWhileCardMoves();
+
+  submission.reject(new Error('upload failed'));
+
+  await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
+  await expect.element(dialog).toBeVisible();
+  expect(canvas.element()).toBe(editorCanvas);
+  await expect.element(canvas).toHaveAttribute('width', '2');
+  await expect.element(save).toHaveFocus();
+
+  correctCutout.mockResolvedValue(undefined);
+  await user.keyboard('{Enter}');
+
+  await expect.poll(() => correctCutout.mock.calls.length).toBe(2);
+  await expect.element(dialog).not.toBeInTheDocument();
 });
 
 it.each([

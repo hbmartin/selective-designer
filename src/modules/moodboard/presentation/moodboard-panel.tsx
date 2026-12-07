@@ -35,10 +35,14 @@ import { Spinner } from '@/platform/components/ui/spinner';
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { DesignId } from '@/modules/kernel/domain/ids';
 
-import { CutoutEditorDialog } from './cutout-editor-dialog';
+import {
+  CutoutEditorDialog,
+  CutoutEditorTrigger,
+} from './cutout-editor-dialog';
 import { groupByCategory } from './group-items';
 import { ItemFormDialog } from './item-form-dialog';
 import { SourcePhotos } from './source-photos';
+import { type CutoutEditor, useCutoutEditor } from './use-cutout-editor';
 import { moodboardQueries } from './wired-queries';
 import type { ItemView } from '../application/use-cases/item-view';
 
@@ -51,10 +55,12 @@ const ItemCard = ({
   item,
   designId,
   cardRemovalRef,
+  cutoutEditor,
 }: {
   item: ItemView;
   designId: DesignId;
   cardRemovalRef: RefCallback<HTMLLIElement>;
+  cutoutEditor: CutoutEditor;
 }) => {
   const { t } = useTranslation(['moodboard']);
   const card = useRef<HTMLLIElement>(null);
@@ -78,9 +84,9 @@ const ItemCard = ({
   const imageUrl = item.cutoutUrl ?? item.photoUrl;
 
   return (
-    // The Edit and cut-out dialogs portal out of the card. Tracking focus in
-    // them lets the panel recover it when a refresh removes or moves the card
-    // while one of them is open or closing.
+    // The Edit dialog portals out of the card. Tracking focus in it lets the
+    // panel recover focus when a refresh removes or moves the card while the
+    // dialog is open or closing. The cut-out editor belongs to the panel.
     <li
       ref={cardRef}
       {...trackFocusThroughPortals}
@@ -148,7 +154,7 @@ const ItemCard = ({
           </Button>
         </ItemFormDialog>
         {item.kind !== 'swatch' && status === 'ready' && (
-          <CutoutEditorDialog item={item}>
+          <CutoutEditorTrigger editor={cutoutEditor} item={item}>
             <Button
               size="icon-xs"
               variant="ghost"
@@ -156,7 +162,7 @@ const ItemCard = ({
             >
               <ScissorsIcon />
             </Button>
-          </CutoutEditorDialog>
+          </CutoutEditorTrigger>
         )}
         <Button
           size="icon-xs"
@@ -215,16 +221,17 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
       neighboursInFocusOrder(cardsInPanel(), removedCard),
     [cardsInPanel]
   );
+  const cardFor = (itemId: string | undefined) =>
+    cardsInPanel().find((card) => card.dataset.itemId === itemId);
   // A card whose category changed is rendered again in its new group: focus
   // follows the item there rather than moving to a neighbour.
   const findCardReplacement = (removedCard: HTMLLIElement) =>
-    cardsInPanel().find(
-      (card) => card.dataset.itemId === removedCard.dataset.itemId
-    );
+    cardFor(removedCard.dataset.itemId);
   const cardRemovalRef = useFocusAfterRemoval(heading, {
     findTargets: findCardTargets,
     findReplacement: findCardReplacement,
   });
+  const cutoutEditor = useCutoutEditor();
   const groups = groupByCategory(items ?? []);
 
   return (
@@ -312,12 +319,17 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
                 item={item}
                 designId={props.designId}
                 cardRemovalRef={cardRemovalRef}
+                cutoutEditor={cutoutEditor}
               />
             ))}
           </ul>
         </section>
       ))}
       <SourcePhotos designId={props.designId} />
+      <CutoutEditorDialog
+        editor={cutoutEditor}
+        fallbackFocus={(itemId) => cardFor(itemId) ?? heading.current}
+      />
     </aside>
   );
 };

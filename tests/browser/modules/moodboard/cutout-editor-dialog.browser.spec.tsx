@@ -9,7 +9,11 @@ vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
 }));
 
 import type { ItemView } from '@/modules/moodboard';
-import { CutoutEditorDialog } from '@/modules/moodboard/presentation/cutout-editor-dialog';
+import {
+  CutoutEditorDialog,
+  CutoutEditorTrigger,
+} from '@/modules/moodboard/presentation/cutout-editor-dialog';
+import { useCutoutEditor } from '@/modules/moodboard/presentation/use-cutout-editor';
 
 /** A solid 200 x 200 photo: every kept pixel is opaque. */
 const photoUrl = () => {
@@ -29,13 +33,21 @@ const item = {
   cutoutUrl: null,
 } as unknown as ItemView;
 
+const Editor = () => {
+  const editor = useCutoutEditor();
+  return (
+    <>
+      <CutoutEditorTrigger editor={editor} item={item}>
+        <button type="button">Edit cut-out</button>
+      </CutoutEditorTrigger>
+      <CutoutEditorDialog editor={editor} />
+    </>
+  );
+};
+
 const open = async () => {
   const user = setupUser();
-  render(
-    <CutoutEditorDialog item={item}>
-      <button type="button">Edit cut-out</button>
-    </CutoutEditorDialog>
-  );
+  render(<Editor />);
   await user.click(page.getByRole('button', { name: 'Edit cut-out' }));
   await expect
     .poll(
