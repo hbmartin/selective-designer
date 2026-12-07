@@ -14,7 +14,12 @@ const focusedTargets = new WeakMap<Element, EventTarget>();
  * Spread on an element so that focus inside content it portals elsewhere,
  * such as a dialog opened from a trigger inside it, counts as its own. React
  * focus events bubble through portals, so the element sees that focus even
- * though the DOM puts it outside. This holds while a dialog closes, too.
+ * though the DOM puts it outside.
+ *
+ * This holds while a dialog closes, too, except on WebKit when a text field
+ * in it has focus: Base UI blurs that field as the popup closes, which ends
+ * the record. Call `holdFocusThroughClose` before such a close when the
+ * element may unmount in the same update.
  */
 export const trackFocusThroughPortals = {
   onFocus: (event: FocusEvent<HTMLElement>) => {
@@ -25,6 +30,35 @@ export const trackFocusThroughPortals = {
       focusedTargets.delete(event.currentTarget);
     }
   },
+};
+
+// Both copied from Base UI 1.9.0, which blurs a focused text field inside a
+// closing popup on WebKit only (`FloatingFocusManager`): its engine check from
+// `@base-ui/utils/platform` and its `TYPEABLE_SELECTOR`.
+const isWebKit = () =>
+  typeof CSS !== 'undefined' && CSS.supports('-webkit-backdrop-filter:none');
+const TYPEABLE_SELECTOR =
+  "input:not([type='hidden']):not([disabled])," +
+  "[contenteditable]:not([contenteditable='false']),textarea:not([disabled])";
+
+/**
+ * Call just before closing an open `popup` whose owner may unmount in the same
+ * update. On WebKit, Base UI blurs a text field focused inside a closing popup,
+ * so `trackFocusThroughPortals` loses track of it; this moves focus from such
+ * a field to the popup itself, which stays tracked. Elsewhere, and when no text
+ * field in the popup has focus, it does nothing, so a screen reader does not
+ * announce the dialog again.
+ */
+export const holdFocusThroughClose = (popup: HTMLElement | null) => {
+  if (!popup || !isWebKit() || !popup.hasAttribute('data-open')) return;
+  const { activeElement } = popup.ownerDocument;
+  if (
+    activeElement instanceof HTMLElement &&
+    activeElement.matches(TYPEABLE_SELECTOR) &&
+    popup.contains(activeElement)
+  ) {
+    popup.focus({ preventScroll: true });
+  }
 };
 
 /**

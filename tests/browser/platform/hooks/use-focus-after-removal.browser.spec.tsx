@@ -8,10 +8,11 @@ import {
   useRef,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { render } from 'vitest-browser-react';
 
 import {
+  holdFocusThroughClose,
   neighboursInFocusOrder,
   trackFocusThroughPortals,
   useFocusAfterRemoval,
@@ -299,4 +300,69 @@ it('does not recover focus for a card whose focused portal closed earlier', asyn
   await view.rerender(<ListOwner trackPortals entries={[]} />);
 
   expect(document.activeElement).toBe(document.body);
+});
+
+/** A popup like Base UI's, holding `markup` with its first element focused. */
+const mountPopup = (markup: string, { open = true } = {}) => {
+  const popup = document.createElement('div');
+  popup.tabIndex = -1;
+  if (open) popup.setAttribute('data-open', '');
+  popup.innerHTML = markup;
+  document.body.append(popup);
+  onTestFinished(() => popup.remove());
+  const field = popup.firstElementChild as HTMLElement;
+  field.focus();
+  expect(document.activeElement).toBe(field);
+  return { popup, field };
+};
+
+/** Base UI tells WebKit from Blink by this CSS feature. */
+const pretendWebKit = () => {
+  const supports = vi.spyOn(CSS, 'supports').mockReturnValue(true);
+  onTestFinished(() => supports.mockRestore());
+};
+
+it('leaves a focused field in a closing popup alone outside WebKit', () => {
+  expect(CSS.supports('-webkit-backdrop-filter:none')).toBe(false);
+  const { field } = mountPopup('<input aria-label="Name" />');
+
+  holdFocusThroughClose(field.parentElement);
+
+  expect(document.activeElement).toBe(field);
+});
+
+it.each([
+  { kind: 'text input', markup: '<input aria-label="Name" />' },
+  { kind: 'textarea', markup: '<textarea aria-label="Notes"></textarea>' },
+  {
+    kind: 'contenteditable element',
+    markup: '<div contenteditable="true" aria-label="Notes"></div>',
+  },
+])('moves focus from a $kind to the closing popup on WebKit', ({ markup }) => {
+  pretendWebKit();
+  const { popup } = mountPopup(markup);
+
+  holdFocusThroughClose(popup);
+
+  expect(document.activeElement).toBe(popup);
+});
+
+it('leaves a focused button in a closing popup alone on WebKit', () => {
+  pretendWebKit();
+  const { field } = mountPopup('<button type="button">Save</button>');
+
+  holdFocusThroughClose(field.parentElement);
+
+  expect(document.activeElement).toBe(field);
+});
+
+it('leaves a popup that is no longer open alone on WebKit', () => {
+  pretendWebKit();
+  const { field } = mountPopup('<input aria-label="Name" />', {
+    open: false,
+  });
+
+  holdFocusThroughClose(field.parentElement);
+
+  expect(document.activeElement).toBe(field);
 });
