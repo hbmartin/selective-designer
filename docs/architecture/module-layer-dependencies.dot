@@ -195,6 +195,7 @@ digraph ModuleLayerDependencies {
   "moodboard/presentation" -> "auth/public" [style="solid"];
   "moodboard/presentation" -> "design/public" [style="solid"];
   "moodboard/presentation" -> "kernel/domain" [style="solid"];
+  "moodboard/presentation" -> "kernel/public" [style="solid"];
   "moodboard/presentation" -> "moodboard/domain" [style="solid"];
   "moodboard/presentation" -> "moodboard/public" [style="solid"];
   "moodboard/public" -> "kernel/application" [style="solid"];

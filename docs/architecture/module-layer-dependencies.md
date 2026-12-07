@@ -170,6 +170,7 @@ node_moodboard_infrastructure --> node_moodboard_domain
 node_moodboard_presentation --> node_auth_public
 node_moodboard_presentation --> node_design_public
 node_moodboard_presentation --> node_kernel_domain
+node_moodboard_presentation --> node_kernel_public
 node_moodboard_presentation --> node_moodboard_domain
 node_moodboard_presentation --> node_moodboard_public
 node_moodboard_public --> node_kernel_application
@@ -263,21 +264,21 @@ linkStyle 73 stroke-dasharray: 1 4
 linkStyle 74 stroke-dasharray: 1 4
 linkStyle 75 stroke-dasharray: 1 4
 linkStyle 77 stroke-dasharray: 6 4
-linkStyle 92 stroke-dasharray: 1 4
-linkStyle 94 stroke-dasharray: 1 4
+linkStyle 93 stroke-dasharray: 1 4
 linkStyle 95 stroke-dasharray: 1 4
-linkStyle 96 stroke-dasharray: 6 4
-linkStyle 113 stroke-dasharray: 1 4
-linkStyle 115 stroke-dasharray: 1 4
+linkStyle 96 stroke-dasharray: 1 4
+linkStyle 97 stroke-dasharray: 6 4
+linkStyle 114 stroke-dasharray: 1 4
 linkStyle 116 stroke-dasharray: 1 4
-linkStyle 117 stroke-dasharray: 6 4
-linkStyle 139 stroke-dasharray: 1 4
+linkStyle 117 stroke-dasharray: 1 4
+linkStyle 118 stroke-dasharray: 6 4
 linkStyle 140 stroke-dasharray: 1 4
-linkStyle 141 stroke-dasharray: 6 4
-linkStyle 154 stroke-dasharray: 1 4
+linkStyle 141 stroke-dasharray: 1 4
+linkStyle 142 stroke-dasharray: 6 4
 linkStyle 155 stroke-dasharray: 1 4
 linkStyle 156 stroke-dasharray: 1 4
-linkStyle 157 stroke-dasharray: 6 4
+linkStyle 157 stroke-dasharray: 1 4
+linkStyle 158 stroke-dasharray: 6 4
 ```
 
 ## Edge Styles

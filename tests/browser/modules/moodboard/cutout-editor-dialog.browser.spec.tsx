@@ -1,3 +1,4 @@
+import { queryOptions, useQuery } from '@tanstack/react-query';
 import { page, render, setupUser } from '@tests/utils';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 
@@ -31,13 +32,20 @@ const item = {
   id: 'item-1',
   photoUrl: photoUrl(),
   cutoutUrl: null,
+  currentVersion: { cutoutStatus: 'ready' },
 } as unknown as ItemView;
 
 const Editor = () => {
-  const editor = useCutoutEditor();
+  const options = queryOptions({
+    queryKey: ['moodboard-test'],
+    queryFn: async () => [item],
+    initialData: [item],
+  });
+  const { data } = useQuery(options);
+  const editor = useCutoutEditor(options.queryKey, data);
   return (
     <>
-      <CutoutEditorTrigger editor={editor} item={item}>
+      <CutoutEditorTrigger editor={editor} itemId={item.id}>
         <button type="button">Edit cut-out</button>
       </CutoutEditorTrigger>
       <CutoutEditorDialog editor={editor} />

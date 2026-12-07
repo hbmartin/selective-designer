@@ -57,7 +57,7 @@ function RouteComponent() {
           </CreateDesignDialog>
         </>
       }
-      aside={<MoodboardPanel designId={id} />}
+      aside={<MoodboardPanel key={id} designId={id} />}
       renderBaseImage={(image) => (
         <>
           <RegionsView

@@ -1,4 +1,3 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { EraserIcon, PaintbrushIcon } from 'lucide-react';
 import {
   type PointerEvent,
@@ -21,18 +20,11 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/platform/components/ui/dialog';
-import { uploadFileToRoute } from '@/platform/components/upload/upload-file';
 
-import { type ItemId, toObjectKey } from '@/modules/kernel/domain/ids';
+import type { ItemId } from '@/modules/kernel/domain/ids';
 
-import { canvasToPngFile, loadImage } from './image-tools';
-import {
-  type CutoutEditor,
-  type CutoutSession,
-  cutoutTriggerId,
-} from './use-cutout-editor';
-import { moodboardQueries } from './wired-queries';
-import type { ItemView } from '../application/use-cases/item-view';
+import { loadImage, releaseCanvas } from './image-tools';
+import { type CutoutEditor, cutoutTriggerId } from './use-cutout-editor';
 
 const MAX_EDGE = 2048;
 type Mode = 'erase' | 'restore';
@@ -48,25 +40,49 @@ type Editor = {
 
 type Point = { x: number; y: number };
 
-/** Free a canvas's pixel buffer now rather than at the next collection. */
-const releaseCanvas = (canvas: HTMLCanvasElement) => {
-  canvas.width = 0;
-  canvas.height = 0;
+/** The save owns these pixels even if the editor closes during encoding. */
+const snapshotCutout = (editor: Editor) => {
+  const cutout = document.createElement('canvas');
+  const mask = document.createElement('canvas');
+  cutout.width = mask.width = editor.width;
+  cutout.height = mask.height = editor.height;
+  const cutoutContext = cutout.getContext('2d');
+  const maskContext = mask.getContext('2d');
+  if (!cutoutContext || !maskContext) {
+    releaseCanvas(cutout);
+    releaseCanvas(mask);
+    throw new Error('Canvas 2D context is unavailable');
+  }
+  maskContext.drawImage(editor.mask, 0, 0);
+  cutoutContext.drawImage(editor.photo, 0, 0, editor.width, editor.height);
+  cutoutContext.globalCompositeOperation = 'destination-in';
+  cutoutContext.drawImage(mask, 0, 0);
+  return { cutout, mask };
 };
 
 /** Opens `editor` on `item`; `children` is the button to render. */
 export const CutoutEditorTrigger = (props: {
   editor: CutoutEditor;
-  item: ItemView;
+  itemId: ItemId;
   children: ReactElement;
-}) => (
-  <DialogTrigger
-    handle={props.editor.handle}
-    id={cutoutTriggerId(props.item.id)}
-    onClick={() => props.editor.start(props.item)}
-    render={props.children}
-  />
-);
+}) => {
+  const pending = props.editor.isSaving(props.itemId);
+  return (
+    <DialogTrigger
+      handle={props.editor.handle}
+      id={cutoutTriggerId(props.itemId)}
+      aria-busy={pending || undefined}
+      aria-disabled={pending || undefined}
+      className="aria-disabled:opacity-40"
+      onClick={(event) => {
+        if (props.editor.start(props.itemId)) return;
+        event.preventDefault();
+        event.preventBaseUIHandler();
+      }}
+      render={props.children}
+    />
+  );
+};
 
 /**
  * Erase/restore brush over an item's cut-out. The mask lives in an offscreen
@@ -81,24 +97,19 @@ export const CutoutEditorDialog = (props: {
   fallbackFocus?: (itemId: ItemId) => HTMLElement | null | undefined;
 }) => {
   const { t } = useTranslation(['moodboard']);
-  const queryClient = useQueryClient();
-  const { open, session } = props.editor;
+  const { open, session, itemMissing, close } = props.editor;
   const [mode, setMode] = useState<Mode>('erase');
   const [brush, setBrush] = useState(40);
-  // The session being saved: another can open while an earlier save runs.
-  const [savingSession, setSavingSession] = useState<CutoutSession | null>(
-    null
-  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const activePointer = useRef<number | null>(null);
   const lastPointRef = useRef<Point | null>(null);
 
-  const correct = useMutation({
-    ...moodboardQueries.correctCutout(),
-    onSuccess: () =>
-      queryClient.invalidateQueries({ queryKey: moodboardQueries.all() }),
-  });
+  useEffect(() => {
+    if (!open || !session || !itemMissing) return;
+    close(session);
+    toast.error(t('moodboard:cutout.itemUnavailable'));
+  }, [open, session, itemMissing, close, t]);
 
   const redraw = useCallback(() => {
     const editor = editorRef.current;
@@ -154,7 +165,9 @@ export const CutoutEditorDialog = (props: {
       canvasRef.current.height = height;
       editorRef.current = { photo, mask, scratch, width, height };
       redraw();
-    })().catch(() => toast.error(t('moodboard:cutout.error')));
+    })().catch(() => {
+      if (!cancelled) toast.error(t('moodboard:cutout.error'));
+    });
     return () => {
       cancelled = true;
       activePointer.current = null;
@@ -210,41 +223,24 @@ export const CutoutEditorDialog = (props: {
 
   const save = async () => {
     const editor = editorRef.current;
-    if (!editor || !session) return;
-    setSavingSession(session);
+    if (!open || !editor || !session || !props.editor.canSave(session.itemId)) {
+      return;
+    }
     try {
-      const cutout = document.createElement('canvas');
-      cutout.width = editor.width;
-      cutout.height = editor.height;
-      const context = cutout.getContext('2d');
-      if (!context) throw new Error('no context');
-      context.drawImage(editor.photo, 0, 0, editor.width, editor.height);
-      context.globalCompositeOperation = 'destination-in';
-      context.drawImage(editor.mask, 0, 0);
-      const [cutoutFile, maskFile] = await Promise.all([
-        canvasToPngFile(cutout, 'cutout.png'),
-        canvasToPngFile(editor.mask, 'mask.png'),
-      ]);
-      const [cutoutKey, maskKey] = await Promise.all([
-        uploadFileToRoute({ file: cutoutFile, route: 'item_cutout' }),
-        uploadFileToRoute({ file: maskFile, route: 'item_mask' }),
-      ]);
-      const parsedCutout = toObjectKey(cutoutKey);
-      const parsedMask = toObjectKey(maskKey);
-      if (parsedCutout.isError() || parsedMask.isError())
-        throw new Error('bad key');
-      await correct.mutateAsync({
+      const outcome = await props.editor.save({
         itemId: session.itemId,
-        cutoutKey: parsedCutout.get(),
-        maskKey: parsedMask.get(),
+        ...snapshotCutout(editor),
       });
-      toast.success(t('moodboard:cutout.saved'));
-      props.editor.close(session);
+      if (outcome.type === 'item_missing') return;
+      if (props.editor.hasItem(session.itemId)) {
+        toast.success(t('moodboard:cutout.saved'));
+      }
+      close(session);
     } catch {
       // The editor stays open with its strokes, so the save can be retried.
-      toast.error(t('moodboard:cutout.error'));
-    } finally {
-      setSavingSession((current) => (current === session ? null : current));
+      if (props.editor.hasItem(session.itemId)) {
+        toast.error(t('moodboard:cutout.error'));
+      }
     }
   };
 
@@ -256,7 +252,7 @@ export const CutoutEditorDialog = (props: {
       open={open}
       triggerId={session && cutoutTriggerId(session.itemId)}
       onOpenChange={(isOpen: boolean) => {
-        if (!isOpen) props.editor.close();
+        if (!isOpen) close();
       }}
     >
       <DialogContent
@@ -330,7 +326,7 @@ export const CutoutEditorDialog = (props: {
           <Button
             className="w-full"
             focusableWhenDisabled
-            loading={session !== null && savingSession === session}
+            loading={session !== null && props.editor.isSaving(session.itemId)}
             onClick={save}
           >
             {t('moodboard:cutout.save')}
