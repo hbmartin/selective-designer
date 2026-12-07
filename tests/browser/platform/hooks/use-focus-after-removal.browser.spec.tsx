@@ -93,6 +93,7 @@ type Entry = {
   disabled?: boolean;
   /** Renders a portaled popup from the entry, like a dialog it opened. */
   popup?: boolean;
+  untracked?: boolean;
 };
 
 const Item = (props: {
@@ -100,11 +101,11 @@ const Item = (props: {
   itemRef: RefCallback<HTMLLIElement>;
   trackPortals?: boolean;
 }) => {
-  const { name, disabled, popup } = props.entry;
+  const { name, disabled, popup, untracked } = props.entry;
   return (
     <li
-      ref={props.itemRef}
-      {...(props.trackPortals && trackFocusThroughPortals)}
+      ref={untracked ? undefined : props.itemRef}
+      {...(!untracked && props.trackPortals && trackFocusThroughPortals)}
       data-name={name}
     >
       <button type="button" disabled={disabled}>
@@ -273,4 +274,29 @@ it('recovers focus from content the removed element portals elsewhere', async ()
 
   await expect.element(field).not.toBeInTheDocument();
   await expect.element(button('Beta')).toHaveFocus();
+});
+
+it('does not recover focus for a card whose focused portal closed earlier', async () => {
+  const outside = { name: 'Outside', untracked: true };
+  const view = await render(
+    <ListOwner
+      trackPortals
+      entries={[{ name: 'Alpha', popup: true }, outside]}
+    />
+  );
+  const field = page.getByRole('textbox', { name: 'Alpha field' });
+  (field.element() as HTMLInputElement).focus();
+  await expect.element(field).toHaveFocus();
+
+  await view.rerender(
+    <ListOwner trackPortals entries={[{ name: 'Alpha' }, outside]} />
+  );
+  await expect.element(field).not.toBeInTheDocument();
+  focus('Outside');
+  await expect.element(button('Outside')).toHaveFocus();
+
+  // The card is removed first, while the unrelated button still has focus.
+  await view.rerender(<ListOwner trackPortals entries={[]} />);
+
+  expect(document.activeElement).toBe(document.body);
 });
