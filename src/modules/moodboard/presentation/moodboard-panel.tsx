@@ -18,7 +18,11 @@ import { useTranslation } from 'react-i18next';
 import { useMergeRefs } from 'react-merge-refs';
 import { toast } from 'sonner';
 
-import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
+import {
+  neighboursInFocusOrder,
+  trackFocusThroughPortals,
+  useFocusAfterRemoval,
+} from '@/platform/hooks/use-focus-after-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { Badge } from '@/platform/components/ui/badge';
@@ -74,11 +78,16 @@ const ItemCard = ({
   const imageUrl = item.cutoutUrl ?? item.photoUrl;
 
   return (
+    // The Edit and cut-out dialogs portal out of the card. Tracking focus in
+    // them lets the panel recover it when a refresh removes or moves the card
+    // while one of them is open or closing.
     <li
       ref={cardRef}
+      {...trackFocusThroughPortals}
       tabIndex={-1}
       className="flex flex-col gap-1.5 rounded-lg border bg-card p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       data-moodboard-card
+      data-item-id={item.id}
       data-testid="moodboard-item"
       data-cutout-status={status}
     >
@@ -195,16 +204,26 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(heading);
-  const findCardTargets = useCallback((removedCard: HTMLLIElement) => {
-    const cards = [
+  const cardsInPanel = useCallback(
+    () => [
       ...(panel.current?.querySelectorAll<HTMLLIElement>(CARD_SELECTOR) ?? []),
-    ];
-    const index = cards.indexOf(removedCard);
-    if (index < 0) return [];
-    return [...cards.slice(index + 1), ...cards.slice(0, index).reverse()];
-  }, []);
+    ],
+    []
+  );
+  const findCardTargets = useCallback(
+    (removedCard: HTMLLIElement) =>
+      neighboursInFocusOrder(cardsInPanel(), removedCard),
+    [cardsInPanel]
+  );
+  // A card whose category changed is rendered again in its new group: focus
+  // follows the item there rather than moving to a neighbour.
+  const findCardReplacement = (removedCard: HTMLLIElement) =>
+    cardsInPanel().find(
+      (card) => card.dataset.itemId === removedCard.dataset.itemId
+    );
   const cardRemovalRef = useFocusAfterRemoval(heading, {
     findTargets: findCardTargets,
+    findReplacement: findCardReplacement,
   });
   const groups = groupByCategory(items ?? []);
 

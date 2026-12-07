@@ -264,7 +264,7 @@ const mountItems = async () => {
     .toBeVisible();
   const card = (name: string) =>
     panel.getByTestId('moodboard-item').filter({ hasText: name });
-  return { panel, card };
+  return { client, panel, card };
 };
 
 const itemsInOrder = [
@@ -302,6 +302,29 @@ it.each([
     await expect.element(card(focus)).toHaveFocus();
   }
 );
+
+it('follows a card to its new category when a refresh moves it', async () => {
+  const [oak, linen, brass] = itemsInOrder;
+  const movedOak = { ...oak, category: brass.category };
+  listItems
+    .mockReset()
+    .mockResolvedValueOnce(itemsInOrder)
+    .mockResolvedValue([linen, brass, movedOak]);
+  const { client, panel, card } = await mountItems();
+  const originalCard = card('Oak finish').element();
+  const edit = card('Oak finish').getByRole('button', { name: 'Edit' });
+  (edit.element() as HTMLButtonElement).focus();
+
+  await client.invalidateQueries({ queryKey: itemsKey(designId) });
+
+  const lighting = panel
+    .getByRole('heading', { name: 'Lighting' })
+    .element()
+    .closest('section');
+  await expect.poll(() => lighting?.textContent).toContain('Oak finish');
+  expect(originalCard.isConnected).toBe(false);
+  await expect.element(card('Oak finish')).toHaveFocus();
+});
 
 const startRemovingOakFinish = async () => {
   const removal = Promise.withResolvers<void>();

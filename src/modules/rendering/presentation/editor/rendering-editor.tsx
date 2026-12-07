@@ -24,7 +24,10 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useStore } from 'zustand';
 
-import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
+import {
+  neighboursInFocusOrder,
+  useFocusAfterRemoval,
+} from '@/platform/hooks/use-focus-after-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
 
 import { type MaskShape, rasterizeMask } from '@/platform/components/canvas';
@@ -112,6 +115,17 @@ export type RenderingEditorProps = {
   /** Slot above the canvas (e.g. a back link). */
   header?: ReactNode;
 };
+
+/** The other Place buttons in the removed button's list, in focus order. */
+const findPlaceTargets = (removed: HTMLButtonElement) =>
+  neighboursInFocusOrder(
+    [
+      ...(removed
+        .closest('ul')
+        ?.querySelectorAll<HTMLButtonElement>(':scope > li > button') ?? []),
+    ],
+    removed
+  );
 
 /** Placement box centred on `point`, sized from the item's aspect ratio. */
 const placementBox = (
@@ -374,6 +388,10 @@ const EditorBody = (
   const itemsHeading = useRef<HTMLHeadingElement>(null);
   const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
     enabled: !renderOpen,
+  });
+  const placeItemRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
+    enabled: !renderOpen,
+    findTargets: findPlaceTargets,
   });
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
@@ -938,6 +956,7 @@ const EditorBody = (
                 return (
                   <li key={item.id}>
                     <button
+                      ref={placeItemRef}
                       type="button"
                       className="flex w-full flex-col items-center gap-1 rounded-lg border bg-card p-1 text-xs transition-colors hover:border-ring disabled:opacity-50"
                       draggable={placeable}

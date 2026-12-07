@@ -1,4 +1,5 @@
 import {
+  type FocusEvent,
   type RefCallback,
   type RefObject,
   useCallback,
@@ -6,15 +7,62 @@ import {
   useRef,
 } from 'react';
 
+/** Elements whose React tree, portals included, holds focus. */
+const focusedTrees = new WeakSet<Element>();
+
 /**
- * Recovers keyboard focus when an element containing focus leaves the document.
+ * Spread on an element so that focus inside content it portals elsewhere,
+ * such as a dialog opened from a trigger inside it, counts as its own. React
+ * focus events bubble through portals, so the element sees that focus even
+ * though the DOM puts it outside. This holds while a dialog closes, too.
+ */
+export const trackFocusThroughPortals = {
+  onFocus: (event: FocusEvent<HTMLElement>) => {
+    focusedTrees.add(event.currentTarget);
+  },
+  onBlur: (event: FocusEvent<HTMLElement>) => {
+    focusedTrees.delete(event.currentTarget);
+  },
+};
+
+/**
+ * Whether focus is inside `element`, or inside content it portals when it
+ * spreads `trackFocusThroughPortals`.
+ */
+const holdsFocus = (element: HTMLElement) => {
+  const { activeElement, body } = element.ownerDocument;
+  if (!activeElement || activeElement === body) return false;
+  return element.contains(activeElement) || focusedTrees.has(element);
+};
+
+/**
+ * Orders `elements` for focus after `removed` leaves: the ones after it first,
+ * then the ones before it, nearest first. Empty when `removed` is not listed.
+ */
+export const neighboursInFocusOrder = <T extends HTMLElement>(
+  elements: readonly T[],
+  removed: T
+): T[] => {
+  const index = elements.indexOf(removed);
+  if (index < 0) return [];
+  return [...elements.slice(index + 1), ...elements.slice(0, index).reverse()];
+};
+
+/**
+ * Recovers keyboard focus when an element holding focus leaves the document.
+ * The element holds focus when focus is inside it, or inside content it
+ * portals when it spreads `trackFocusThroughPortals`.
  *
  * Attach the returned ref to one element or share it across multiple elements.
- * Focus moves to the first connected candidate or to `fallback`. An element
- * that remains connected may have been hidden by Suspense or reattached.
+ * Focus moves to the first of these that takes focus: the replacement, each
+ * candidate in order, then `fallback`. One removed or disabled in the same
+ * commit does not take focus. An element that remains connected may have been
+ * hidden by Suspense or reattached.
  *
  * `findTargets` runs before the element is detached and returns candidates in
- * focus order. Keep the callback stable between renders.
+ * focus order. Keep the callback stable between renders. `findReplacement`
+ * runs after the commit, so it can find the element that took the removed
+ * one's place, such as the same record rendered in another list.
  */
 export const useFocusAfterRemoval = <T extends HTMLElement>(
   fallback: RefObject<HTMLElement | null>,
@@ -22,10 +70,12 @@ export const useFocusAfterRemoval = <T extends HTMLElement>(
     enabled = true,
     container,
     findTargets,
+    findReplacement,
   }: {
     enabled?: boolean;
     container?: RefObject<HTMLElement | null>;
     findTargets?: (element: T) => readonly HTMLElement[];
+    findReplacement?: (element: T) => HTMLElement | null | undefined;
   } = {}
 ): RefCallback<T> => {
   const removedFocus = useRef<{
@@ -36,7 +86,7 @@ export const useFocusAfterRemoval = <T extends HTMLElement>(
     (element) => {
       if (!element) return;
       return () => {
-        if (!element.contains(element.ownerDocument.activeElement)) return;
+        if (!holdsFocus(element)) return;
         removedFocus.current = {
           element,
           candidates: findTargets?.(element) ?? [],
@@ -50,13 +100,18 @@ export const useFocusAfterRemoval = <T extends HTMLElement>(
     const removal = removedFocus.current;
     removedFocus.current = null;
     if (!removal || removal.element.isConnected || !enabled) return;
-    const target =
-      removal.candidates.find((candidate) => candidate.isConnected) ??
-      fallback.current;
-    if (!target?.isConnected) return;
-    const { activeElement, body } = target.ownerDocument;
-    if (activeElement === body || activeElement === container?.current) {
+    const doc = removal.element.ownerDocument;
+    const { activeElement, body } = doc;
+    if (activeElement !== body && activeElement !== container?.current) return;
+    const targets = [
+      findReplacement?.(removal.element),
+      ...removal.candidates,
+      fallback.current,
+    ];
+    for (const target of targets) {
+      if (!target) continue;
       target.focus();
+      if (doc.activeElement === target) return;
     }
   });
 
