@@ -1,9 +1,21 @@
 import { page } from '@tests/utils';
-import { Suspense, use, useRef } from 'react';
+import {
+  type ReactElement,
+  type RefCallback,
+  Suspense,
+  use,
+  useCallback,
+  useRef,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { expect, it, onTestFinished } from 'vitest';
 import { render } from 'vitest-browser-react';
 
-import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
+import {
+  neighboursInFocusOrder,
+  trackFocusThroughPortals,
+  useFocusAfterRemoval,
+} from '@/platform/hooks/use-focus-after-removal';
 
 const Wait = (props: { promise: Promise<void> }) => {
   use(props.promise);
@@ -72,4 +84,193 @@ it('does not move focus to the fallback when Suspense hides and reveals the butt
   expect(document.activeElement).not.toBe(
     page.getByRole('heading', { name: 'Fallback' }).element()
   );
+});
+
+type Entry = {
+  name: string;
+  /** Changing the key renders the entry again as a new element. */
+  key?: string;
+  disabled?: boolean;
+  /** Renders a portaled popup from the entry, like a dialog it opened. */
+  popup?: boolean;
+};
+
+const Item = (props: {
+  entry: Entry;
+  itemRef: RefCallback<HTMLLIElement>;
+  trackPortals?: boolean;
+}) => {
+  const { name, disabled, popup } = props.entry;
+  return (
+    <li
+      ref={props.itemRef}
+      {...(props.trackPortals && trackFocusThroughPortals)}
+      data-name={name}
+    >
+      <button type="button" disabled={disabled}>
+        {name}
+      </button>
+      {popup &&
+        createPortal(<input aria-label={`${name} field`} />, document.body)}
+    </li>
+  );
+};
+
+const firstButton = (element: Element) => element.querySelector('button');
+
+const ListOwner = (props: {
+  entries: readonly Entry[];
+  enabled?: boolean;
+  trackPortals?: boolean;
+  withReplacement?: boolean;
+}) => {
+  const fallback = useRef<HTMLHeadingElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const findTargets = useCallback(
+    (removed: HTMLLIElement) =>
+      neighboursInFocusOrder(
+        [...(list.current?.querySelectorAll('li') ?? [])],
+        removed
+      )
+        .map(firstButton)
+        .filter((control) => control !== null),
+    []
+  );
+  const findReplacement = (removed: HTMLLIElement) => {
+    const entries = [...(list.current?.querySelectorAll('li') ?? [])];
+    const entry = entries.find(
+      (item) => item.dataset.name === removed.dataset.name
+    );
+    return entry && firstButton(entry);
+  };
+  const itemRef = useFocusAfterRemoval<HTMLLIElement>(fallback, {
+    enabled: props.enabled,
+    findTargets,
+    findReplacement: props.withReplacement ? findReplacement : undefined,
+  });
+  return (
+    <section>
+      <h2 ref={fallback} tabIndex={-1}>
+        Fallback
+      </h2>
+      <ul ref={list}>
+        {props.entries.map((entry) => (
+          <Item
+            key={entry.key ?? entry.name}
+            entry={entry}
+            itemRef={itemRef}
+            trackPortals={props.trackPortals}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+};
+
+const button = (name: string) => page.getByRole('button', { name });
+const removeAlpha = async (
+  view: Awaited<ReturnType<typeof render>>,
+  next: ReactElement
+) => {
+  await view.rerender(next);
+  await expect.element(button('Alpha')).not.toBeInTheDocument();
+};
+
+it('recovers focus held by a descendant of the removed element', async () => {
+  const view = await render(
+    <ListOwner entries={[{ name: 'Alpha' }, { name: 'Beta' }]} />
+  );
+  focus('Alpha');
+
+  await removeAlpha(view, <ListOwner entries={[{ name: 'Beta' }]} />);
+
+  await expect.element(button('Beta')).toHaveFocus();
+});
+
+it('skips a candidate removed in the same commit', async () => {
+  const view = await render(
+    <ListOwner
+      entries={[{ name: 'Alpha' }, { name: 'Beta' }, { name: 'Gamma' }]}
+    />
+  );
+  focus('Alpha');
+
+  await removeAlpha(view, <ListOwner entries={[{ name: 'Gamma' }]} />);
+
+  await expect.element(button('Gamma')).toHaveFocus();
+});
+
+it('skips a candidate that cannot take focus', async () => {
+  const entries = [
+    { name: 'Alpha' },
+    { name: 'Beta', disabled: true },
+    { name: 'Gamma' },
+  ];
+  const view = await render(<ListOwner entries={entries} />);
+  focus('Alpha');
+
+  await removeAlpha(view, <ListOwner entries={entries.slice(1)} />);
+
+  await expect.element(button('Gamma')).toHaveFocus();
+});
+
+it('prefers the replacement found after the commit over the candidates', async () => {
+  const view = await render(
+    <ListOwner
+      withReplacement
+      entries={[{ name: 'Alpha' }, { name: 'Beta' }]}
+    />
+  );
+  const original = button('Alpha').element();
+  focus('Alpha');
+
+  await view.rerender(
+    <ListOwner
+      withReplacement
+      entries={[{ name: 'Beta' }, { name: 'Alpha', key: 'Alpha again' }]}
+    />
+  );
+
+  expect(original.isConnected).toBe(false);
+  await expect.element(button('Alpha')).toHaveFocus();
+});
+
+it('leaves focus alone while disabled', async () => {
+  const view = await render(
+    <ListOwner
+      enabled={false}
+      entries={[{ name: 'Alpha' }, { name: 'Beta' }]}
+    />
+  );
+  focus('Alpha');
+
+  await removeAlpha(
+    view,
+    <ListOwner enabled={false} entries={[{ name: 'Beta' }]} />
+  );
+
+  expect(document.activeElement).toBe(document.body);
+});
+
+it('recovers focus from content the removed element portals elsewhere', async () => {
+  const view = await render(
+    <ListOwner
+      trackPortals
+      entries={[{ name: 'Alpha', popup: true }, { name: 'Beta' }]}
+    />
+  );
+  const field = page.getByRole('textbox', { name: 'Alpha field' });
+  (field.element() as HTMLInputElement).focus();
+  await expect.element(field).toHaveFocus();
+  expect(
+    button('Alpha').element().closest('li')?.contains(field.element())
+  ).toBe(false);
+
+  await removeAlpha(
+    view,
+    <ListOwner trackPortals entries={[{ name: 'Beta' }]} />
+  );
+
+  await expect.element(field).not.toBeInTheDocument();
+  await expect.element(button('Beta')).toHaveFocus();
 });

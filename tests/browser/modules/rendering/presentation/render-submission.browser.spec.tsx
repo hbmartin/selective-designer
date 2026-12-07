@@ -411,6 +411,36 @@ it('moves focus to the heading while an uncached item query loads', async () => 
   await expect.element(heading).toHaveFocus();
 });
 
+it.each([
+  {
+    change: 'drops the focused item',
+    next: [['chair-a']] as const,
+    focus: { role: 'button', name: 'Place chair-a' } as const,
+  },
+  {
+    change: 'switches to an uncached item query',
+    next: [[], { type: 'loading' }, 'items-for-another-design'] as const,
+    focus: { role: 'heading', name: 'Mood board' } as const,
+  },
+])(
+  'recovers focus from a Place button when the editor $change',
+  async ({ next, focus }) => {
+    const editor = await mountEditor();
+    const panel = page.getByRole('complementary', { name: 'Edits' });
+    const place = panel.getByRole('button', { name: 'Place chair-b' });
+    await expect.element(place).toBeVisible();
+    (place.element() as HTMLButtonElement).focus();
+
+    const [itemIds, itemsUnavailable, itemsQueryKey] = next;
+    await editor.changeItems([...itemIds], itemsUnavailable, itemsQueryKey);
+
+    await expect.element(place).not.toBeInTheDocument();
+    await expect
+      .element(panel.getByRole(focus.role, { name: focus.name }))
+      .toHaveFocus();
+  }
+);
+
 it('reannounces cached item failures and keeps the same focused Retry while fetching', async () => {
   const retryAction = vi.fn(async () => {});
   const failure = {
