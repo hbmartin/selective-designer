@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 
 import { cn } from '@/platform/lib/tailwind/utils';
+import { holdFocusThroughClose } from '@/platform/hooks/use-focus-after-removal';
 
 import {
   Form,
@@ -45,7 +46,7 @@ import {
 import { zFormFieldsItem } from './schema';
 import { moodboardQueries } from './wired-queries';
 import type { ItemView } from '../application/use-cases/item-view';
-import type { ItemKind } from '../domain/item';
+import { type ItemKind, toItemCategory } from '../domain/item';
 
 type Props = {
   designId: DesignId;
@@ -132,17 +133,11 @@ export const ItemFormDialog = (props: Props) => {
             vendor: value.vendor || null,
             productUrl: value.productUrl || null,
           });
-          const popup = popupRef.current;
-          const activeElement = popup?.ownerDocument.activeElement;
-          if (
-            value.category.trim() !== props.item.category &&
-            popup?.hasAttribute('data-open') &&
-            activeElement instanceof HTMLInputElement &&
-            popup.contains(activeElement)
-          ) {
-            // Base UI blurs inputs during WebKit's close transition. Keep
-            // focus in the dialog until the old card can hand it to the new one.
-            popup.focus({ preventScroll: true });
+          // A new category moves the card to another group, which unmounts
+          // this one: keep focus where the card can hand it to its new copy.
+          const category = toItemCategory(value.category);
+          if (category.isOk() && category.get() !== props.item.category) {
+            holdFocusThroughClose(popupRef.current);
           }
         } else {
           if (!file) {

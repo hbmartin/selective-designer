@@ -94,6 +94,7 @@ vi.mock('@/modules/moodboard/presentation/wired-queries', () => ({
     }),
     removeItem: () => ({ mutationFn: removeItem }),
     retryCutout: () => ({ mutationFn: retryCutout }),
+    correctCutout: () => ({ mutationFn: vi.fn() }),
   },
 }));
 

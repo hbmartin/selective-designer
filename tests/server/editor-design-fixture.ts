@@ -6,9 +6,12 @@ import { FilesystemObjectStorage } from '@/modules/kernel/infrastructure/storage
 import { resolveE2EDatabase } from './e2e-database-config';
 import { resolveE2EStorageDirectory } from './e2e-storage-config';
 
+/** A mood board item; a `product` gets a ready cut-out, so it can be corrected. */
+type SeedItem = { name: string; category: string; kind?: 'swatch' | 'product' };
+
 export const seedEditorDesign = async (
   ownerEmail: string,
-  swatches: readonly { name: string; category: string }[] = []
+  items: readonly SeedItem[] = []
 ) => {
   const designId = crypto.randomUUID();
   const key = `e2e-fixtures/editor/${designId}.png`;
@@ -40,16 +43,18 @@ export const seedEditorDesign = async (
     );
     if (inserted.rowCount !== 1)
       throw new Error('Editor fixture owner is missing');
-    for (const { name, category } of swatches) {
+    for (const { name, category, kind = 'swatch' } of items) {
+      const product = kind === 'product';
       await db.query(
         `WITH seeded_item AS (
           INSERT INTO item (id, "designId", kind, name, category, "currentVersionId")
-          VALUES ($1, $2, 'swatch', $3, $4, $5)
+          VALUES ($1, $2, $7, $3, $4, $5)
           RETURNING id, "currentVersionId"
         )
         INSERT INTO item_version (
-          id, "itemId", number, "photoKey", "photoContentType", "photoWidth", "photoHeight", "cutoutStatus"
-        ) SELECT "currentVersionId", id, 1, $6, 'image/png', 512, 512, 'not_needed' FROM seeded_item`,
+          id, "itemId", number, "photoKey", "photoContentType", "photoWidth", "photoHeight",
+          "cutoutKey", "cutoutStatus"
+        ) SELECT "currentVersionId", id, 1, $6, 'image/png', 512, 512, $8, $9 FROM seeded_item`,
         [
           crypto.randomUUID(),
           designId,
@@ -57,6 +62,9 @@ export const seedEditorDesign = async (
           category,
           crypto.randomUUID(),
           key,
+          kind,
+          product ? key : null,
+          product ? 'ready' : 'not_needed',
         ]
       );
     }

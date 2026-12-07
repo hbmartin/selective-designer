@@ -23,9 +23,14 @@ import {
 } from '@/platform/components/ui/dialog';
 import { uploadFileToRoute } from '@/platform/components/upload/upload-file';
 
-import { toObjectKey } from '@/modules/kernel/domain/ids';
+import { type ItemId, toObjectKey } from '@/modules/kernel/domain/ids';
 
 import { canvasToPngFile, loadImage } from './image-tools';
+import {
+  type CutoutEditor,
+  type CutoutSession,
+  cutoutTriggerId,
+} from './use-cutout-editor';
 import { moodboardQueries } from './wired-queries';
 import type { ItemView } from '../application/use-cases/item-view';
 
@@ -43,33 +48,47 @@ type Editor = {
 
 type Point = { x: number; y: number };
 
-/** The images an editing session started from. */
-type Session = { photoUrl: string; cutoutUrl: string | null };
-
 /** Free a canvas's pixel buffer now rather than at the next collection. */
 const releaseCanvas = (canvas: HTMLCanvasElement) => {
   canvas.width = 0;
   canvas.height = 0;
 };
 
+/** Opens `editor` on `item`; `children` is the button to render. */
+export const CutoutEditorTrigger = (props: {
+  editor: CutoutEditor;
+  item: ItemView;
+  children: ReactElement;
+}) => (
+  <DialogTrigger
+    handle={props.editor.handle}
+    id={cutoutTriggerId(props.item.id)}
+    onClick={() => props.editor.start(props.item)}
+    render={props.children}
+  />
+);
+
 /**
  * Erase/restore brush over an item's cut-out. The mask lives in an offscreen
  * canvas (alpha = kept pixels); saving uploads a new cut-out and mask, which
  * the server stores as a new item version.
+ *
+ * On close, focus returns to the item's trigger, or to `fallbackFocus` when a
+ * refresh has removed the trigger.
  */
 export const CutoutEditorDialog = (props: {
-  item: ItemView;
-  children: ReactElement;
+  editor: CutoutEditor;
+  fallbackFocus?: (itemId: ItemId) => HTMLElement | null | undefined;
 }) => {
   const { t } = useTranslation(['moodboard']);
   const queryClient = useQueryClient();
-  // Set when the dialog opens. The item's signed URLs change whenever the
-  // moodboard refetches; loading from the live props would then reload the
-  // images mid-edit and discard the strokes.
-  const [session, setSession] = useState<Session | null>(null);
+  const { open, session } = props.editor;
   const [mode, setMode] = useState<Mode>('erase');
   const [brush, setBrush] = useState(40);
-  const [saving, setSaving] = useState(false);
+  // The session being saved: another can open while an earlier save runs.
+  const [savingSession, setSavingSession] = useState<CutoutSession | null>(
+    null
+  );
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const activePointer = useRef<number | null>(null);
@@ -102,7 +121,7 @@ export const CutoutEditorDialog = (props: {
   }, []);
 
   useEffect(() => {
-    if (!session) return;
+    if (!open || !session) return;
     let cancelled = false;
     (async () => {
       const photo = await loadImage(session.photoUrl);
@@ -148,7 +167,7 @@ export const CutoutEditorDialog = (props: {
         releaseCanvas(editor.scratch);
       }
     };
-  }, [session, redraw, t]);
+  }, [open, session, redraw, t]);
 
   const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.pointerId !== activePointer.current) return;
@@ -191,8 +210,8 @@ export const CutoutEditorDialog = (props: {
 
   const save = async () => {
     const editor = editorRef.current;
-    if (!editor) return;
-    setSaving(true);
+    if (!editor || !session) return;
+    setSavingSession(session);
     try {
       const cutout = document.createElement('canvas');
       cutout.width = editor.width;
@@ -215,32 +234,40 @@ export const CutoutEditorDialog = (props: {
       if (parsedCutout.isError() || parsedMask.isError())
         throw new Error('bad key');
       await correct.mutateAsync({
-        itemId: props.item.id,
+        itemId: session.itemId,
         cutoutKey: parsedCutout.get(),
         maskKey: parsedMask.get(),
       });
       toast.success(t('moodboard:cutout.saved'));
-      setSession(null);
+      props.editor.close(session);
     } catch {
+      // The editor stays open with its strokes, so the save can be retried.
       toast.error(t('moodboard:cutout.error'));
     } finally {
-      setSaving(false);
+      setSavingSession((current) => (current === session ? null : current));
     }
   };
 
   return (
+    // Controlled: a trigger opens the editor through its own click handler,
+    // which records the item it is for.
     <Dialog
-      open={session !== null}
-      onOpenChange={(isOpen: boolean) =>
-        setSession(
-          isOpen
-            ? { photoUrl: props.item.photoUrl, cutoutUrl: props.item.cutoutUrl }
-            : null
-        )
-      }
+      handle={props.editor.handle}
+      open={open}
+      triggerId={session && cutoutTriggerId(session.itemId)}
+      onOpenChange={(isOpen: boolean) => {
+        if (!isOpen) props.editor.close();
+      }}
     >
-      <DialogTrigger render={props.children} />
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent
+        className="sm:max-w-3xl"
+        finalFocus={() =>
+          (session &&
+            (document.getElementById(cutoutTriggerId(session.itemId)) ??
+              props.fallbackFocus?.(session.itemId))) ??
+          true
+        }
+      >
         <DialogHeader>
           <DialogTitle>{t('moodboard:cutout.title')}</DialogTitle>
         </DialogHeader>
@@ -303,7 +330,7 @@ export const CutoutEditorDialog = (props: {
           <Button
             className="w-full"
             focusableWhenDisabled
-            loading={saving}
+            loading={session !== null && savingSession === session}
             onClick={save}
           >
             {t('moodboard:cutout.save')}
