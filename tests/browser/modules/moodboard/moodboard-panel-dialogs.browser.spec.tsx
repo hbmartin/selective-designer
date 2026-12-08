@@ -814,12 +814,22 @@ it('keeps brush strokes when the language changes while the editor is open', asy
   dab(editorCanvas, 20, 20);
   expect(shownAlpha(editorCanvas, 20, 20)).toBeLessThan(100);
 
-  await i18n.changeLanguage('en');
+  onTestFinished(async () => {
+    await i18n.changeLanguage('en');
+  });
+  await i18n.changeLanguage('cimode');
 
-  await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
+  const localizedDialog = page.getByRole('dialog', { name: 'cutout.title' });
+  await expect.element(localizedDialog).toBeVisible();
+  const localizedSave = localizedDialog.getByRole('button', {
+    name: 'cutout.save',
+  });
+  await expect
+    .element(localizedSave)
+    .not.toHaveAttribute('aria-disabled', 'true');
   dab(editorCanvas, 80, 80);
-  await user.click(save);
-  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+  await user.click(localizedSave);
+  await expect.element(localizedDialog).not.toBeInTheDocument();
   const mask = uploadFile.mock.calls
     .map(([input]) => input)
     .find((input) => input.route === 'item_mask')?.file;

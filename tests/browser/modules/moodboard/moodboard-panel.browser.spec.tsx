@@ -327,7 +327,7 @@ it('follows a card to its new category when a refresh moves it', async () => {
   await expect.element(card('Oak finish')).toHaveFocus();
 });
 
-it('keeps focus on a card whose category section a refresh moves', async () => {
+it('keeps focus on Edit when a refresh reorders category sections', async () => {
   const [oak, linen, brass] = itemsInOrder;
   const movedOak = { ...oak, category: brass.category };
   listItems
@@ -335,25 +335,29 @@ it('keeps focus on a card whose category section a refresh moves', async () => {
     .mockResolvedValueOnce(itemsInOrder)
     .mockResolvedValue([movedOak, linen, brass]);
   const { client, panel, card } = await mountItems();
-  const sectionOf = (category: string) =>
-    panel.getByRole('heading', { name: category }).element().closest('section');
+  const categoryOrder = () =>
+    panel
+      .getByRole('heading', { level: 3 })
+      .elements()
+      .map((heading) => heading.textContent);
+  expect(categoryOrder()).toEqual(['Materials', 'Lighting']);
   const edit = card('Linen weave').getByRole('button', { name: 'Edit' });
   const editButton = edit.element() as HTMLButtonElement;
   editButton.focus();
+  await expect.element(edit).toHaveFocus();
 
   await client.invalidateQueries({ queryKey: itemsKey(designId) });
 
-  // Sections follow first-use order, so Lighting now comes first and React
-  // moves the Materials section. Moving a node drops focus from it; React
-  // focuses it again at the end of the commit while it is still connected.
-  await expect.poll(() => sectionOf('Lighting')?.textContent).toContain('Oak');
-  const lighting = sectionOf('Lighting');
-  const materials = sectionOf('Materials');
-  if (!lighting || !materials) throw new Error('A category section is gone');
-  expect(
-    lighting.compareDocumentPosition(materials) &
-      Node.DOCUMENT_POSITION_FOLLOWING
-  ).toBeTruthy();
+  await expect
+    .poll(
+      () =>
+        panel
+          .getByRole('heading', { name: 'Lighting' })
+          .element()
+          .closest('section')?.textContent
+    )
+    .toContain('Oak finish');
+  expect(categoryOrder()).toEqual(['Lighting', 'Materials']);
   expect(edit.element()).toBe(editButton);
   await expect.element(edit).toHaveFocus();
 });
