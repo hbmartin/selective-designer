@@ -50,6 +50,7 @@ const POLL_MS = 1500;
 const EXPIRED_ATTEMPT_POLL_MS = 15_000;
 
 const CARD_SELECTOR = '[data-moodboard-card]';
+const CUTOUT_TRIGGER_SELECTOR = '[data-moodboard-cutout]';
 
 const ItemCard = ({
   item,
@@ -210,6 +211,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
   const itemsQueryKey = hashKey(itemsOptions.queryKey);
   const panel = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const cutoutFocusedCard = useRef<HTMLLIElement>(null);
   const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(heading);
   const cardsInPanel = useCallback(
     () => [
@@ -218,16 +220,32 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
     []
   );
   const findCardTargets = useCallback(
-    (removedCard: HTMLLIElement) =>
-      neighboursInFocusOrder(cardsInPanel(), removedCard),
+    (removedCard: HTMLLIElement) => {
+      const focused = removedCard.ownerDocument.activeElement;
+      cutoutFocusedCard.current =
+        focused?.matches(CUTOUT_TRIGGER_SELECTOR) &&
+        removedCard.contains(focused)
+          ? removedCard
+          : null;
+      return neighboursInFocusOrder(cardsInPanel(), removedCard);
+    },
     [cardsInPanel]
   );
   const cardFor = (itemId: string | undefined) =>
     cardsInPanel().find((card) => card.dataset.itemId === itemId);
   // A card whose category changed is rendered again in its new group: focus
   // follows the item there rather than moving to a neighbour.
-  const findCardReplacement = (removedCard: HTMLLIElement) =>
-    cardFor(removedCard.dataset.itemId);
+  const findCardReplacement = (removedCard: HTMLLIElement) => {
+    const wasCutoutFocused = cutoutFocusedCard.current === removedCard;
+    cutoutFocusedCard.current = null;
+    const replacement = cardFor(removedCard.dataset.itemId);
+    if (!replacement || !wasCutoutFocused) return replacement;
+    return (
+      replacement.querySelector<HTMLButtonElement>(CUTOUT_TRIGGER_SELECTOR) ??
+      replacement.querySelector<HTMLButtonElement>('[data-moodboard-edit]') ??
+      replacement
+    );
+  };
   const cardRemovalRef = useFocusAfterRemoval(heading, {
     findTargets: findCardTargets,
     findReplacement: findCardReplacement,
