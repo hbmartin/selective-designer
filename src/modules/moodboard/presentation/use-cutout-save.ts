@@ -45,6 +45,7 @@ export const useCutoutSave = (boardKey: QueryKey) => {
   const queryClient = useQueryClient();
   const mutationKey = [...boardKey, 'saveCutout'];
   const filters = { mutationKey, exact: true };
+  const board = { queryKey: boardKey, exact: true };
   const pendingItems = useMutationState({
     filters: { ...filters, status: 'pending' },
     select: (mutation) => saveItemId(mutation.state.variables),
@@ -80,7 +81,6 @@ export const useCutoutSave = (boardKey: QueryKey) => {
       }
     },
     onSuccess: async (outcome, { itemId }) => {
-      const board = { queryKey: boardKey, exact: true };
       // A read started before the correction can still carry the old version.
       await queryClient.cancelQueries(board);
       queryClient.setQueryData<ItemView[]>(boardKey, (items) => {
@@ -101,8 +101,13 @@ export const useCutoutSave = (boardKey: QueryKey) => {
             : item
         );
       });
-      await queryClient.invalidateQueries(board);
+      // The cache already holds the saved version: the save is done. Waiting
+      // for the refetch, which retries and pauses offline, would keep the
+      // item locked.
+      void queryClient.invalidateQueries(board);
     },
+    // The server may have stored the version even though the reply was lost.
+    onError: () => void queryClient.invalidateQueries(board),
   });
 
   return {

@@ -60,7 +60,14 @@ const snapshotCutout = (editor: Editor) => {
   return { cutout, mask };
 };
 
-/** Opens `editor` on `item`; `children` is the button to render. */
+/** A notice from both the board refresh and the save shows only once. */
+const itemUnavailableToastId = (itemId: ItemId) =>
+  `cutout-item-unavailable-${itemId}`;
+
+/**
+ * Opens the editor on `itemId`, and does nothing while that item is saving.
+ * `children` is the button to render.
+ */
 export const CutoutEditorTrigger = (props: {
   editor: CutoutEditor;
   itemId: ItemId;
@@ -100,15 +107,21 @@ export const CutoutEditorDialog = (props: {
   const { open, session, itemMissing, close } = props.editor;
   const [mode, setMode] = useState<Mode>('erase');
   const [brush, setBrush] = useState(40);
+  const [loaded, setLoaded] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const editorRef = useRef<Editor | null>(null);
   const activePointer = useRef<number | null>(null);
   const lastPointRef = useRef<Point | null>(null);
+  // The save sends the strokes as they were when it started; later ones would
+  // be lost when it closes the editor.
+  const saving = session !== null && props.editor.isSaving(session.itemId);
 
   useEffect(() => {
     if (!open || !session || !itemMissing) return;
     close(session);
-    toast.error(t('moodboard:cutout.itemUnavailable'));
+    toast.error(t('moodboard:cutout.itemUnavailable'), {
+      id: itemUnavailableToastId(session.itemId),
+    });
   }, [open, session, itemMissing, close, t]);
 
   const redraw = useCallback(() => {
@@ -146,7 +159,7 @@ export const CutoutEditorDialog = (props: {
       mask.width = width;
       mask.height = height;
       const maskContext = mask.getContext('2d');
-      if (!maskContext) return;
+      if (!maskContext) throw new Error('Canvas 2D context is unavailable');
       if (session.cutoutUrl) {
         const cutout = await loadImage(session.cutoutUrl);
         maskContext.drawImage(cutout, 0, 0, width, height);
@@ -165,11 +178,16 @@ export const CutoutEditorDialog = (props: {
       canvasRef.current.height = height;
       editorRef.current = { photo, mask, scratch, width, height };
       redraw();
+      setLoaded(true);
     })().catch(() => {
-      if (!cancelled) toast.error(t('moodboard:cutout.error'));
+      // An editor with nothing to edit cannot save: close it.
+      if (cancelled) return;
+      close(session);
+      toast.error(t('moodboard:cutout.loadError'));
     });
     return () => {
       cancelled = true;
+      setLoaded(false);
       activePointer.current = null;
       lastPointRef.current = null;
       // Up to two 2048 px canvases: do not keep them after the dialog closes.
@@ -180,7 +198,7 @@ export const CutoutEditorDialog = (props: {
         releaseCanvas(editor.scratch);
       }
     };
-  }, [open, session, redraw, t]);
+  }, [open, session, redraw, close, t]);
 
   const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.pointerId !== activePointer.current) return;
@@ -191,7 +209,14 @@ export const CutoutEditorDialog = (props: {
   const paint = (event: PointerEvent<HTMLCanvasElement>) => {
     const editor = editorRef.current;
     const canvas = canvasRef.current;
-    if (!editor || !canvas || activePointer.current !== event.pointerId) return;
+    if (
+      !editor ||
+      !canvas ||
+      saving ||
+      activePointer.current !== event.pointerId
+    ) {
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const x = ((event.clientX - rect.left) / rect.width) * editor.width;
     const y = ((event.clientY - rect.top) / rect.height) * editor.height;
@@ -231,13 +256,21 @@ export const CutoutEditorDialog = (props: {
         itemId: session.itemId,
         ...snapshotCutout(editor),
       });
-      if (outcome.type === 'item_missing') return;
+      if (outcome.type === 'item_missing') {
+        // The editor may have closed during the save; say why it went anyway.
+        close(session);
+        toast.error(t('moodboard:cutout.itemUnavailable'), {
+          id: itemUnavailableToastId(session.itemId),
+        });
+        return;
+      }
       if (props.editor.hasItem(session.itemId)) {
         toast.success(t('moodboard:cutout.saved'));
       }
       close(session);
     } catch {
-      // The editor stays open with its strokes, so the save can be retried.
+      // An editor still open keeps its strokes, so the save can be retried.
+      // One closed during the save has already discarded them.
       if (props.editor.hasItem(session.itemId)) {
         toast.error(t('moodboard:cutout.error'));
       }
@@ -304,10 +337,11 @@ export const CutoutEditorDialog = (props: {
             <canvas
               ref={canvasRef}
               data-testid="cutout-editor-canvas"
-              className="block h-auto w-full cursor-crosshair touch-none"
+              aria-disabled={saving || undefined}
+              className="block h-auto w-full cursor-crosshair touch-none aria-disabled:cursor-progress"
               onPointerDown={(event) => {
                 if (event.pointerType === 'mouse' && event.button !== 0) return;
-                if (activePointer.current !== null) return;
+                if (saving || activePointer.current !== null) return;
                 activePointer.current = event.pointerId;
                 lastPointRef.current = null;
                 event.currentTarget.setPointerCapture(event.pointerId);
@@ -326,7 +360,8 @@ export const CutoutEditorDialog = (props: {
           <Button
             className="w-full"
             focusableWhenDisabled
-            loading={session !== null && props.editor.isSaving(session.itemId)}
+            disabled={!loaded}
+            loading={saving}
             onClick={save}
           >
             {t('moodboard:cutout.save')}
