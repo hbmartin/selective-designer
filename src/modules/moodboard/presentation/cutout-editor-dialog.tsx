@@ -4,6 +4,7 @@ import {
   type ReactElement,
   useCallback,
   useEffect,
+  useEffectEvent,
   useRef,
   useState,
 } from 'react';
@@ -142,6 +143,14 @@ export const CutoutEditorDialog = (props: {
     }
   }, []);
 
+  // An editor with nothing to edit cannot save: close it. Read as an Effect
+  // Event so that a new `t` (a language change) does not reload the images
+  // and discard the strokes.
+  const closeUnloadable = useEffectEvent((unloadable: CutoutSession) => {
+    close(unloadable);
+    toast.error(t('moodboard:cutout.loadError'));
+  });
+
   const redraw = useCallback(() => {
     const editor = editorRef.current;
     const canvas = canvasRef.current;
@@ -198,10 +207,7 @@ export const CutoutEditorDialog = (props: {
       redraw();
       setLoaded(true);
     })().catch(() => {
-      // An editor with nothing to edit cannot save: close it.
-      if (cancelled) return;
-      close(session);
-      toast.error(t('moodboard:cutout.loadError'));
+      if (!cancelled) closeUnloadable(session);
     });
     return () => {
       cancelled = true;
@@ -215,7 +221,7 @@ export const CutoutEditorDialog = (props: {
         releaseCanvas(editor.scratch);
       }
     };
-  }, [open, session, redraw, close, stopStroke, t]);
+  }, [open, session, redraw, stopStroke]);
 
   const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
     if (event.pointerId === activePointer.current) stopStroke();

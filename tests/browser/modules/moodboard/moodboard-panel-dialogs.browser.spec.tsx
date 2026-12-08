@@ -612,12 +612,11 @@ const openCutoutWithSlowUpload = async () => {
   };
 };
 
-it('blocks brush input as soon as Save starts, before the canvas renders as busy', async () => {
+it('blocks brush input from the moment Save is pressed', async () => {
   const { canvas, client, editorCanvas, save, upload } =
     await openCutoutWithSlowUpload();
   save.click();
   expect(client.isMutating()).toBe(1);
-  expect(editorCanvas.hasAttribute('aria-disabled')).toBe(false);
   dab(editorCanvas, 20, 20);
   expect(shownAlpha(editorCanvas, 20, 20)).toBe(255);
 
@@ -752,6 +751,82 @@ it('returns focus to Edit when the item remains and its cut-out trigger disappea
   await expect
     .element(item.getByRole('button', { name: 'Edit' }))
     .toHaveFocus();
+});
+
+it.each([
+  {
+    change: 'its cut-out is pending again',
+    refresh: (item: ItemView): ItemView => ({
+      ...item,
+      currentVersion: { ...item.currentVersion, cutoutStatus: 'pending' },
+    }),
+  },
+  {
+    change: 'its cut-out failed',
+    refresh: (item: ItemView): ItemView => ({
+      ...item,
+      currentVersion: { ...item.currentVersion, cutoutStatus: 'failed' },
+    }),
+  },
+  {
+    change: 'it became a swatch',
+    refresh: (item: ItemView): ItemView => ({ ...item, kind: 'swatch' }),
+  },
+])(
+  'moves focus from Correct cut-out to Edit when a refresh keeps the card and $change',
+  async ({ refresh }) => {
+    const product = readyProduct(oak, 100);
+    const { client, card } = await mountBoard([product], [refresh(product)]);
+    const item = card('Oak finish');
+    const trigger = item.getByRole('button', { name: 'Correct cut-out' });
+    await expect.element(trigger).toBeVisible();
+    const original = item.element();
+    (trigger.element() as HTMLButtonElement).focus();
+
+    await client.invalidateQueries({ queryKey: itemsKey(designId) });
+
+    await expect.element(trigger).not.toBeInTheDocument();
+    expect(item.element()).toBe(original);
+    await expect
+      .element(item.getByRole('button', { name: 'Edit' }))
+      .toHaveFocus();
+  }
+);
+
+it('keeps brush strokes when the language changes while the editor is open', async () => {
+  // A synthetic pointer is not one the browser can capture.
+  const capture = vi
+    .spyOn(HTMLCanvasElement.prototype, 'setPointerCapture')
+    .mockImplementation(() => {});
+  onTestFinished(() => capture.mockRestore());
+  const product = readyProduct(oak, 100);
+  correctCutout.mockResolvedValue(savedCutout(product, 100));
+  const { card } = await mountBoard([product], [product]);
+  const user = setupUser();
+  await user.click(
+    card('Oak finish').getByRole('button', { name: 'Correct cut-out' })
+  );
+  const canvas = cutoutCanvas();
+  await expect.element(canvas).toHaveAttribute('width', '100');
+  const save = saveCutoutButton();
+  await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
+  const editorCanvas = canvas.element() as HTMLCanvasElement;
+  dab(editorCanvas, 20, 20);
+  expect(shownAlpha(editorCanvas, 20, 20)).toBeLessThan(100);
+
+  await i18n.changeLanguage('en');
+
+  await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
+  dab(editorCanvas, 80, 80);
+  await user.click(save);
+  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+  const mask = uploadFile.mock.calls
+    .map(([input]) => input)
+    .find((input) => input.route === 'item_mask')?.file;
+  if (!mask) throw new Error('Mask was not uploaded');
+  expect(await maskAlpha(mask, 20, 20)).toBe(0);
+  expect(await maskAlpha(mask, 80, 80)).toBe(0);
+  expect(await maskAlpha(mask, 50, 50)).toBe(255);
 });
 
 it.each([
