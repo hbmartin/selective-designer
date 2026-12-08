@@ -821,6 +821,11 @@ it('keeps brush strokes when the language changes while the editor is open', asy
 
   const localizedDialog = page.getByRole('dialog', { name: 'cutout.title' });
   await expect.element(localizedDialog).toBeVisible();
+  // The second stroke below must land on the canvas that holds the first one.
+  expect(localizedDialog.getByTestId('cutout-editor-canvas').element()).toBe(
+    editorCanvas
+  );
+  expect(shownAlpha(editorCanvas, 20, 20)).toBeLessThan(100);
   const localizedSave = localizedDialog.getByRole('button', {
     name: 'cutout.save',
   });

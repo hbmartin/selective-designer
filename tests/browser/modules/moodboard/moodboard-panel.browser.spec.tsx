@@ -341,8 +341,18 @@ it('keeps focus on Edit when a refresh reorders category sections', async () => 
       .elements()
       .map((heading) => heading.textContent);
   expect(categoryOrder()).toEqual(['Materials', 'Lighting']);
+  // Sections follow first-use order, so Lighting comes first after the refresh
+  // and React moves the Materials section. Moving a node drops focus from it,
+  // so the focused card must sit in Materials for this test to cover anything.
   const edit = card('Linen weave').getByRole('button', { name: 'Edit' });
   const editButton = edit.element() as HTMLButtonElement;
+  const focusedSection = editButton.closest('section');
+  const inserted: Node[] = [];
+  const insertions = new MutationObserver((records) => {
+    for (const record of records) inserted.push(...record.addedNodes);
+  });
+  insertions.observe(panel.element(), { childList: true, subtree: true });
+  onTestFinished(() => insertions.disconnect());
   editButton.focus();
   await expect.element(edit).toHaveFocus();
 
@@ -358,6 +368,8 @@ it('keeps focus on Edit when a refresh reorders category sections', async () => 
     )
     .toContain('Oak finish');
   expect(categoryOrder()).toEqual(['Lighting', 'Materials']);
+  inserted.push(...insertions.takeRecords().flatMap((r) => [...r.addedNodes]));
+  expect(inserted).toContain(focusedSection);
   expect(edit.element()).toBe(editButton);
   await expect.element(edit).toHaveFocus();
 });
