@@ -327,6 +327,37 @@ it('follows a card to its new category when a refresh moves it', async () => {
   await expect.element(card('Oak finish')).toHaveFocus();
 });
 
+it('keeps focus on a card whose category section a refresh moves', async () => {
+  const [oak, linen, brass] = itemsInOrder;
+  const movedOak = { ...oak, category: brass.category };
+  listItems
+    .mockReset()
+    .mockResolvedValueOnce(itemsInOrder)
+    .mockResolvedValue([movedOak, linen, brass]);
+  const { client, panel, card } = await mountItems();
+  const sectionOf = (category: string) =>
+    panel.getByRole('heading', { name: category }).element().closest('section');
+  const edit = card('Linen weave').getByRole('button', { name: 'Edit' });
+  const editButton = edit.element() as HTMLButtonElement;
+  editButton.focus();
+
+  await client.invalidateQueries({ queryKey: itemsKey(designId) });
+
+  // Sections follow first-use order, so Lighting now comes first and React
+  // moves the Materials section. Moving a node drops focus from it; React
+  // focuses it again at the end of the commit while it is still connected.
+  await expect.poll(() => sectionOf('Lighting')?.textContent).toContain('Oak');
+  const lighting = sectionOf('Lighting');
+  const materials = sectionOf('Materials');
+  if (!lighting || !materials) throw new Error('A category section is gone');
+  expect(
+    lighting.compareDocumentPosition(materials) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+  expect(edit.element()).toBe(editButton);
+  await expect.element(edit).toHaveFocus();
+});
+
 const startRemovingOakFinish = async () => {
   const removal = Promise.withResolvers<void>();
   onTestFinished(() => removal.resolve());

@@ -51,6 +51,7 @@ const EXPIRED_ATTEMPT_POLL_MS = 15_000;
 
 const CARD_SELECTOR = '[data-moodboard-card]';
 const CUTOUT_TRIGGER_SELECTOR = '[data-moodboard-cutout]';
+const EDIT_SELECTOR = '[data-moodboard-edit]';
 
 const ItemCard = ({
   item,
@@ -67,6 +68,12 @@ const ItemCard = ({
   const card = useRef<HTMLLIElement>(null);
   const cardRef = useMergeRefs([cardRemovalRef, card]);
   const retryCutoutRef = useFocusAfterRemoval<HTMLButtonElement>(card);
+  // The trigger goes away when the cut-out is no longer ready, while the card
+  // stays: focus moves to the card's Edit button, as after the editor closes.
+  const cutoutTriggerRef = useFocusAfterRemoval<HTMLButtonElement>(card, {
+    findReplacement: () =>
+      card.current?.querySelector<HTMLButtonElement>(EDIT_SELECTOR),
+  });
   const queryClient = useQueryClient();
   const invalidate = () =>
     queryClient.invalidateQueries({ queryKey: moodboardQueries.all() });
@@ -161,6 +168,7 @@ const ItemCard = ({
               size="icon-xs"
               variant="ghost"
               aria-label={t('moodboard:panel.correctCutout')}
+              ref={cutoutTriggerRef}
             >
               <ScissorsIcon />
             </Button>
@@ -242,7 +250,7 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
     if (!replacement || !wasCutoutFocused) return replacement;
     return (
       replacement.querySelector<HTMLButtonElement>(CUTOUT_TRIGGER_SELECTOR) ??
-      replacement.querySelector<HTMLButtonElement>('[data-moodboard-edit]') ??
+      replacement.querySelector<HTMLButtonElement>(EDIT_SELECTOR) ??
       replacement
     );
   };
@@ -348,9 +356,8 @@ export const MoodboardPanel = (props: { designId: DesignId }) => {
       <CutoutEditorDialog
         editor={cutoutEditor}
         fallbackFocus={(itemId) =>
-          cardFor(itemId)?.querySelector<HTMLButtonElement>(
-            '[data-moodboard-edit]'
-          ) ?? heading.current
+          cardFor(itemId)?.querySelector<HTMLButtonElement>(EDIT_SELECTOR) ??
+          heading.current
         }
       />
     </aside>
