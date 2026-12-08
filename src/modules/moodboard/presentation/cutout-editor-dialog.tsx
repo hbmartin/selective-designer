@@ -24,7 +24,11 @@ import {
 import type { ItemId } from '@/modules/kernel/domain/ids';
 
 import { loadImage, releaseCanvas } from './image-tools';
-import { type CutoutEditor, cutoutTriggerId } from './use-cutout-editor';
+import {
+  type CutoutEditor,
+  type CutoutSession,
+  cutoutTriggerId,
+} from './use-cutout-editor';
 
 const MAX_EDGE = 2048;
 type Mode = 'erase' | 'restore';
@@ -60,10 +64,6 @@ const snapshotCutout = (editor: Editor) => {
   return { cutout, mask };
 };
 
-/** A notice from both the board refresh and the save shows only once. */
-const itemUnavailableToastId = (itemId: ItemId) =>
-  `cutout-item-unavailable-${itemId}`;
-
 /**
  * Opens the editor on `itemId`, and does nothing while that item is saving.
  * `children` is the button to render.
@@ -78,6 +78,7 @@ export const CutoutEditorTrigger = (props: {
     <DialogTrigger
       handle={props.editor.handle}
       id={cutoutTriggerId(props.itemId)}
+      data-moodboard-cutout
       aria-busy={pending || undefined}
       aria-disabled={pending || undefined}
       className="aria-disabled:opacity-40"
@@ -112,17 +113,34 @@ export const CutoutEditorDialog = (props: {
   const editorRef = useRef<Editor | null>(null);
   const activePointer = useRef<number | null>(null);
   const lastPointRef = useRef<Point | null>(null);
-  // The save sends the strokes as they were when it started; later ones would
-  // be lost when it closes the editor.
+  const announcedUnavailable = useRef(new WeakSet<CutoutSession>());
   const saving = session !== null && props.editor.isSaving(session.itemId);
+  const canPaint = () =>
+    open && session !== null && !props.editor.isSavePending(session.itemId);
+
+  const closeUnavailableItem = useCallback(
+    (unavailableSession: CutoutSession) => {
+      close(unavailableSession);
+      if (announcedUnavailable.current.has(unavailableSession)) return;
+      announcedUnavailable.current.add(unavailableSession);
+      toast.error(t('moodboard:cutout.itemUnavailable'));
+    },
+    [close, t]
+  );
 
   useEffect(() => {
-    if (!open || !session || !itemMissing) return;
-    close(session);
-    toast.error(t('moodboard:cutout.itemUnavailable'), {
-      id: itemUnavailableToastId(session.itemId),
-    });
-  }, [open, session, itemMissing, close, t]);
+    if (open && session && itemMissing) closeUnavailableItem(session);
+  }, [open, session, itemMissing, closeUnavailableItem]);
+
+  const stopStroke = useCallback(() => {
+    const pointerId = activePointer.current;
+    const canvas = canvasRef.current;
+    activePointer.current = null;
+    lastPointRef.current = null;
+    if (pointerId !== null && canvas?.hasPointerCapture(pointerId)) {
+      canvas.releasePointerCapture(pointerId);
+    }
+  }, []);
 
   const redraw = useCallback(() => {
     const editor = editorRef.current;
@@ -188,8 +206,7 @@ export const CutoutEditorDialog = (props: {
     return () => {
       cancelled = true;
       setLoaded(false);
-      activePointer.current = null;
-      lastPointRef.current = null;
+      stopStroke();
       // Up to two 2048 px canvases: do not keep them after the dialog closes.
       const editor = editorRef.current;
       editorRef.current = null;
@@ -198,12 +215,10 @@ export const CutoutEditorDialog = (props: {
         releaseCanvas(editor.scratch);
       }
     };
-  }, [open, session, redraw, close, t]);
+  }, [open, session, redraw, close, stopStroke, t]);
 
   const endStroke = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (event.pointerId !== activePointer.current) return;
-    activePointer.current = null;
-    lastPointRef.current = null;
+    if (event.pointerId === activePointer.current) stopStroke();
   };
 
   const paint = (event: PointerEvent<HTMLCanvasElement>) => {
@@ -212,8 +227,8 @@ export const CutoutEditorDialog = (props: {
     if (
       !editor ||
       !canvas ||
-      saving ||
-      activePointer.current !== event.pointerId
+      activePointer.current !== event.pointerId ||
+      !canPaint()
     ) {
       return;
     }
@@ -251,17 +266,16 @@ export const CutoutEditorDialog = (props: {
     if (!open || !editor || !session || !props.editor.canSave(session.itemId)) {
       return;
     }
+    // The snapshot ends this stroke. Resuming it after a failure would join
+    // the next point to the last point before the save.
+    stopStroke();
     try {
       const outcome = await props.editor.save({
         itemId: session.itemId,
         ...snapshotCutout(editor),
       });
       if (outcome.type === 'item_missing') {
-        // The editor may have closed during the save; say why it went anyway.
-        close(session);
-        toast.error(t('moodboard:cutout.itemUnavailable'), {
-          id: itemUnavailableToastId(session.itemId),
-        });
+        closeUnavailableItem(session);
         return;
       }
       if (props.editor.hasItem(session.itemId)) {
@@ -341,7 +355,12 @@ export const CutoutEditorDialog = (props: {
               className="block h-auto w-full cursor-crosshair touch-none aria-disabled:cursor-progress"
               onPointerDown={(event) => {
                 if (event.pointerType === 'mouse' && event.button !== 0) return;
-                if (saving || activePointer.current !== null) return;
+                if (
+                  !editorRef.current ||
+                  activePointer.current !== null ||
+                  !canPaint()
+                )
+                  return;
                 activePointer.current = event.pointerId;
                 lastPointRef.current = null;
                 event.currentTarget.setPointerCapture(event.pointerId);

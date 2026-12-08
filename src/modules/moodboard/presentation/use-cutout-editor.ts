@@ -62,6 +62,7 @@ export const useCutoutEditor = (
       items !== undefined &&
       !items.some((item) => item.id === itemId),
     isSaving: (itemId: ItemId) => save.pendingItems.includes(itemId),
+    isSavePending: save.isPending,
     hasItem,
     canSave: (itemId: ItemId) => hasItem(itemId) && !save.isPending(itemId),
     save: save.save,

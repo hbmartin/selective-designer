@@ -174,22 +174,30 @@ const saveCutoutButton = () =>
   cutoutDialog().getByRole('button', { name: 'Save new version' });
 const cutoutCanvas = () => cutoutDialog().getByTestId('cutout-editor-canvas');
 
+const brushPointer = (
+  canvas: HTMLCanvasElement,
+  type: 'pointerdown' | 'pointermove' | 'pointerup',
+  x: number,
+  y: number
+) => {
+  const rect = canvas.getBoundingClientRect();
+  canvas.dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: rect.left + (x / canvas.width) * rect.width,
+      clientY: rect.top + (y / canvas.height) * rect.height,
+    })
+  );
+};
+
 /** Presses and releases the brush at a pixel of the editor's canvas. */
 const dab = (canvas: HTMLCanvasElement, x: number, y: number) => {
-  const rect = canvas.getBoundingClientRect();
-  for (const type of ['pointerdown', 'pointerup']) {
-    canvas.dispatchEvent(
-      new PointerEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        pointerId: 1,
-        pointerType: 'mouse',
-        button: 0,
-        clientX: rect.left + (x / canvas.width) * rect.width,
-        clientY: rect.top + (y / canvas.height) * rect.height,
-      })
-    );
-  }
+  brushPointer(canvas, 'pointerdown', x, y);
+  brushPointer(canvas, 'pointerup', x, y);
 };
 
 /** Opacity the editor shows at a pixel: 255 kept, ~64 erased. */
@@ -512,7 +520,71 @@ it('unlocks the item once its cut-out is saved, while the board is still reloadi
   await expect.element(cutoutCanvas()).toHaveAttribute('width', '50');
 });
 
-it('does not paint during a cut-out save, and paints again when it fails', async () => {
+it.each([
+  {
+    behavior: 'keeps focus on Correct cut-out',
+    cutoutStatus: 'ready',
+    itemWithFocus: 'Oak finish',
+    actionBeforeMove: 'Correct cut-out',
+    actionAfterMove: 'Correct cut-out',
+  },
+  {
+    behavior: 'falls back to Edit',
+    cutoutStatus: 'failed',
+    itemWithFocus: 'Oak finish',
+    actionBeforeMove: 'Correct cut-out',
+    actionAfterMove: 'Edit',
+  },
+  {
+    behavior: 'leaves focus on another card',
+    cutoutStatus: 'ready',
+    itemWithFocus: 'Brass lamp',
+    actionBeforeMove: 'Edit',
+    actionAfterMove: 'Edit',
+  },
+] as const)(
+  '$behavior after the post-save refresh moves the item',
+  async ({
+    cutoutStatus,
+    itemWithFocus,
+    actionBeforeMove,
+    actionAfterMove,
+  }) => {
+    const product = readyProduct(oak, 100);
+    const committed = savedCutout(product, 100);
+    const moved = {
+      ...committed,
+      category: brass.category,
+      currentVersion: { ...committed.currentVersion, cutoutStatus },
+    };
+    const { card } = await mountBoard([product, brass], [product, brass]);
+    correctCutout.mockResolvedValue(committed);
+    const reload = Promise.withResolvers<ItemView[]>();
+    onTestFinished(() => reload.resolve([moved, brass]));
+    listItems.mockReturnValue(reload.promise);
+    const oakCard = card('Oak finish');
+    const trigger = oakCard.getByRole('button', { name: 'Correct cut-out' });
+    const user = setupUser();
+    await expect.element(trigger).toBeVisible();
+    const original = oakCard.element();
+    await user.click(trigger);
+    await expect.element(cutoutCanvas()).toHaveAttribute('width', '100');
+    await user.click(saveCutoutButton());
+    await expect.element(cutoutDialog()).not.toBeInTheDocument();
+    await expect.element(trigger).toHaveFocus();
+
+    const focusedCard = card(itemWithFocus);
+    const action = focusedCard.getByRole('button', { name: actionBeforeMove });
+    (action.element() as HTMLButtonElement).focus();
+    reload.resolve([moved, brass]);
+    await expect.poll(() => original.isConnected).toBe(false);
+    await expect
+      .element(focusedCard.getByRole('button', { name: actionAfterMove }))
+      .toHaveFocus();
+  }
+);
+
+const openCutoutWithSlowUpload = async () => {
   // A synthetic pointer is not one the browser can capture.
   const capture = vi
     .spyOn(HTMLCanvasElement.prototype, 'setPointerCapture')
@@ -523,27 +595,63 @@ it('does not paint during a cut-out save, and paints again when it fails', async
   onTestFinished(() => upload.resolve('items/cutout-fixture.png'));
   uploadFile.mockReturnValueOnce(upload.promise);
   correctCutout.mockRejectedValue(new Error('Correction failed'));
-  const { card } = await mountBoard([product], [product]);
-  const user = setupUser();
-  await user.click(
+  const { card, client } = await mountBoard([product], [product]);
+  await setupUser().click(
     card('Oak finish').getByRole('button', { name: 'Correct cut-out' })
   );
   const canvas = cutoutCanvas();
   await expect.element(canvas).toHaveAttribute('width', '100');
-  const editorCanvas = canvas.element() as HTMLCanvasElement;
+  const save = saveCutoutButton();
+  await expect.element(save).not.toHaveAttribute('aria-disabled', 'true');
+  return {
+    canvas,
+    client,
+    editorCanvas: canvas.element() as HTMLCanvasElement,
+    save: save.element() as HTMLButtonElement,
+    upload,
+  };
+};
 
-  await user.click(saveCutoutButton());
+it('blocks brush input as soon as Save starts, before the canvas renders as busy', async () => {
+  const { canvas, client, editorCanvas, save, upload } =
+    await openCutoutWithSlowUpload();
+  save.click();
+  expect(client.isMutating()).toBe(1);
+  expect(editorCanvas.hasAttribute('aria-disabled')).toBe(false);
+  dab(editorCanvas, 20, 20);
+  expect(shownAlpha(editorCanvas, 20, 20)).toBe(255);
+
   await expect.element(canvas).toHaveAttribute('aria-disabled', 'true');
   dab(editorCanvas, 20, 20);
   expect(shownAlpha(editorCanvas, 20, 20)).toBe(255);
+  upload.resolve('items/cutout-fixture.png');
+  await expect.poll(() => client.isMutating()).toBe(0);
+});
+
+it('ends the held stroke at Save and requires a fresh press after failure', async () => {
+  const { canvas, editorCanvas, save, upload } =
+    await openCutoutWithSlowUpload();
+  brushPointer(editorCanvas, 'pointerdown', 15, 50);
+  expect(shownAlpha(editorCanvas, 15, 50)).toBeLessThan(100);
+
+  save.click();
+  await expect.element(canvas).toHaveAttribute('aria-disabled', 'true');
+  brushPointer(editorCanvas, 'pointermove', 50, 50);
+  expect(shownAlpha(editorCanvas, 50, 50)).toBe(255);
 
   upload.resolve('items/cutout-fixture.png');
   await expect
     .element(page.getByText('The cut-out could not be saved.'))
     .toBeVisible();
   await expect.element(canvas).not.toHaveAttribute('aria-disabled');
-  dab(editorCanvas, 20, 20);
-  expect(shownAlpha(editorCanvas, 20, 20)).toBeLessThan(100);
+  brushPointer(editorCanvas, 'pointermove', 85, 50);
+  brushPointer(editorCanvas, 'pointerup', 85, 50);
+  expect(shownAlpha(editorCanvas, 15, 50)).toBeLessThan(100);
+  expect(shownAlpha(editorCanvas, 50, 50)).toBe(255);
+  expect(shownAlpha(editorCanvas, 85, 50)).toBe(255);
+
+  dab(editorCanvas, 85, 50);
+  expect(shownAlpha(editorCanvas, 85, 50)).toBeLessThan(100);
 });
 
 it('closes the cut-out editor and says so when its images cannot be loaded', async () => {
@@ -590,6 +698,35 @@ it('announces a deletion that a save finds after its editor closed', async () =>
   await expect.element(notice).toBeVisible();
   expect(notice.elements()).toHaveLength(1);
   await expect.element(card('Oak finish')).not.toBeInTheDocument();
+});
+
+it('announces a deletion once when the refresh notice is dismissed before the save finishes', async () => {
+  const product = readyProduct(oak, 100);
+  const correction = Promise.withResolvers<ItemView>();
+  onTestFinished(() => correction.resolve(product));
+  correctCutout.mockReturnValue(correction.promise);
+  const { client, card } = await mountBoard([product], []);
+  const user = setupUser();
+  await user.click(
+    card('Oak finish').getByRole('button', { name: 'Correct cut-out' })
+  );
+  await expect.element(cutoutCanvas()).toHaveAttribute('width', '100');
+  await user.click(saveCutoutButton());
+  await expect.poll(() => correctCutout.mock.calls.length).toBe(1);
+
+  const announce = vi.spyOn(toast, 'error');
+  onTestFinished(() => announce.mockRestore());
+  await client.invalidateQueries({ queryKey: itemsKey(designId) });
+  const message = 'This item is no longer available in the mood board.';
+  const notice = page.getByText(message);
+  await expect.element(notice).toBeVisible();
+  await expect.element(cutoutDialog()).not.toBeInTheDocument();
+  toast.dismiss();
+  await expect.element(notice).not.toBeInTheDocument();
+
+  correction.reject(new ServerFnError('NOT_FOUND'));
+  await expect.poll(() => client.isMutating()).toBe(0);
+  expect(announce.mock.calls.map(([text]) => text)).toEqual([message]);
 });
 
 it('returns focus to Edit when the item remains and its cut-out trigger disappears', async () => {
