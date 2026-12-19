@@ -1,4 +1,4 @@
-import { hashKey, useQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useQuery } from '@tanstack/react-query';
 import {
   BrushIcon,
   LassoIcon,
@@ -14,9 +14,7 @@ import {
   type Ref,
   Suspense,
   useCallback,
-  useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   useTransition,
@@ -39,24 +37,19 @@ import { Textarea } from '@/platform/components/ui/textarea';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
-import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { DraftNavigationGuard } from './draft-navigation-guard';
 import { DraftRecovery, DraftReloadNotice } from './draft-recovery';
-import { notifyDraftRecovery } from './draft-recovery-notifications';
 import {
   addEdit,
   createDraftStore,
-  type DraftSnapshot,
   type DraftStore,
-  matchesDraftSnapshot,
   newEditId,
   removeEdit,
   setPrompt,
   updateEdit,
 } from './draft-store';
 import {
-  type DraftReloadOutcome,
   type EditorItem,
   type EditorRegion,
   type EditorTool,
@@ -65,8 +58,7 @@ import {
 } from './editor-types';
 import { RenderDialog } from './render-dialog';
 import { canReachRenderingServer } from './rendering-connectivity';
-import { type ApplyLoadedDraft, useDraftAutosave } from './use-draft-autosave';
-import { useRenderReview } from './use-render-review';
+import { useDraftSession } from './use-draft-session';
 import { renderingQueries } from '../wired-queries';
 import type { RenderSourceView } from '../../application/use-cases/renders';
 import {
@@ -329,13 +321,12 @@ const EditorBody = (
 ) => {
   const { t } = useTranslation(['rendering']);
   const hydrated = useHydrated();
-  const scopeKey = useCurrentScopeKey();
-  const queryClient = useQueryClient();
+
   const { itemsUnavailable, store, source } = props;
   const itemLoadFailure =
     itemsUnavailable?.type === 'error' ? itemsUnavailable : undefined;
   const editSet = useStore(store, (state) => state.editSet);
-  const committed = useRef(props.draft);
+
   const draftLoadVersion = useStore(store, (state) => state.loadVersion);
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
   const canUndo = useStore(store, (state) => state.past.length > 0);
@@ -361,217 +352,16 @@ const EditorBody = (
     () => canReachRenderingServer(props.allowOfflineLoopback),
     [props.allowOfflineLoopback]
   );
-  const editorRoot = useRef<HTMLDivElement>(null);
-  const attachEditorRoot = useCallback((root: HTMLDivElement | null) => {
-    // Suspense can clear the ref while hiding a root that is still connected.
-    if (root) editorRoot.current = root;
-  }, []);
-  const editorLifetime = useRef<AbortSignal>(null);
-  useEffect(() => {
-    const lifetime = new AbortController();
-    editorLifetime.current = lifetime.signal;
-    return () => lifetime.abort();
-  }, []);
-  const getReloadSignal = useCallback(() => {
-    const signal = editorLifetime.current;
-    return signal && !signal.aborted && editorRoot.current?.isConnected
-      ? signal
-      : null;
-  }, []);
+  const { attachRoot, ...session } = useDraftSession(
+    store,
+    props.imageId,
+    props.draft,
+    canReachServer
+  );
+  const renderOpen = session.review !== null;
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
-  const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
-  const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
-    (draft, origin) => {
-      const before = store.getState();
-      try {
-        before.load(draft);
-      } catch (error) {
-        const after = store.getState();
-        // A throwing listener can prevent the editor's subscriptions from firing.
-        if (after !== before) rereadDraftStore();
-
-        let outcome: ReturnType<ApplyLoadedDraft> = { type: 'superseded' };
-        if (matchesDraftSnapshot(after, before)) {
-          outcome = { type: 'reload_failed' };
-        } else if (
-          after.loadVersion === before.loadVersion + 1 &&
-          after.version === before.version + 1 &&
-          after.savedVersion === after.version &&
-          after.revision === draft.revision &&
-          after.editSet === draft.editSet
-        ) {
-          outcome = { type: 'applied', loadVersion: after.loadVersion };
-        }
-        notifyDraftRecovery(() =>
-          frontendLogger.error('rendering.draft.reload.error', {
-            error,
-            details: { outcome: outcome.type, source: origin },
-          })
-        );
-        return outcome;
-      }
-      return { type: 'applied', loadVersion: store.getState().loadVersion };
-    },
-    [store]
-  );
-
-  const cacheCommittedDraft = useCallback(
-    (draft: Draft) => {
-      if (draft.revision >= committed.current.revision)
-        committed.current = draft;
-      try {
-        const { queryKey } = renderingQueries.draft({
-          scopeKey,
-          imageId: props.imageId,
-        });
-        queryClient.setQueryData(queryKey, (cached) =>
-          cached && cached.revision <= draft.revision ? draft : undefined
-        );
-      } catch (error) {
-        // Cache notifications can fail after the draft has been committed.
-        notifyDraftRecovery(() =>
-          frontendLogger.error('rendering.draft.cache.error', { error })
-        );
-      }
-    },
-    [props.imageId, queryClient, scopeKey]
-  );
-
-  const reloadLatestDraftAction = async (
-    snapshot: DraftSnapshot,
-    origin: 'editor' | 'autosave',
-    signal: AbortSignal | null,
-    {
-      refreshAfterRejection = false,
-      canApply = () => true,
-    }: {
-      refreshAfterRejection?: boolean;
-      canApply?: () => boolean;
-    } = {}
-  ): Promise<DraftReloadOutcome> => {
-    const isActive = () => signal !== null && getReloadSignal() === signal;
-    const isCurrent = () =>
-      isActive() &&
-      canApply() &&
-      matchesDraftSnapshot(store.getState(), snapshot);
-    const failed = (
-      stage: 'fetch' | 'apply' | 'unexpected'
-    ): DraftReloadOutcome =>
-      isCurrent()
-        ? { type: 'reload_failed', stage, revision: snapshot.revision }
-        : { type: 'superseded' };
-    const reportFailure = (error: unknown, outcome: DraftReloadOutcome) => {
-      notifyDraftRecovery(() =>
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: origin },
-        })
-      );
-    };
-
-    const input = { scopeKey, imageId: props.imageId };
-    const canonicalKey = renderingQueries.draft(input).queryKey;
-    const readAndCacheDraft = async () => {
-      if (!canReachServer()) return failed('fetch');
-      let reading: Promise<Draft>;
-      try {
-        reading = queryClient.fetchQuery(renderingQueries.draftReload(input));
-      } catch (error) {
-        const outcome = failed('unexpected');
-        reportFailure(error, outcome);
-        return outcome;
-      }
-      let latest: Draft;
-      try {
-        latest = await reading;
-      } catch {
-        return failed('fetch');
-      }
-      try {
-        const cached = queryClient.getQueryData(canonicalKey);
-        if (cached && cached.revision > latest.revision) latest = cached;
-        const draft = { ...latest };
-        cacheCommittedDraft(draft);
-        return { type: 'loaded', draft } as const;
-      } catch (error) {
-        const outcome = failed('apply');
-        reportFailure(error, outcome);
-        return outcome;
-      }
-    };
-    if (!isCurrent()) {
-      if (refreshAfterRejection && queryClient.getQueryData(canonicalKey)) {
-        void readAndCacheDraft().catch((error: unknown) =>
-          reportFailure(error, { type: 'superseded' })
-        );
-      }
-      return { type: 'superseded' };
-    }
-    const result = await readAndCacheDraft();
-    if (result.type !== 'loaded') return result;
-    if (!isCurrent()) return { type: 'superseded' };
-    const { editSet, revision } = result.draft;
-    let changed: boolean;
-    try {
-      changed = hashKey([store.getState().editSet]) !== hashKey([editSet]);
-    } catch (error) {
-      const outcome = failed('apply');
-      reportFailure(error, outcome);
-      return outcome;
-    }
-    if (!isCurrent()) return { type: 'superseded' };
-    if (store.getState().version !== store.getState().savedVersion) {
-      store.getState().compare(result.draft);
-      return { type: 'superseded' };
-    }
-    const outcome = applyLoadedDraft({ editSet, revision }, origin);
-    if (outcome.type === 'reload_failed') return failed('apply');
-    return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
-  };
-  const autosave = useDraftAutosave(
-    store,
-    props.imageId,
-    applyLoadedDraft,
-    cacheCommittedDraft,
-    getReloadSignal,
-    (snapshot, signal, canApply) =>
-      reloadLatestDraftAction(snapshot, 'autosave', signal, { canApply }),
-    { canReachServer }
-  );
-  const review = useRenderReview({
-    store,
-    autosave,
-    canReachServer,
-    getSignal: getReloadSignal,
-    getDraft: () => {
-      const cached = queryClient.getQueryData(
-        renderingQueries.draft({ scopeKey, imageId: props.imageId }).queryKey
-      );
-      return cached && cached.revision > committed.current.revision
-        ? cached
-        : committed.current;
-    },
-    adopt: (draft) => applyLoadedDraft(draft, 'editor'),
-    refresh: (snapshot, signal) =>
-      reloadLatestDraftAction(
-        {
-          version: snapshot.version,
-          savedVersion: snapshot.version,
-          revision: snapshot.draft.revision,
-        },
-        'editor',
-        signal,
-        { refreshAfterRejection: true }
-      ),
-  });
-  const renderOpen = review.review !== null;
-  const cancelReview = useRef(review.cancel);
-  useEffect(() => {
-    if (conflict && props.draft.revision > conflict.revision)
-      store.getState().compare(props.draft);
-  }, [props.draft, conflict, store]);
   const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
     enabled: !renderOpen,
   });
@@ -673,9 +463,9 @@ const EditorBody = (
           ? t('rendering:tools.selectionSaved')
           : '';
 
-  const status = autosave.isSaving
+  const status = session.isSaving
     ? t('rendering:editor.saving')
-    : autosave.isDirty
+    : session.isDirty
       ? t('rendering:editor.unsaved')
       : t('rendering:editor.saved');
   const hint = t(
@@ -684,7 +474,7 @@ const EditorBody = (
 
   return (
     <div
-      ref={attachEditorRoot}
+      ref={attachRoot}
       className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_340px]"
     >
       {props.guardNavigation && (
@@ -692,12 +482,11 @@ const EditorBody = (
           store={store}
           imageId={props.imageId}
           baseImageId={props.guardNavigation.baseImageId}
-          canReachServer={canReachServer}
-          flushAction={autosave.flushAction}
-          discardUnsent={autosave.discardUnsent}
-          cancelReview={() => cancelReview.current()}
+          requestLeaveAction={session.requestLeaveAction}
+          discardUnsent={session.discardUnsent}
+          cancel={session.cancel}
           focusRecovery={() => conflictButton.current?.focus()}
-          isSaving={autosave.isSaving}
+          isSaving={session.isSaving}
         />
       )}
       <div className="flex min-w-0 flex-col gap-2">
@@ -764,39 +553,37 @@ const EditorBody = (
           >
             {status}
           </span>
-          {autosave.hasFailedSave &&
-            !conflict &&
-            !autosave.conflictReloadFailure && (
-              <Button
-                size="sm"
-                variant="secondary"
-                loading={autosave.isSaving}
-                onClick={() => void autosave.retrySaveAction()}
-              >
-                {t('rendering:editor.retrySave')}
-              </Button>
-            )}
+          {session.hasFailedSave && !conflict && !session.failure && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={session.isSaving}
+              onClick={() => void session.retrySaveAction()}
+            >
+              {t('rendering:editor.retrySave')}
+            </Button>
+          )}
         </div>
         {conflict && (
           <DraftRecovery
             ref={conflictButton}
             remote={conflict}
             local={editSet}
-            version={autosave.version}
+            version={session.version}
             items={items}
             regions={regions}
-            busy={autosave.isSaving}
-            failed={autosave.hasFailedSave}
-            acceptSaved={autosave.acceptSaved}
-            saveMineAction={autosave.saveMineAction}
+            busy={session.isSaving}
+            failed={session.hasFailedSave}
+            acceptSaved={session.acceptSaved}
+            saveMineAction={session.saveMineAction}
           />
         )}
-        {!renderOpen && !conflict && autosave.conflictReloadFailure && (
+        {!renderOpen && !conflict && session.failure && (
           <div className="flex flex-col items-start gap-2 text-sm">
             <DraftReloadNotice
-              failure={autosave.conflictReloadFailure}
-              loading={autosave.isReloadingConflict}
-              onReload={() => void autosave.retryConflictReloadAction()}
+              failure={session.failure}
+              loading={session.isReloading}
+              onReload={() => void session.retryReadAction()}
 
               ref={reloadButtonRef}
             />
@@ -1167,23 +954,23 @@ const EditorBody = (
             disabled={
               editSet.edits.length === 0 ||
               !!conflict ||
-              !!autosave.conflictReloadFailure ||
-              review.refreshing
+              !!session.failure ||
+              session.refreshing
             }
-            loading={review.preparing}
-            onClick={() => void review.requestReviewAction()}
+            loading={session.preparing}
+            onClick={() => void session.requestReviewAction()}
             data-testid="open-render"
           >
-            {review.preparing
+            {session.preparing
               ? t('rendering:render.preparing')
               : t('rendering:render.open')}
           </Button>
-          {review.preparing && (
-            <Button variant="secondary" onClick={review.cancel}>
+          {session.preparing && (
+            <Button variant="secondary" onClick={session.cancel}>
               {t('rendering:render.cancelReview')}
             </Button>
           )}
-          {review.refreshing && (
+          {session.refreshing && (
             <p role="status">{t('rendering:render.refreshing')}</p>
           )}
           {editSet.edits.length === 0 && (
@@ -1193,15 +980,15 @@ const EditorBody = (
           )}
         </div>
         <RenderDialog
-          review={review.review}
-          onClose={review.cancel}
+          review={session.review}
+          onClose={session.cancel}
           imageId={props.imageId}
           editSet={editSet}
           draftLoadVersion={draftLoadVersion}
           items={items}
           canReachServer={canReachServer}
-          isCurrentReview={review.isCurrentReview}
-          onRejected={review.onRejected}
+          isCurrentReview={session.isCurrentReview}
+          onRejected={session.onRejected}
           onSubmitted={props.onSubmitted}
         />
       </aside>
@@ -1212,12 +999,7 @@ const EditorBody = (
 const EditorWithDraft = (
   props: RenderingEditorProps & { source: RenderSourceView; draft: Draft }
 ) => {
-  const [store] = useState(() =>
-    createDraftStore({
-      editSet: props.draft.editSet,
-      revision: props.draft.revision,
-    })
-  );
+  const [store] = useState(() => createDraftStore(props.draft));
   return <EditorBody {...props} store={store} />;
 };
 

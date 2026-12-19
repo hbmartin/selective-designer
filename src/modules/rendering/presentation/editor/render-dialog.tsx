@@ -35,9 +35,9 @@ import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
 
 import { notifyDraftRecovery } from './draft-recovery-notifications';
+import type { RenderReview, SubmissionRejection } from './draft-session';
 import type { EditorItem } from './editor-types';
 import { canReachRenderingServer } from './rendering-connectivity';
-import type { RenderReview, SubmissionRejection } from './use-render-review';
 import { renderingQueries } from '../wired-queries';
 import {
   type EditSet,
@@ -104,7 +104,7 @@ export const RenderDialog = (props: {
     }) => {
       if (!isValid()) return { type: 'withdrawn' } as const;
       const input = {
-        imageId: review.draft.renderSourceImageId,
+        imageId: props.imageId,
         revision: review.draft.revision,
       };
       return selection

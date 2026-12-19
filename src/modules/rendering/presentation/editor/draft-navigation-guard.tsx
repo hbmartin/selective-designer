@@ -16,30 +16,27 @@ import {
 import type { ImageId } from '@/modules/kernel';
 
 import type { DraftStore } from './draft-store';
-import { whileRenderingServerReachable } from './rendering-connectivity';
-import type { FlushDraftOutcome } from './use-draft-autosave';
+import type { LeaveOutcome } from './use-draft-session';
 
 type LeaveDecision = { resolve: (block: boolean) => void };
-type LeaveFailure = Exclude<FlushDraftOutcome, { type: 'ready' }>;
+type LeaveFailure = Exclude<LeaveOutcome, 'ready' | 'conflict'>;
 
 export const DraftNavigationGuard = ({
   store,
   imageId,
   baseImageId,
-  canReachServer,
-  flushAction,
+  requestLeaveAction,
   discardUnsent,
-  cancelReview,
+  cancel,
   focusRecovery,
   isSaving,
 }: {
   store: DraftStore;
   imageId: ImageId;
   baseImageId: ImageId;
-  canReachServer: () => boolean;
-  flushAction: (version: number) => Promise<FlushDraftOutcome>;
+  requestLeaveAction: () => Promise<LeaveOutcome>;
   discardUnsent: () => void;
-  cancelReview: () => void;
+  cancel: () => void;
   focusRecovery: () => void;
   isSaving: boolean;
 }) => {
@@ -72,12 +69,12 @@ export const DraftNavigationGuard = ({
         return false;
       return new Promise<boolean>((resolve) => {
         decision.current = { resolve };
-        cancelReview();
+        cancel();
         setFailure(null);
         setOpen(true);
       });
     },
-    [baseImageId, imageId, isDirty, cancelReview]
+    [baseImageId, imageId, isDirty, cancel]
   );
   useBlocker({ enableBeforeUnload: isDirty, shouldBlockFn });
 
@@ -98,7 +95,10 @@ export const DraftNavigationGuard = ({
   };
 
   const keepEditing = () => {
-    if (decision.current) finish(decision.current, true);
+    if (decision.current) {
+      cancel();
+      finish(decision.current, true);
+    }
   };
 
   const saveAndLeave = () => {
@@ -108,43 +108,25 @@ export const DraftNavigationGuard = ({
       finish(attempt, false);
       return;
     }
-    const { version } = store.getState();
     setFailure(null);
     startTransition(async () => {
-      let result: FlushDraftOutcome;
-      try {
-        result = await whileRenderingServerReachable(canReachServer, () =>
-          flushAction(version)
-        );
-      } catch {
-        result = { type: 'save_failed' };
-      }
+      const result = await requestLeaveAction();
       if (decision.current !== attempt) return;
-      if (store.getState().conflict) {
+      if (result === 'conflict') {
         finish(attempt, true);
         requestAnimationFrame(focusRecovery);
         return;
       }
-      if (result.type === 'ready' && !isDirty()) finish(attempt, false);
-      else
-        setFailure(
-          result.type === 'ready' ? { type: 'draft_changed' } : result
-        );
+      if (result === 'ready' && !isDirty()) finish(attempt, false);
+      else setFailure(result === 'ready' ? 'draft_changed' : result);
     });
   };
 
   const errorMessage = match(failure)
-    .with({ type: 'offline' }, () => t('rendering:editor.saveOffline'))
-    .with({ type: 'save_failed' }, () => t('rendering:editor.saveFailed'))
-    .with({ type: 'draft_changed' }, () =>
-      t('rendering:editor.leaveDraftChanged')
-    )
-    .with({ type: 'conflict_reload_failed', stage: 'conflict' }, () =>
-      t('rendering:editor.leaveConflict')
-    )
-    .with({ type: 'conflict_reload_failed' }, () =>
-      t('rendering:editor.leaveReloadFailed')
-    )
+    .with('offline', () => t('rendering:editor.saveOffline'))
+    .with('save_failed', () => t('rendering:editor.saveFailed'))
+    .with('draft_changed', () => t('rendering:editor.leaveDraftChanged'))
+    .with('reload_failed', () => t('rendering:editor.leaveReloadFailed'))
     .with(null, () => null)
     .exhaustive();
 
