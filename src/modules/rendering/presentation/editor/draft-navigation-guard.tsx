@@ -29,7 +29,8 @@ export const DraftNavigationGuard = ({
   canReachServer,
   flushAction,
   discardUnsent,
-  onNavigationPendingChange,
+  cancelReview,
+  focusRecovery,
   isSaving,
 }: {
   store: DraftStore;
@@ -38,7 +39,8 @@ export const DraftNavigationGuard = ({
   canReachServer: () => boolean;
   flushAction: (version: number) => Promise<FlushDraftOutcome>;
   discardUnsent: () => void;
-  onNavigationPendingChange: (pending: boolean) => void;
+  cancelReview: () => void;
+  focusRecovery: () => void;
   isSaving: boolean;
 }) => {
   const { t } = useTranslation(['rendering']);
@@ -70,12 +72,12 @@ export const DraftNavigationGuard = ({
         return false;
       return new Promise<boolean>((resolve) => {
         decision.current = { resolve };
-        onNavigationPendingChange(true);
+        cancelReview();
         setFailure(null);
         setOpen(true);
       });
     },
-    [baseImageId, imageId, isDirty, onNavigationPendingChange]
+    [baseImageId, imageId, isDirty, cancelReview]
   );
   useBlocker({ enableBeforeUnload: isDirty, shouldBlockFn });
 
@@ -83,15 +85,14 @@ export const DraftNavigationGuard = ({
     () => () => {
       decision.current?.resolve(true);
       decision.current = null;
-      onNavigationPendingChange(false);
     },
-    [onNavigationPendingChange]
+    []
   );
 
   const finish = (attempt: LeaveDecision, block: boolean) => {
     if (decision.current !== attempt) return;
     decision.current = null;
-    onNavigationPendingChange(false);
+
     setOpen(false);
     attempt.resolve(block);
   };
@@ -119,6 +120,11 @@ export const DraftNavigationGuard = ({
         result = { type: 'save_failed' };
       }
       if (decision.current !== attempt) return;
+      if (store.getState().conflict) {
+        finish(attempt, true);
+        requestAnimationFrame(focusRecovery);
+        return;
+      }
       if (result.type === 'ready' && !isDirty()) finish(attempt, false);
       else
         setFailure(

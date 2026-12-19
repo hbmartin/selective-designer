@@ -42,8 +42,8 @@ import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { DraftNavigationGuard } from './draft-navigation-guard';
+import { DraftRecovery, DraftReloadNotice } from './draft-recovery';
 import { notifyDraftRecovery } from './draft-recovery-notifications';
-import { DraftReloadNotice } from './draft-reload-notice';
 import {
   addEdit,
   createDraftStore,
@@ -355,7 +355,8 @@ const EditorBody = (
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
 
   const [busy, setBusy] = useState(false);
-  const navigationPending = useRef(false);
+  const conflict = useStore(store, (state) => state.conflict);
+  const conflictButton = useRef<HTMLButtonElement>(null);
   const canReachServer = useCallback(
     () => canReachRenderingServer(props.allowOfflineLoopback),
     [props.allowOfflineLoopback]
@@ -521,6 +522,10 @@ const EditorBody = (
       return outcome;
     }
     if (!isCurrent()) return { type: 'superseded' };
+    if (store.getState().version !== store.getState().savedVersion) {
+      store.getState().compare(result.draft);
+      return { type: 'superseded' };
+    }
     const outcome = applyLoadedDraft({ editSet, revision }, origin);
     if (outcome.type === 'reload_failed') return failed('apply');
     return outcome.type === 'applied' ? { ...outcome, changed } : outcome;
@@ -533,7 +538,7 @@ const EditorBody = (
     getReloadSignal,
     (snapshot, signal, canApply) =>
       reloadLatestDraftAction(snapshot, 'autosave', signal, { canApply }),
-    { canReachServer, preserveConflict: () => navigationPending.current }
+    { canReachServer }
   );
   const review = useRenderReview({
     store,
@@ -563,10 +568,10 @@ const EditorBody = (
   });
   const renderOpen = review.review !== null;
   const cancelReview = useRef(review.cancel);
-  const handleNavigationPendingChange = useCallback((pending: boolean) => {
-    navigationPending.current = pending;
-    if (pending) cancelReview.current();
-  }, []);
+  useEffect(() => {
+    if (conflict && props.draft.revision > conflict.revision)
+      store.getState().compare(props.draft);
+  }, [props.draft, conflict, store]);
   const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
     enabled: !renderOpen,
   });
@@ -690,7 +695,8 @@ const EditorBody = (
           canReachServer={canReachServer}
           flushAction={autosave.flushAction}
           discardUnsent={autosave.discardUnsent}
-          onNavigationPendingChange={handleNavigationPendingChange}
+          cancelReview={() => cancelReview.current()}
+          focusRecovery={() => conflictButton.current?.focus()}
           isSaving={autosave.isSaving}
         />
       )}
@@ -758,24 +764,40 @@ const EditorBody = (
           >
             {status}
           </span>
-          {autosave.hasFailedSave && !autosave.conflictReloadFailure && (
-            <Button
-              size="sm"
-              variant="secondary"
-              loading={autosave.isSaving}
-              onClick={() => void autosave.retrySaveAction()}
-            >
-              {t('rendering:editor.retrySave')}
-            </Button>
-          )}
+          {autosave.hasFailedSave &&
+            !conflict &&
+            !autosave.conflictReloadFailure && (
+              <Button
+                size="sm"
+                variant="secondary"
+                loading={autosave.isSaving}
+                onClick={() => void autosave.retrySaveAction()}
+              >
+                {t('rendering:editor.retrySave')}
+              </Button>
+            )}
         </div>
-        {!renderOpen && autosave.conflictReloadFailure && (
+        {conflict && (
+          <DraftRecovery
+            ref={conflictButton}
+            remote={conflict}
+            local={editSet}
+            version={autosave.version}
+            items={items}
+            regions={regions}
+            busy={autosave.isSaving}
+            failed={autosave.hasFailedSave}
+            acceptSaved={autosave.acceptSaved}
+            saveMineAction={autosave.saveMineAction}
+          />
+        )}
+        {!renderOpen && !conflict && autosave.conflictReloadFailure && (
           <div className="flex flex-col items-start gap-2 text-sm">
             <DraftReloadNotice
               failure={autosave.conflictReloadFailure}
               loading={autosave.isReloadingConflict}
               onReload={() => void autosave.retryConflictReloadAction()}
-              replacesUnsavedChanges={autosave.isDirty}
+
               ref={reloadButtonRef}
             />
           </div>
@@ -1144,6 +1166,7 @@ const EditorBody = (
           <Button
             disabled={
               editSet.edits.length === 0 ||
+              !!conflict ||
               !!autosave.conflictReloadFailure ||
               review.refreshing
             }

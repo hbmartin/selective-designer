@@ -5,11 +5,14 @@ import {
   type DraftSaveAcknowledgment,
 } from './draft-session';
 import type { Edit, EditSet } from '../../domain/edit-set';
+import type { Draft } from '../../domain/render';
 
 const HISTORY_LIMIT = 100;
 
 export type DraftStoreState = {
   editSet: EditSet;
+  conflict: Draft | null;
+  compare: (draft: Draft) => void;
   /** Server revision the local edit set is based on. */
   revision: number;
   past: EditSet[];
@@ -48,6 +51,13 @@ export const createDraftStore = (initial: {
 }) =>
   createStore<DraftStoreState>()((set, get) => ({
     editSet: initial.editSet,
+    conflict: null,
+    compare: (draft) =>
+      set((state) =>
+        draft.revision > (state.conflict?.revision ?? state.revision)
+          ? { conflict: draft }
+          : state
+      ),
     revision: initial.revision,
     past: [],
     future: [],
@@ -58,6 +68,7 @@ export const createDraftStore = (initial: {
     load: (draft) =>
       set((state) => ({
         editSet: draft.editSet,
+        conflict: null,
         revision: draft.revision,
         past: [],
         future: [],
@@ -103,7 +114,18 @@ export const createDraftStore = (initial: {
         version: state.version + 1,
       }));
     },
-    markSaved: (saved) => set((state) => acknowledgeDraftSave(state, saved)),
+    markSaved: (saved) =>
+      set((state) => {
+        const next = acknowledgeDraftSave(state, saved);
+        if (next === state) return state;
+        return {
+          ...next,
+          conflict:
+            state.conflict && state.conflict.revision > next.revision
+              ? state.conflict
+              : null,
+        };
+      }),
     select: (editId) => set({ selectedEditId: editId }),
   }));
 
