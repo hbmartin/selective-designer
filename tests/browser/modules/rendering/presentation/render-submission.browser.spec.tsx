@@ -2,109 +2,61 @@ import {
   MutationCache,
   onlineManager,
   QueryClient,
-  QueryClientProvider,
 } from '@tanstack/react-query';
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRoute,
-  createRouter,
-  RouterProvider,
-} from '@tanstack/react-router';
 import { okValue } from '@tests/support/result';
 import { page, setupUser } from '@tests/utils';
 import {
   type ReactNode,
   startTransition,
+  StrictMode,
   Suspense,
   use,
   useEffect,
   useLayoutEffect,
   useState,
 } from 'react';
-import { toast } from 'sonner';
-import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { render } from 'vitest-browser-react';
+import { expect, it, onTestFinished, vi } from 'vitest';
 
-import i18n from '@/platform/lib/i18n';
 import { createAppQueryClient } from '@/platform/lib/tanstack-query/query-client';
 
-import { Sonner } from '@/platform/components/ui/sonner';
-
-import { toDesignId, toImageId, toScopeKey } from '@/modules/kernel';
-import { type Draft, modelIds } from '@/modules/rendering';
-import { zEditSet } from '@/modules/rendering/domain/edit-set';
-import {
-  RenderingEditor,
-  type RenderingEditorProps,
-} from '@/modules/rendering/presentation';
-import { createDraftStore } from '@/modules/rendering/presentation/editor/draft-store';
-import { renderingQueries } from '@/modules/rendering/presentation/wired-queries';
+import { toImageId, toScopeKey } from '@/modules/kernel';
+import { type Draft } from '@/modules/rendering';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
-const rpc = vi.hoisted(() => ({
-  source: vi.fn(),
-  draft: vi.fn(),
-  save: vi.fn(),
-  preview: vi.fn(),
-  single: vi.fn(),
-  batch: vi.fn(),
-}));
+import {
+  chooseBatch,
+  confirm,
+  createDraftStore,
+  dialog,
+  draft,
+  expectSubmission,
+  imageId,
+  initial,
+  mountEditor,
+  openRender,
+  openReview,
+  placement,
+  placementSelect,
+  promptField,
+  removal,
+  renderingQueries,
+  retryRead,
+  rpc,
+  success,
+  throwBeforeDraftLoads,
+  throwOnNextDraftLoad,
+  watchInfoToasts,
+  watchReloadErrors,
+} from './rendering-editor.fixture';
 
-vi.mock('@/modules/auth/client', () => ({
-  useCurrentScopeKey: () => okValue(toScopeKey('owner')),
-}));
+// Browser Mode must register these mocks before loading the shared editor fixture.
+vi.mock('@/modules/auth/client', () => ({ useCurrentScopeKey: () => 'owner' }));
+vi.mock(
+  '@/modules/rendering/server',
+  async () => (await import('./rendering-rpc.fixture')).server
+);
 vi.mock('@/modules/rendering/presentation/editor/draft-store', { spy: true });
-vi.mock('@/modules/rendering/server', () => ({
-  renderSourceGet: rpc.source,
-  renderDraftGet: rpc.draft,
-  renderDraftSave: rpc.save,
-  renderPlanPreview: rpc.preview,
-  renderSubmit: rpc.single,
-  renderSubmitBatch: rpc.batch,
-  renderDraftFromOriginal: vi.fn(),
-  renderGet: vi.fn(),
-  renderResultNameScheme: vi.fn(),
-  renderResultPrefer: vi.fn(),
-  renderResultRetry: vi.fn(),
-  renderScorecardGet: vi.fn(),
-  rendersGet: vi.fn(),
-}));
 
-const imageId = okValue(toImageId('base'));
-const designId = okValue(toDesignId('design'));
-const box = { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
-const placement = {
-  kind: 'placement' as const,
-  id: 'placement',
-  itemId: 'chair-a',
-  box,
-  rotationDeg: 0,
-  note: '',
-};
-const removal = {
-  kind: 'removal' as const,
-  id: 'removal',
-  regionId: 'region',
-  note: '',
-};
-const draft = (revision: number, editSet: Draft['editSet']): Draft => ({
-  designId,
-  renderSourceImageId: imageId,
-  revision,
-  editSet,
-  updatedAt: new Date('2026-11-01T00:00:00Z'),
-});
-const initial = draft(1, { edits: [placement, removal], prompt: '' });
-const success = { type: 'submitted', renderIds: ['render'] };
-const plan = {
-  type: 'plan',
-  plan: {
-    models: modelIds.map((modelId) => ({ modelId, decision: 'include' })),
-    warnings: [],
-  },
-};
-const pixel = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
 const placementUnavailable =
   'That placement is no longer available. Choose another placement or render the current draft.';
 const reloadFailed = 'Could not load the latest draft.';
@@ -118,504 +70,6 @@ const staleDraftRejection =
   'The render didn’t start because the draft changed.';
 const missingPlacementRejection =
   'The batch didn’t start because the placement was unavailable for that submission.';
-
-const watchInfoToasts = () => {
-  const info = vi.spyOn(toast, 'info');
-  onTestFinished(() => {
-    info.mockRestore();
-  });
-  return info;
-};
-
-const watchReloadErrors = () => {
-  const spy = vi.spyOn(frontendLogger, 'error').mockImplementation(() => {});
-  onTestFinished(() => {
-    spy.mockRestore();
-  });
-  return spy;
-};
-
-const throwOnNextDraftLoad = async (error: Error) => {
-  const actual = await vi.importActual<
-    typeof import('@/modules/rendering/presentation/editor/draft-store')
-  >('@/modules/rendering/presentation/editor/draft-store');
-  vi.mocked(createDraftStore).mockImplementationOnce((seed) => {
-    const store = actual.createDraftStore(seed);
-    const unsubscribe = store.subscribe((state, previous) => {
-      if (state.loadVersion === previous.loadVersion) return;
-      unsubscribe();
-      throw error;
-    });
-    onTestFinished(unsubscribe);
-    return store;
-  });
-};
-
-const throwBeforeDraftLoads = async (error: Error, attempts = 1) => {
-  const actual = await vi.importActual<
-    typeof import('@/modules/rendering/presentation/editor/draft-store')
-  >('@/modules/rendering/presentation/editor/draft-store');
-  vi.mocked(createDraftStore).mockImplementationOnce((seed) => {
-    const store = actual.createDraftStore(seed);
-    const { load } = store.getState();
-    const loadDraft = vi.fn(load);
-    for (let attempt = 0; attempt < attempts; attempt += 1) {
-      loadDraft.mockImplementationOnce(() => {
-        throw error;
-      });
-    }
-    store.setState({ load: loadDraft });
-    return store;
-  });
-};
-
-beforeEach(async () => {
-  vi.resetAllMocks();
-  toast.dismiss();
-  await i18n.changeLanguage('en');
-  rpc.source.mockResolvedValue({
-    imageId,
-    designId,
-    url: pixel,
-    width: 800,
-    height: 600,
-  });
-  rpc.draft.mockResolvedValue(initial);
-  rpc.save.mockImplementation(async ({ data }) => ({
-    type: 'saved',
-    draft: draft(data.revision + 1, data.editSet),
-  }));
-  rpc.preview.mockResolvedValue(plan);
-  rpc.single.mockResolvedValue(success);
-  rpc.batch.mockResolvedValue(success);
-});
-
-const mountEditor = async ({
-  showNotifications = false,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
-  wrapEditor = (editor: ReactNode) => editor,
-  allowOfflineLoopback = false,
-  guardNavigation = false,
-  createRegionAction = async () => ({ type: 'region_saved' }),
-  onDiscardRegion,
-  initialItemsUnavailable,
-}: {
-  showNotifications?: boolean;
-  client?: QueryClient;
-  wrapEditor?: (editor: ReactNode) => ReactNode;
-  allowOfflineLoopback?: boolean;
-  guardNavigation?: boolean;
-  createRegionAction?: RenderingEditorProps['createRegionAction'];
-  onDiscardRegion?: RenderingEditorProps['onDiscardRegion'];
-  initialItemsUnavailable?: RenderingEditorProps['itemsUnavailable'];
-} = {}) => {
-  const onSubmitted = vi.fn();
-  const editor = (
-    itemIds: string[],
-    itemsUnavailable?: RenderingEditorProps['itemsUnavailable'],
-    itemsQueryKey = 'items-for-design'
-  ) => (
-    <QueryClientProvider client={client}>
-      {wrapEditor(
-        <RenderingEditor
-          imageId={imageId}
-          allowOfflineLoopback={allowOfflineLoopback}
-          guardNavigation={
-            guardNavigation ? { baseImageId: imageId } : undefined
-          }
-          items={itemIds.map((id) => ({
-            id,
-            name: id,
-            kind: 'product',
-            category: '',
-            imageUrl: pixel,
-            imageSize: null,
-            ready: true,
-          }))}
-          itemsUnavailable={itemsUnavailable}
-          itemsQueryKey={itemsQueryKey}
-          regions={[{ id: 'region', label: 'Door', box, isSuggestion: false }]}
-          onSegmentAt={vi.fn()}
-          createRegionAction={createRegionAction}
-          onDiscardRegion={onDiscardRegion}
-          onSubmitted={onSubmitted}
-        />
-      )}
-      {showNotifications && <Sonner />}
-    </QueryClientProvider>
-  );
-  const initialEditor = editor(
-    initialItemsUnavailable ? [] : ['chair-a', 'chair-b'],
-    initialItemsUnavailable
-  );
-  const root = createRootRoute();
-  const router = guardNavigation
-    ? createRouter({
-        routeTree: root.addChildren([
-          createRoute({
-            getParentRoute: () => root,
-            path: '/edit',
-            component: () => initialEditor,
-            validateSearch: (search: Record<string, unknown>) => ({
-              sourceImageId: search.sourceImageId,
-            }),
-          }),
-          createRoute({
-            getParentRoute: () => root,
-            path: '/outside',
-            component: () => <h1>Outside the editor</h1>,
-          }),
-        ]),
-        history: createMemoryHistory({ initialEntries: ['/outside', '/edit'] }),
-      })
-    : undefined;
-  const view = await render(
-    router ? <RouterProvider router={router} /> : initialEditor
-  );
-  return {
-    client,
-    history: router?.history,
-    onSubmitted,
-    unmount: view.unmount,
-    changeItems: (
-      itemIds: string[],
-      itemsUnavailable?: RenderingEditorProps['itemsUnavailable'],
-      itemsQueryKey?: string
-    ) => view.rerender(editor(itemIds, itemsUnavailable, itemsQueryKey)),
-  };
-};
-
-it.each([
-  { result: 'populated', items: ['chair-a'], nextButton: 'Place chair-a' },
-  { result: 'empty', items: [], nextButton: 'Door' },
-])(
-  'announces an item-load failure and restores panel focus after a $result Retry result',
-  async ({ items, nextButton }) => {
-    const editor = await mountEditor({
-      initialItemsUnavailable: { type: 'loading' },
-    });
-    const editPanel = page.getByRole('complementary', { name: 'Edits' });
-    await expect
-      .element(
-        editPanel.getByRole('group', { name: 'Loading mood board items' })
-      )
-      .toBeVisible();
-    const status = editPanel.getByRole('status');
-    const originalStatus = status.element();
-    expect(originalStatus).toBeEmptyDOMElement();
-
-    const move = page.getByRole('button', { name: 'Move', exact: true });
-    (move.element() as HTMLButtonElement).focus();
-    await editor.changeItems([], {
-      type: 'error',
-      errorUpdateCount: 1,
-      retryAction: () => editor.changeItems(items),
-      retrying: false,
-    });
-    await expect
-      .element(status)
-      .toHaveTextContent('Mood board items couldn’t be loaded.');
-    expect(status.element()).toBe(originalStatus);
-    await expect.element(move).toHaveFocus();
-
-    const retry = editPanel.getByRole('button', { name: 'Retry' });
-    expect(originalStatus.contains(retry.element())).toBe(false);
-    (retry.element() as HTMLButtonElement).focus();
-    const user = setupUser();
-    await user.keyboard('{Enter}');
-    const heading = editPanel.getByRole('heading', { name: 'Mood board' });
-    await expect.element(heading).toHaveFocus();
-    const recoveredContent = items.length
-      ? editPanel.getByRole('button', { name: nextButton })
-      : editPanel.getByText('Add items to the mood board first.');
-    await expect.element(recoveredContent).toBeVisible();
-    await user.tab();
-    await expect
-      .element(editPanel.getByRole('button', { name: nextButton }))
-      .toHaveFocus();
-    expect(status.element()).toBe(originalStatus);
-    expect(originalStatus).toBeEmptyDOMElement();
-  }
-);
-
-it.each(['focus moved', 'query changed'] as const)(
-  'puts focus in the right place when an editor Retry completes after %s',
-  async (action) => {
-    const failure = {
-      type: 'error',
-      errorUpdateCount: 1,
-      retryAction: vi.fn(async () => {}),
-      retrying: false,
-    } as const;
-    const editor = await mountEditor({ initialItemsUnavailable: failure });
-    const panel = page.getByRole('complementary', { name: 'Edits' });
-    const retry = panel.getByRole('button', { name: 'Retry' });
-    await expect.element(retry).toBeEnabled();
-    (retry.element() as HTMLButtonElement).focus();
-    await setupUser().keyboard('{Enter}');
-    expect(failure.retryAction).toHaveBeenCalledOnce();
-    await editor.changeItems([], { ...failure, retrying: true });
-    await expect.element(retry).toHaveFocus();
-    const move = page.getByRole('button', { name: 'Move', exact: true });
-    if (action === 'focus moved') (move.element() as HTMLButtonElement).focus();
-    await editor.changeItems(
-      ['chair-a'],
-      undefined,
-      action === 'query changed' ? 'items-for-another-design' : undefined
-    );
-
-    await expect
-      .element(panel.getByRole('button', { name: 'Place chair-a' }))
-      .toBeVisible();
-    const expectedFocus =
-      action === 'focus moved'
-        ? move
-        : panel.getByRole('heading', { name: 'Mood board' });
-    await expect.element(expectedFocus).toHaveFocus();
-  }
-);
-
-it('moves focus to the heading while an uncached item query loads', async () => {
-  const failure = {
-    type: 'error',
-    errorUpdateCount: 1,
-    retryAction: vi.fn(async () => {}),
-    retrying: false,
-  } as const;
-  const editor = await mountEditor({ initialItemsUnavailable: failure });
-  const panel = page.getByRole('complementary', { name: 'Edits' });
-  const retry = panel.getByRole('button', { name: 'Retry' });
-  const heading = panel.getByRole('heading', { name: 'Mood board' });
-  await expect.element(retry).toBeEnabled();
-  (retry.element() as HTMLButtonElement).focus();
-  await setupUser().keyboard('{Enter}');
-  expect(failure.retryAction).toHaveBeenCalledOnce();
-  await editor.changeItems([], { ...failure, retrying: true });
-  await expect.element(retry).toHaveFocus();
-
-  const nextQueryKey = 'items-for-another-design';
-  await editor.changeItems([], { type: 'loading' }, nextQueryKey);
-  await expect
-    .element(panel.getByRole('group', { name: 'Loading mood board items' }))
-    .toBeVisible();
-  await expect.element(heading).toHaveFocus();
-
-  await editor.changeItems(['chair-a'], undefined, nextQueryKey);
-  await expect
-    .element(panel.getByRole('button', { name: 'Place chair-a' }))
-    .toBeVisible();
-  await expect.element(heading).toHaveFocus();
-});
-
-it.each([
-  {
-    change: 'drops the focused item',
-    next: [['chair-a']] as const,
-    focus: { role: 'button', name: 'Place chair-a' } as const,
-  },
-  {
-    change: 'switches to an uncached item query',
-    next: [[], { type: 'loading' }, 'items-for-another-design'] as const,
-    focus: { role: 'heading', name: 'Mood board' } as const,
-  },
-])(
-  'recovers focus from a Place button when the editor $change',
-  async ({ next, focus }) => {
-    const editor = await mountEditor();
-    const panel = page.getByRole('complementary', { name: 'Edits' });
-    const place = panel.getByRole('button', { name: 'Place chair-b' });
-    await expect.element(place).toBeVisible();
-    (place.element() as HTMLButtonElement).focus();
-
-    const [itemIds, itemsUnavailable, itemsQueryKey] = next;
-    await editor.changeItems([...itemIds], itemsUnavailable, itemsQueryKey);
-
-    await expect.element(place).not.toBeInTheDocument();
-    await expect
-      .element(panel.getByRole(focus.role, { name: focus.name }))
-      .toHaveFocus();
-  }
-);
-
-it('reannounces cached item failures and keeps the same focused Retry while fetching', async () => {
-  const retryAction = vi.fn(async () => {});
-  const failure = {
-    type: 'error',
-    errorUpdateCount: 1,
-    retryAction,
-    retrying: false,
-  } as const;
-  const observations: string[] = [];
-  const observer = new MutationObserver(() => {
-    const status = document.querySelector(
-      'aside[aria-label="Edits"] [role="status"]'
-    );
-    const value = status?.textContent;
-    if (value !== undefined && value !== null && value !== observations.at(-1))
-      observations.push(value);
-  });
-  observer.observe(document.body, {
-    childList: true,
-    characterData: true,
-    subtree: true,
-  });
-  onTestFinished(() => observer.disconnect());
-  const editor = await mountEditor({ initialItemsUnavailable: failure });
-  const panel = page.getByRole('complementary', { name: 'Edits' });
-  const status = panel.getByRole('status');
-  const message = 'Mood board items couldn’t be loaded.';
-  await expect.poll(() => observations).toEqual(['', message]);
-  const originalStatus = status.element();
-
-  const retry = panel.getByRole('button', { name: 'Retry' });
-  const button = retry.element() as HTMLButtonElement;
-  button.focus();
-  await editor.changeItems([], { ...failure, retrying: true });
-  await expect.element(retry).toHaveAttribute('aria-busy', 'true');
-  await expect.element(retry).toHaveFocus();
-  await setupUser().keyboard('{Enter}');
-  expect(retryAction).not.toHaveBeenCalled();
-
-  await editor.changeItems([], { ...failure, errorUpdateCount: 2 });
-  await expect.poll(() => observations).toEqual(['', message, '', message]);
-  await expect.element(retry).toHaveFocus();
-  await editor.changeItems([], { ...failure, errorUpdateCount: 3 });
-  await expect
-    .poll(() => observations)
-    .toEqual(['', message, '', message, '', message]);
-  expect(retry.element()).toBe(button);
-  await expect.element(retry).toHaveFocus();
-
-  await editor.changeItems(['chair-a']);
-  await expect
-    .element(panel.getByRole('button', { name: 'Place chair-a' }))
-    .toBeVisible();
-  expect(status.element()).toBe(originalStatus);
-  expect(originalStatus).toBeEmptyDOMElement();
-});
-
-const drawBrushDot = async () => {
-  await page.getByRole('button', { name: 'Brush', exact: true }).click();
-  const canvas = page.getByRole('application', { name: 'Image editor' });
-  await expect
-    .poll(() => canvas.query()?.querySelector('.konvajs-content'))
-    .toBeInstanceOf(HTMLElement);
-  await page
-    .elementLocator(canvas.element().querySelector('.konvajs-content')!)
-    .click();
-};
-
-it('keeps brush recovery available after switching tools and retries the same mask', async () => {
-  const first = Promise.withResolvers<{ type: 'region_save_failed' }>();
-  const reply = Promise.withResolvers<{ type: 'region_saved' }>();
-  onTestFinished(() => first.resolve({ type: 'region_save_failed' }));
-  onTestFinished(() => reply.resolve({ type: 'region_saved' }));
-  const createRegionAction = vi
-    .fn<RenderingEditorProps['createRegionAction']>()
-    .mockReturnValueOnce(first.promise)
-    .mockReturnValueOnce(reply.promise);
-  await mountEditor({ createRegionAction });
-  await drawBrushDot();
-  const selectionStatus = page.getByTestId('region-save-status');
-  const status = selectionStatus.element();
-  const save = page.getByRole('button', { name: 'Save brushed region' });
-  const retry = page.getByRole('button', { name: 'Retry saving selection' });
-  const discard = page.getByRole('button', { name: 'Discard selection' });
-  const lasso = page.getByRole('button', { name: 'Lasso', exact: true });
-  (save.element() as HTMLButtonElement).focus();
-  await setupUser().keyboard('{Enter}');
-  await expect.element(page.getByText('Saving selection…')).toBeVisible();
-  expect(selectionStatus.element()).toBe(status);
-  await expect.element(save).toHaveFocus();
-  await expect.element(retry).not.toBeInTheDocument();
-  await expect.element(discard).not.toBeInTheDocument();
-  first.resolve({ type: 'region_save_failed' });
-  await expect.element(retry).toBeEnabled();
-  await expect.element(retry).toHaveFocus();
-  await lasso.click();
-  await expect
-    .element(
-      page.getByText('Retry or discard this selection before drawing another.')
-    )
-    .toBeVisible();
-  (retry.element() as HTMLButtonElement).focus();
-  await setupUser().keyboard('{Enter}');
-  await expect.element(retry).toBeDisabled();
-  await expect.element(discard).toBeDisabled();
-  await expect.element(retry).toHaveFocus();
-  await expect.poll(() => createRegionAction.mock.calls.length).toBe(2);
-  expect(createRegionAction.mock.calls[1]?.[0].mask).toBe(
-    createRegionAction.mock.calls[0]?.[0].mask
-  );
-
-  reply.resolve({ type: 'region_saved' });
-  await expect.element(retry).not.toBeInTheDocument();
-  await expect.element(lasso).toHaveFocus();
-  await expect.element(selectionStatus).toHaveTextContent('Selection saved.');
-  await page.getByRole('button', { name: 'Brush', exact: true }).click();
-  await expect
-    .element(page.getByRole('button', { name: 'Save brushed region' }))
-    .toBeDisabled();
-});
-
-it('discards a failed selection and releases its staged upload', async () => {
-  const createRegionAction = vi
-    .fn<RenderingEditorProps['createRegionAction']>()
-    .mockResolvedValue({ type: 'region_save_failed' });
-  const onDiscardRegion = vi.fn();
-  await mountEditor({ createRegionAction, onDiscardRegion });
-  await drawBrushDot();
-  await page.getByRole('button', { name: 'Save brushed region' }).click();
-  const move = page.getByRole('button', { name: 'Move', exact: true });
-  await move.click();
-  const discard = page.getByRole('button', { name: 'Discard selection' });
-  (discard.element() as HTMLButtonElement).focus();
-  await setupUser().keyboard('{Enter}');
-  await expect.element(move).toHaveFocus();
-
-  expect(onDiscardRegion).toHaveBeenCalledOnce();
-  await expect
-    .element(page.getByRole('button', { name: 'Retry saving selection' }))
-    .not.toBeInTheDocument();
-  await page.getByRole('button', { name: 'Brush', exact: true }).click();
-  await expect
-    .element(page.getByRole('button', { name: 'Save brushed region' }))
-    .toBeDisabled();
-});
-
-const openRender = page.getByTestId('open-render');
-const dialog = page.getByTestId('render-dialog');
-const confirm = page.getByTestId('render-submit');
-const placementSelect = dialog.getByRole('combobox', {
-  name: 'Placement to vary',
-});
-
-const chooseBatch = async () => {
-  await dialog.getByText('Batch: try several items in one placement').click();
-  await placementSelect.selectOptions('placement');
-  await expect.element(confirm).toBeDisabled();
-  await dialog.getByRole('checkbox', { name: 'chair-b' }).click();
-  await expect.element(confirm).toHaveTextContent('Render 2 variants');
-};
-
-const openReview = async (mode: 'single' | 'batch') => {
-  await openRender.click();
-  if (mode === 'batch') await chooseBatch();
-};
-
-const expectSubmission = (mode: 'single' | 'batch', revision: number) => {
-  const data =
-    mode === 'batch'
-      ? {
-          imageId,
-          revision,
-          placementEditId: placement.id,
-          optionItemIds: ['chair-a', 'chair-b'],
-        }
-      : { imageId, revision };
-  expect(rpc[mode]).toHaveBeenCalledExactlyOnceWith({ data });
-  expect(mode === 'batch' ? rpc.single : rpc.batch).not.toHaveBeenCalled();
-};
 
 it.each([
   { viewport: 'desktop', width: 1200, height: 800 },
@@ -659,11 +113,6 @@ it.each([
     expect(rpc.batch).not.toHaveBeenCalled();
   }
 );
-
-const promptField = page.getByRole('textbox', {
-  name: 'Notes for every model',
-});
-const retryRead = page.getByRole('button', { name: 'Reload draft' });
 
 it.each(['single', 'batch'] as const)(
   'saves before opening a %s review and uses the normalized draft only on confirmation',
@@ -1164,836 +613,6 @@ it.each(['onMutate', 'onSuccess'] as const)(
   }
 );
 
-const compare = page.getByRole('button', { name: 'Review changes' });
-const comparison = page.getByRole('dialog', { name: 'Review changes' });
-const mine = comparison.getByRole('button', { name: 'Save my version' });
-const theirs = comparison.getByRole('button', { name: 'Use saved version' });
-
-it.each(['background', 'Retry save', 'Render'] as const)(
-  'preserves local changes, pauses saving and allows explicit replacement on %s',
-  async (trigger) => {
-    await mountEditor();
-    if (trigger === 'Retry save')
-      rpc.save.mockRejectedValueOnce(new Error('Save failed'));
-    rpc.save.mockResolvedValueOnce({
-      type: 'conflict',
-      draft: draft(2, { edits: [removal], prompt: 'Other tab' }),
-    });
-    await promptField.fill('My notes');
-    if (trigger === 'Render') await openRender.click();
-    if (trigger === 'Retry save')
-      await page.getByRole('button', { name: 'Retry save' }).click();
-    await compare.click();
-    await expect.element(comparison.getByText('My notes')).toBeVisible();
-    await expect.element(comparison.getByText('Other tab')).toBeVisible();
-    await expect.element(comparison.getByText('Only here')).toBeVisible();
-    await expect
-      .element(comparison.getByText(/discards your local edits/))
-      .toBeVisible();
-    await comparison.getByRole('button', { name: 'Keep editing' }).click();
-    await promptField.fill('Continued edit');
-    await page.getByRole('button', { name: 'Undo' }).click();
-    await expect.element(promptField).toHaveValue('My notes');
-    await expect.element(openRender).toBeDisabled();
-    await compare.click();
-    await theirs.click();
-    await expect.element(promptField).toHaveValue('Other tab');
-    await expect
-      .element(page.getByRole('button', { name: 'Undo' }))
-      .toBeDisabled();
-    await expect
-      .element(page.getByTestId('draft-status'))
-      .toHaveTextContent('Saved');
-    expect(rpc.save).toHaveBeenCalledTimes(trigger === 'Retry save' ? 2 : 1);
-    expect(rpc.single).not.toHaveBeenCalled();
-    expect(rpc.preview).not.toHaveBeenCalled();
-  }
-);
-
-it('only replaces a reviewed revision and treats a third write as a new comparison', async () => {
-  await mountEditor();
-  rpc.save
-    .mockResolvedValueOnce({
-      type: 'conflict',
-      draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
-    })
-    .mockResolvedValueOnce({
-      type: 'conflict',
-      draft: draft(3, { ...initial.editSet, prompt: 'Third edit' }),
-    });
-  await promptField.fill('Local');
-  await openRender.click();
-  await compare.click();
-  await mine.click();
-  await expect.element(comparison.getByText('Third edit')).toBeVisible();
-  await expect
-    .element(comparison.getByRole('alert'))
-    .toHaveTextContent(
-      'The draft changed again. Review the updated versions before choosing.'
-    );
-  expect(rpc.save).toHaveBeenCalledTimes(2);
-  await mine.click();
-  await expect.element(comparison).not.toBeInTheDocument();
-  await expect.element(promptField).toHaveValue('Local');
-  await expect
-    .element(page.getByTestId('draft-status'))
-    .toHaveTextContent('Saved');
-  expect(rpc.save.mock.calls.map(([{ data }]) => data.revision)).toEqual([
-    1, 2, 3,
-  ]);
-  expect(rpc.save).toHaveBeenLastCalledWith({
-    data: {
-      imageId,
-      revision: 3,
-      editSet: { ...initial.editSet, prompt: 'Local' },
-    },
-  });
-  await expect
-    .element(page.getByRole('button', { name: 'Undo' }))
-    .toBeEnabled();
-  expect(rpc.single).not.toHaveBeenCalled();
-  expect(rpc.preview).not.toHaveBeenCalled();
-});
-
-it('retains both versions when replacing the saved draft fails', async () => {
-  await mountEditor();
-  rpc.save
-    .mockResolvedValueOnce({
-      type: 'conflict',
-      draft: draft(2, { ...initial.editSet, prompt: 'Theirs' }),
-    })
-    .mockRejectedValueOnce(new Error('Lost response'));
-  await promptField.fill('Local');
-  await openRender.click();
-  await compare.click();
-  await mine.click();
-  await expect.element(mine).toBeEnabled();
-  await expect.element(comparison.getByText('Theirs')).toBeVisible();
-  await expect.element(comparison.getByText('Local')).toBeVisible();
-  await mine.click();
-  await expect.element(comparison).not.toBeInTheDocument();
-  expect(rpc.save.mock.calls.map(([{ data }]) => data.revision)).toEqual([
-    1, 2, 2,
-  ]);
-});
-
-it('reports a dispatched save that rejects after the editor unmounts', async () => {
-  const errorToast = vi.spyOn(toast, 'error');
-  onTestFinished(() => errorToast.mockRestore());
-  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-  onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
-  rpc.save.mockReturnValueOnce(saving.promise);
-  const { unmount } = await mountEditor();
-  await page
-    .getByRole('textbox', { name: 'Notes for every model' })
-    .fill('Unsent note');
-  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-  await unmount();
-  saving.reject(new Error('Save failed after navigation'));
-  await vi.waitFor(() =>
-    expect(errorToast).toHaveBeenCalledExactlyOnceWith(
-      i18n.t('rendering:editor.saveFailed')
-    )
-  );
-  expect(rpc.save).toHaveBeenCalledOnce();
-});
-
-it.each([
-  {
-    localPrompt: 'Local edit ',
-    committedPrompt: 'Local edit',
-    status: 'Saved',
-    conflict: false,
-  },
-  {
-    localPrompt: 'Local edit',
-    committedPrompt: 'Other tab edit',
-    status: 'Unsaved changes',
-    conflict: true,
-  },
-])(
-  'reconciles a reconnect conflict with server content "$committedPrompt"',
-  async ({ localPrompt, committedPrompt, status, conflict }) => {
-    const wasOnline = onlineManager.isOnline();
-    onTestFinished(() => onlineManager.setOnline(wasOnline));
-    rpc.save
-      .mockRejectedValueOnce(
-        Object.assign(new Error('Temporary gateway failure'), { status: 503 })
-      )
-      .mockResolvedValueOnce({
-        type: 'conflict',
-        draft: draft(2, { ...initial.editSet, prompt: committedPrompt }),
-      });
-    await mountEditor();
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await notes.fill(localPrompt);
-    await expect
-      .element(page.getByRole('button', { name: 'Retry save' }))
-      .toBeEnabled();
-    onlineManager.setOnline(false);
-    onlineManager.setOnline(true);
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
-    await expect
-      .element(page.getByRole('button', { name: 'Retry save' }))
-      .not.toBeInTheDocument();
-    await expect
-      .element(page.getByTestId('draft-status'))
-      .toHaveTextContent(status);
-    await expect.element(notes).toHaveValue(localPrompt);
-    expect(compare.query() !== null).toBe(conflict);
-  }
-);
-
-it.each([
-  { action: 'autosave', mode: null },
-  { action: 'Retry save', mode: null },
-  { action: 'Render', mode: 'single' },
-  { action: 'Batch render', mode: 'batch' },
-  { action: 'Save and leave', mode: null },
-] as const)(
-  'saves newer edits over a recovered revision through $action',
-  async ({ action, mode }) => {
-    let committed = initial;
-    let lostConflict = action === 'Retry save';
-    const finishing = Promise.withResolvers<void>();
-    onTestFinished(() => finishing.resolve());
-    rpc.save.mockImplementation(
-      async ({
-        data,
-      }: {
-        data: { revision: number; editSet: Draft['editSet'] };
-      }) => {
-        if (data.revision !== committed.revision) {
-          if (lostConflict) {
-            lostConflict = false;
-            throw new TypeError('Lost conflict response');
-          }
-          return { type: 'conflict', draft: committed };
-        }
-        if (committed === initial) {
-          committed = draft(2, zEditSet().parse(data.editSet));
-          throw new TypeError('Lost save response');
-        }
-        await finishing.promise;
-        committed = draft(data.revision + 1, zEditSet().parse(data.editSet));
-        return { type: 'saved', draft: committed };
-      }
-    );
-    const { history } = await mountEditor({
-      guardNavigation: action === 'Save and leave',
-    });
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    const retry = page.getByRole('button', { name: 'Retry save' });
-    const status = page.getByTestId('draft-status');
-    await notes.fill('Earlier edit ');
-    await expect.element(retry).toBeEnabled();
-    expect(committed.editSet.prompt).toBe('Earlier edit');
-    await notes.fill('Newer edit');
-
-    if (action === 'Retry save') {
-      await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
-      await retry.click();
-    } else if (mode) {
-      await openRender.click();
-    } else if (action === 'Save and leave') {
-      if (!history) throw new Error('Expected a routed editor');
-      history.push('/outside');
-      await page.getByRole('button', { name: action }).click();
-    }
-
-    const attempts = action === 'Retry save' ? 4 : 3;
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(attempts), {
-      timeout: 4000,
-    });
-    expect(rpc.save).toHaveBeenLastCalledWith({
-      data: {
-        imageId,
-        revision: 2,
-        editSet: { ...initial.editSet, prompt: 'Newer edit' },
-      },
-    });
-    expect(rpc.single).not.toHaveBeenCalled();
-    expect(rpc.batch).not.toHaveBeenCalled();
-    if (history) expect(history.location.pathname).toBe('/edit');
-    else if (!mode) await expect.element(notes).toHaveValue('Newer edit');
-
-    finishing.resolve();
-    if (action === 'Save and leave') {
-      await expect
-        .element(page.getByRole('heading', { name: 'Outside the editor' }))
-        .toBeVisible();
-    } else if (mode) {
-      if (mode === 'batch') await chooseBatch();
-      await expect.element(confirm).toBeEnabled();
-      expect(rpc.single).not.toHaveBeenCalled();
-      expect(rpc.batch).not.toHaveBeenCalled();
-      await confirm.click();
-      await vi.waitFor(() => expectSubmission(mode, 3));
-    } else {
-      await expect.element(status).toHaveTextContent('Saved');
-    }
-    expect(committed.revision).toBe(3);
-    expect(committed.editSet.prompt).toBe('Newer edit');
-    expect(rpc.save).toHaveBeenCalledTimes(attempts);
-  }
-);
-
-it('explains an offline retry without dispatching a save', async () => {
-  const wasOnline = onlineManager.isOnline();
-  onTestFinished(() => onlineManager.setOnline(wasOnline));
-  const info = watchInfoToasts();
-  rpc.save.mockRejectedValueOnce(new TypeError('Lost connection'));
-  await mountEditor();
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  const retry = page.getByRole('button', { name: 'Retry save' });
-  await notes.fill('Unsaved note');
-  await expect.element(retry).toBeEnabled();
-  onlineManager.setOnline(false);
-  await retry.click();
-  await vi.waitFor(() =>
-    expect(info).toHaveBeenCalledExactlyOnceWith(
-      i18n.t('rendering:editor.saveOffline')
-    )
-  );
-  expect(rpc.save).toHaveBeenCalledOnce();
-  await expect.element(notes).toHaveValue('Unsaved note');
-});
-
-it('keeps autosave active when adding and removing the base image search parameter', async () => {
-  const wasOnline = onlineManager.isOnline();
-  onTestFinished(() => onlineManager.setOnline(wasOnline));
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  onlineManager.setOnline(false);
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill('Keep editing the same image');
-  const baseSearch = `?sourceImageId=${imageId}`;
-  history.push(`/edit${baseSearch}`);
-  await vi.waitFor(() => expect(history.location.search).toBe(baseSearch));
-  history.back();
-  await vi.waitFor(() => expect(history.location.search).toBe(''));
-  await expect.element(notes).toHaveValue('Keep editing the same image');
-  onlineManager.setOnline(true);
-  await expect
-    .element(page.getByTestId('draft-status'))
-    .toHaveTextContent('Saved');
-  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-    data: {
-      imageId,
-      revision: 1,
-      editSet: { ...initial.editSet, prompt: 'Keep editing the same image' },
-    },
-  });
-});
-
-it('keeps dirty edits on navigation and a source switch until the user chooses to leave', async () => {
-  const wasOnline = onlineManager.isOnline();
-  onTestFinished(() => onlineManager.setOnline(wasOnline));
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const leave = page.getByRole('dialog', { name: 'You have unsaved changes' });
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await expect.element(notes).toHaveValue('');
-  onlineManager.setOnline(false);
-  await notes.fill('Do not save this');
-  history.push('/outside');
-  await expect
-    .element(leave.getByRole('button', { name: 'Keep editing' }))
-    .toHaveFocus();
-  await leave.getByRole('button', { name: 'Keep editing' }).click();
-  await expect.element(notes).toHaveValue('Do not save this');
-  expect(history.location.pathname).toBe('/edit');
-
-  history.push('/edit?sourceImageId=null');
-  await expect.element(leave).toBeVisible();
-  expect(history.location.search).toBe('');
-  await leave.getByRole('button', { name: 'Keep editing' }).click();
-  await expect.element(leave).not.toBeInTheDocument();
-
-  history.push('/edit?sourceImageId=another');
-  await expect.element(leave).toBeVisible();
-  expect(history.location.search).toBe('');
-  await leave.getByRole('button', { name: 'Save and leave' }).click();
-  await expect
-    .element(leave.getByRole('alert'))
-    .toHaveTextContent('Reconnect to save your changes.');
-  await leave.getByRole('button', { name: 'Leave without saving' }).click();
-  await vi.waitFor(() =>
-    expect(history.location.search).toBe('?sourceImageId=another')
-  );
-  onlineManager.setOnline(true);
-  expect(rpc.save).not.toHaveBeenCalled();
-});
-
-it('suppresses a late save error after explicitly discarding the draft', async () => {
-  const errorToast = vi.spyOn(toast, 'error');
-  onTestFinished(() => errorToast.mockRestore());
-  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-  onTestFinished(() => saving.resolve({ type: 'saved', draft: initial }));
-  rpc.save.mockReturnValueOnce(saving.promise);
-  const { history, client } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  await page
-    .getByRole('textbox', { name: 'Notes for every model' })
-    .fill('Discard this edit');
-  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-  history.push('/outside');
-  await page.getByRole('button', { name: 'Leave without saving' }).click();
-  await expect
-    .element(page.getByRole('heading', { name: 'Outside the editor' }))
-    .toBeVisible();
-  const error = new Error('Dispatched save failed');
-  saving.reject(error);
-  await vi.waitFor(() =>
-    expect(client.getMutationCache().getAll()[0]?.state.error).toBe(error)
-  );
-  expect(errorToast).not.toHaveBeenCalled();
-});
-
-const interruptDiscard = async (
-  history: ReturnType<typeof createMemoryHistory>
-) => {
-  const blockDeparture = vi.fn(() => true);
-  const unblock = history.block({
-    blockerFn: blockDeparture,
-    enableBeforeUnload: false,
-  });
-  onTestFinished(unblock);
-  history.push('/outside');
-  await page.getByRole('button', { name: 'Leave without saving' }).click();
-  await vi.waitFor(() => expect(blockDeparture).toHaveBeenCalledOnce());
-  unblock();
-  expect(history.location.pathname).toBe('/edit');
-};
-
-const retainedNote = 'Keep this note if the editor stays open';
-
-const discardOffline = async (elapsedOffline: number) => {
-  const wasOnline = onlineManager.isOnline();
-  onTestFinished(() => onlineManager.setOnline(wasOnline));
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  const status = page.getByTestId('draft-status');
-  await expect.element(notes).toBeVisible();
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    onlineManager.setOnline(false);
-    await notes.fill(retainedNote);
-    await expect.element(status).toHaveTextContent('Unsaved changes');
-    await vi.advanceTimersByTimeAsync(elapsedOffline);
-    await interruptDiscard(history);
-    onlineManager.setOnline(true);
-    await vi.advanceTimersByTimeAsync(800);
-    expect(rpc.save).not.toHaveBeenCalled();
-  } finally {
-    vi.useRealTimers();
-  }
-  await expect.element(notes).toHaveValue(retainedNote);
-  await expect.element(status).toHaveTextContent('Unsaved changes');
-  return { history, notes, status };
-};
-
-it('resumes a paused debounce by editing after an interrupted discard', async () => {
-  const { notes, status } = await discardOffline(0);
-  await notes.fill('Keep the newer note');
-  await expect
-    .element(status.and(page.getByText('Saved', { exact: true })))
-    .toBeVisible();
-  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-    data: {
-      imageId,
-      revision: 1,
-      editSet: { ...initial.editSet, prompt: 'Keep the newer note' },
-    },
-  });
-});
-
-it('saves and leaves after an interrupted discard of an offline draft', async () => {
-  const { history } = await discardOffline(800);
-  history.push('/outside');
-  await page.getByRole('button', { name: 'Save and leave' }).click();
-  await expect
-    .element(page.getByRole('heading', { name: 'Outside the editor' }))
-    .toBeVisible();
-  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-    data: {
-      imageId,
-      revision: 1,
-      editSet: { ...initial.editSet, prompt: retainedNote },
-    },
-  });
-});
-
-it('only dispatches the new edit when a save was queued before an interrupted discard', async () => {
-  const queued = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  onTestFinished(() => release.resolve());
-  const onMutate = vi.fn().mockImplementationOnce(() => {
-    queued.resolve();
-    return release.promise;
-  });
-  const client = new QueryClient({
-    mutationCache: new MutationCache({ onMutate }),
-  });
-  const { history } = await mountEditor({ client, guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill('Queued edit');
-  await queued.promise;
-  await interruptDiscard(history);
-  await notes.fill('New edit');
-  release.resolve();
-  await expect
-    .element(
-      page
-        .getByTestId('draft-status')
-        .and(page.getByText('Saved', { exact: true }))
-    )
-    .toBeVisible();
-  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-    data: {
-      imageId,
-      revision: 1,
-      editSet: { ...initial.editSet, prompt: 'New edit' },
-    },
-  });
-});
-
-it('marks a late successful retry as saved after an interrupted discard', async () => {
-  const prompt = 'Saved despite the interrupted departure';
-  const committed = draft(2, { ...initial.editSet, prompt });
-  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-  onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
-  rpc.save
-    .mockRejectedValueOnce(new Error('The first save failed'))
-    .mockReturnValueOnce(saving.promise);
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  const status = page.getByTestId('draft-status');
-  const retry = page.getByRole('button', { name: 'Retry save' });
-  await notes.fill(prompt);
-  await retry.click();
-  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
-  await interruptDiscard(history);
-  saving.resolve({ type: 'saved', draft: committed });
-  await expect
-    .element(status.and(page.getByText('Saved', { exact: true })))
-    .toBeVisible();
-  await expect.element(retry).not.toBeInTheDocument();
-  await expect.element(notes).toHaveValue(prompt);
-
-  history.push('/outside');
-  await expect
-    .element(page.getByRole('heading', { name: 'Outside the editor' }))
-    .toBeVisible();
-  expect(rpc.save).toHaveBeenCalledTimes(2);
-});
-
-it('keeps the newer discarded edit paused after acknowledging an earlier save', async () => {
-  const earlier = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
-  const laterPrompt = 'Newer edit that was discarded';
-  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-  onTestFinished(() => saving.resolve({ type: 'saved', draft: earlier }));
-  rpc.save.mockReturnValueOnce(saving.promise);
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill(earlier.editSet.prompt);
-  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
-    timeout: 2000,
-  });
-
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    await notes.fill(laterPrompt);
-    await interruptDiscard(history);
-    saving.resolve({ type: 'saved', draft: earlier });
-    await vi.advanceTimersByTimeAsync(800);
-    await expect
-      .element(page.getByTestId('draft-status'))
-      .toHaveTextContent('Unsaved changes');
-    await vi.advanceTimersByTimeAsync(800);
-    expect(rpc.save).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-  await expect.element(notes).toHaveValue(laterPrompt);
-
-  history.push('/outside');
-  await page.getByRole('button', { name: 'Save and leave' }).click();
-  await expect
-    .element(page.getByRole('heading', { name: 'Outside the editor' }))
-    .toBeVisible();
-  expect(rpc.save).toHaveBeenCalledTimes(2);
-  expect(rpc.save).toHaveBeenLastCalledWith({
-    data: {
-      imageId,
-      revision: earlier.revision,
-      editSet: { ...initial.editSet, prompt: laterPrompt },
-    },
-  });
-});
-
-it.each(['received', 'lost'] as const)(
-  'preserves newer edits after an interrupted discard with a %s save response',
-  async (response) => {
-    const errorToast = vi.spyOn(toast, 'error');
-    onTestFinished(() => errorToast.mockRestore());
-    const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-    const committed = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
-    onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
-    rpc.save
-      .mockReturnValueOnce(saving.promise)
-      .mockImplementation(async ({ data }) =>
-        data.revision === committed.revision
-          ? { type: 'saved', draft: draft(3, data.editSet) }
-          : { type: 'conflict', draft: committed }
-      );
-    const { history } = await mountEditor({ guardNavigation: true });
-    if (!history) throw new Error('Expected a routed editor');
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await notes.fill('Earlier edit');
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
-      timeout: 2000,
-    });
-    await interruptDiscard(history);
-    await notes.fill('Newer edit after the interrupted departure');
-    if (response === 'lost') saving.reject(new TypeError('Response lost'));
-    else saving.resolve({ type: 'saved', draft: committed });
-
-    const expectedRevisions = response === 'lost' ? [1, 1, 2] : [1, 2];
-    await vi.waitFor(
-      () => expect(rpc.save).toHaveBeenCalledTimes(expectedRevisions.length),
-      { timeout: 4000 }
-    );
-    await expect
-      .element(
-        page
-          .getByTestId('draft-status')
-          .and(page.getByText('Saved', { exact: true }))
-      )
-      .toBeVisible();
-    const calls = rpc.save.mock.calls.map(([{ data }]) => [
-      data.revision,
-      data.editSet.prompt,
-    ]);
-    expect(calls).toEqual(
-      expectedRevisions.map((revision, index) => [
-        revision,
-        index === 0
-          ? 'Earlier edit'
-          : 'Newer edit after the interrupted departure',
-      ])
-    );
-    await expect
-      .element(notes)
-      .toHaveValue('Newer edit after the interrupted departure');
-    expect(errorToast).not.toHaveBeenCalled();
-  }
-);
-
-it.each([
-  { when: 'before the debounce', elapsedOffline: 0 },
-  { when: 'after the save was deferred', elapsedOffline: 800 },
-])(
-  'preserves offline edits on a conflict after reconnecting $when',
-  async ({ elapsedOffline }) => {
-    const wasOnline = onlineManager.isOnline();
-    onTestFinished(() => onlineManager.setOnline(wasOnline));
-    await mountEditor();
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await expect.element(notes).toBeVisible();
-    rpc.save.mockResolvedValueOnce({
-      type: 'conflict',
-      draft: draft(2, {
-        ...initial.editSet,
-        prompt: 'The other tab saved first',
-      }),
-    });
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    try {
-      onlineManager.setOnline(false);
-      await notes.fill('Edited offline');
-      await expect
-        .element(page.getByTestId('draft-status'))
-        .toHaveTextContent('Unsaved changes');
-      await vi.advanceTimersByTimeAsync(elapsedOffline);
-      expect(rpc.save).not.toHaveBeenCalled();
-      onlineManager.setOnline(true);
-      await vi.advanceTimersByTimeAsync(800 - elapsedOffline);
-    } finally {
-      vi.useRealTimers();
-    }
-
-    await expect.element(compare).toBeEnabled();
-    await expect.element(notes).toHaveValue('Edited offline');
-    expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-      data: {
-        imageId,
-        revision: 1,
-        editSet: { ...initial.editSet, prompt: 'Edited offline' },
-      },
-    });
-  }
-);
-
-it('protects newer offline edits when an earlier save advances the revision', async () => {
-  const wasOnline = onlineManager.isOnline();
-  onTestFinished(() => onlineManager.setOnline(wasOnline));
-  const saving = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
-  const earlierSave = draft(2, { ...initial.editSet, prompt: 'Earlier edit' });
-  onTestFinished(() => saving.resolve({ type: 'saved', draft: earlierSave }));
-  rpc.save.mockReturnValueOnce(saving.promise).mockResolvedValueOnce({
-    type: 'conflict',
-    draft: draft(3, { ...initial.editSet, prompt: 'Edited in another tab' }),
-  });
-  await mountEditor();
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill('Earlier edit');
-  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-  onlineManager.setOnline(false);
-  await notes.fill('Newer offline edit');
-  onlineManager.setOnline(true);
-  saving.resolve({ type: 'saved', draft: earlierSave });
-
-  await expect.element(compare).toBeEnabled();
-  await expect.element(notes).toHaveValue('Newer offline edit');
-  expect(rpc.save).toHaveBeenLastCalledWith({
-    data: {
-      imageId,
-      revision: 2,
-      editSet: { ...initial.editSet, prompt: 'Newer offline edit' },
-    },
-  });
-});
-
-it.each(['saved', 'conflict', 'failed'] as const)(
-  'handles %s when saving and leaving',
-  async (outcome) => {
-    const { history } = await mountEditor({ guardNavigation: true });
-    if (!history) throw new Error('Expected a routed editor');
-    const saving = Promise.withResolvers<{
-      type: 'saved' | 'conflict';
-      draft: Draft;
-    }>();
-    const committed = draft(2, { ...initial.editSet, prompt: 'Keep my edit' });
-    onTestFinished(() => saving.resolve({ type: 'saved', draft: committed }));
-    rpc.save.mockReturnValueOnce(saving.promise);
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await notes.fill('Keep my edit');
-    history.push('/outside');
-    const leave = page.getByRole('dialog', {
-      name: 'You have unsaved changes',
-    });
-    await leave.getByRole('button', { name: 'Save and leave' }).click();
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-    expect(history.location.pathname).toBe('/edit');
-
-    if (outcome === 'saved') {
-      saving.resolve({ type: 'saved', draft: committed });
-      await expect
-        .element(page.getByRole('heading', { name: 'Outside the editor' }))
-        .toBeVisible();
-      history.back();
-      await expect.element(notes).toHaveValue('Keep my edit');
-      return;
-    }
-    if (outcome === 'conflict')
-      saving.resolve({
-        type: 'conflict',
-        draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
-      });
-    else saving.reject(new Error('Save unavailable'));
-    if (outcome === 'conflict') {
-      await expect.element(leave).not.toBeInTheDocument();
-      await expect.element(compare).toHaveFocus();
-      await expect.element(notes).toHaveValue('Keep my edit');
-      expect(history.location.pathname).toBe('/edit');
-      return;
-    }
-    await expect.element(leave.getByRole('alert')).toBeVisible();
-    await leave.getByRole('button', { name: 'Keep editing' }).click();
-    await expect.element(notes).toHaveValue('Keep my edit');
-    expect(history.location.pathname).toBe('/edit');
-  }
-);
-
-const leaveAttempts = [
-  { attempt: 'starts its own request', savesBeforeLeave: 0 },
-  { attempt: 'joins an autosave', savesBeforeLeave: 1 },
-] as const;
-
-const cancelSaveAndLeave = async (savesBeforeLeave: 0 | 1) => {
-  const { history } = await mountEditor({ guardNavigation: true });
-  if (!history) throw new Error('Expected a routed editor');
-  const editSet = { ...initial.editSet, prompt: 'Keep my edit' };
-  const saving = Promise.withResolvers<{
-    type: 'saved' | 'conflict';
-    draft: Draft;
-  }>();
-  onTestFinished(() =>
-    saving.resolve({ type: 'saved', draft: draft(2, editSet) })
-  );
-  rpc.save.mockReturnValueOnce(saving.promise);
-  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-  await notes.fill(editSet.prompt);
-  if (savesBeforeLeave === 1)
-    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-
-  history.push('/outside');
-  const leave = page.getByRole('dialog', { name: 'You have unsaved changes' });
-  const saveAndLeave = leave.getByRole('button', { name: 'Save and leave' });
-  await expect.element(saveAndLeave).toBeEnabled();
-  expect(rpc.save).toHaveBeenCalledTimes(savesBeforeLeave);
-  await saveAndLeave.click();
-  await expect.element(saveAndLeave).toHaveAttribute('aria-busy', 'true');
-  await vi.waitFor(() =>
-    expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
-      data: { imageId, editSet, revision: initial.revision },
-    })
-  );
-
-  await leave.getByRole('button', { name: 'Keep editing' }).click();
-  await expect.element(leave).not.toBeInTheDocument();
-  expect(history.location.pathname).toBe('/edit');
-  expect(rpc.save).toHaveBeenCalledOnce();
-  return { history, notes, editSet, saving };
-};
-
-it.each(leaveAttempts)(
-  'protects edits after canceling Save and leave that $attempt',
-  async ({ savesBeforeLeave }) => {
-    const { history, notes, editSet, saving } =
-      await cancelSaveAndLeave(savesBeforeLeave);
-    saving.resolve({
-      type: 'conflict',
-      draft: draft(2, { ...editSet, prompt: 'Other tab' }),
-    });
-    await expect.element(compare).toBeEnabled();
-    await expect.element(notes).toHaveValue(editSet.prompt);
-    expect(history.location.pathname).toBe('/edit');
-    expect(rpc.save).toHaveBeenCalledOnce();
-  }
-);
-
-it.each(leaveAttempts)(
-  'acknowledges a late success without navigating after canceling Save and leave that $attempt',
-  async ({ savesBeforeLeave }) => {
-    const { history, notes, editSet, saving } =
-      await cancelSaveAndLeave(savesBeforeLeave);
-    saving.resolve({ type: 'saved', draft: draft(2, editSet) });
-    await expect
-      .element(page.getByTestId('draft-status'))
-      .toHaveTextContent('Saved');
-    await expect.element(notes).toHaveValue(editSet.prompt);
-    expect(history.location.pathname).toBe('/edit');
-    expect(rpc.save).toHaveBeenCalledOnce();
-  }
-);
-
 it('uses reachable loopback for rendering and reloading with the development opt-in', async () => {
   const wasOnline = onlineManager.isOnline();
   onTestFinished(() => onlineManager.setOnline(wasOnline));
@@ -2122,7 +741,10 @@ it('reports a stale render rejection without waiting for a cache refresh when th
 
   submitting.resolve({ type: 'draft_out_of_date' });
 
-  await expect.element(confirm).toBeEnabled();
+  await expect
+    .element(dialog.getByText('Checking the latest saved draft…'))
+    .toBeVisible();
+  await expect.element(confirm).toBeDisabled();
   expect(info).toHaveBeenCalledExactlyOnceWith(staleDraftRejection);
   expect(rpc.draft).toHaveBeenCalledTimes(2);
   expect(onSubmitted).not.toHaveBeenCalled();
@@ -2468,4 +1090,97 @@ it('uses normal submission for changed inputs and recognizes an undo back to acc
     .element(dialog.getByRole('button', { name: 'Confirm repeat render' }))
     .toBeVisible();
   expect(rpc.single).toHaveBeenCalledTimes(2);
+});
+
+it('retains newer edits on return to the same source after Strict Mode replay and a late save', async () => {
+  const pending = Promise.withResolvers<{ type: 'saved'; draft: Draft }>();
+  const late = draft(2, { ...initial.editSet, prompt: 'first visit' });
+  onTestFinished(() => pending.resolve({ type: 'saved', draft: late }));
+  rpc.save.mockReturnValueOnce(pending.promise);
+  const { changeSource } = await mountEditor({
+    wrapEditor: (editor) => <StrictMode>{editor}</StrictMode>,
+  });
+  await promptField.fill('first visit');
+  await openRender.click();
+  await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+  const other = okValue(toImageId('other'));
+  rpc.draft.mockResolvedValueOnce({
+    ...initial,
+    renderSourceImageId: other,
+    editSet: { ...initial.editSet, prompt: 'other source' },
+  });
+  await changeSource(other);
+  await expect.element(promptField).toHaveValue('other source');
+  await changeSource(imageId);
+  await expect.element(promptField).toHaveValue('');
+  await promptField.fill('return visit');
+  pending.resolve({ type: 'saved', draft: late });
+  await expect
+    .element(page.getByRole('button', { name: 'Review changes' }))
+    .toBeVisible();
+  await expect.element(promptField).toHaveValue('return visit');
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(rpc.save).toHaveBeenCalledOnce();
+  expect(rpc.preview).not.toHaveBeenCalled();
+  expect(rpc.single).not.toHaveBeenCalled();
+  expect(rpc.batch).not.toHaveBeenCalled();
+});
+
+it('remembers a confirmed render even if a Query success listener throws', async () => {
+  const client = new QueryClient({
+    mutationCache: new MutationCache({
+      onSuccess: (_data, _variables, _context, mutation) => {
+        if (mutation.options.mutationKey?.at(-1) === 'confirmReview')
+          throw new Error('Observer failed');
+      },
+    }),
+  });
+  const { onSubmitted } = await mountEditor({ client });
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() =>
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith(['render'])
+  );
+  await openRender.click();
+  await expect.element(confirm).toHaveTextContent('Render again');
+  await confirm.click();
+  await expect
+    .element(dialog.getByRole('button', { name: 'Confirm repeat render' }))
+    .toBeEnabled();
+  expect(rpc.single).toHaveBeenCalledOnce();
+});
+
+it('keeps a reopened review visible but prevents submission while recovering a rejection', async () => {
+  const pending = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  const reading = Promise.withResolvers<Draft>();
+  onTestFinished(() => {
+    pending.resolve({ type: 'draft_out_of_date' });
+    reading.resolve(initial);
+  });
+  await mountEditor();
+  rpc.single.mockReturnValueOnce(pending.promise);
+  rpc.draft.mockReturnValueOnce(reading.promise);
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await openRender.click();
+  await expect.element(dialog).toBeVisible();
+  pending.resolve({ type: 'draft_out_of_date' });
+  await expect
+    .element(dialog.getByText('Checking the latest saved draft…'))
+    .toBeVisible();
+  await expect.element(confirm).toBeDisabled();
+  reading.reject(new Error('Could not read draft'));
+  await expect
+    .element(
+      dialog.getByText(
+        'Close this review and reload the latest draft in the editor.'
+      )
+    )
+    .toBeVisible();
+  await expect.element(confirm).toBeDisabled();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect.element(retryRead).toBeEnabled();
+  expect(rpc.single).toHaveBeenCalledOnce();
 });

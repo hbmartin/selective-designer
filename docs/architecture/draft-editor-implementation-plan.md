@@ -86,11 +86,11 @@ Each PR below should have a single owner of writes and a working application at 
 
 The first extraction is [`acknowledgeDraftSave`](../../src/modules/rendering/presentation/editor/draft-session.ts). The [store](../../src/modules/rendering/presentation/editor/draft-store.ts) passes the current progress and an acknowledgment carrying the request's base revision and load generation, the confirmed local version and the returned server revision. An intervening edit, undo or redo stays dirty. A replacement load invalidates the reply even at the same server revision. The [unit cases](../../tests/unit/modules/rendering/draft-session.unit.spec.ts) cover both rules.
 
-The existing [autosave hook](../../src/modules/rendering/presentation/editor/use-draft-autosave.ts) remains the only writer. It still recognizes normalized contents after a lost response and selects the matching attempt. The [navigation guard](../../src/modules/rendering/presentation/editor/draft-navigation-guard.tsx) still decides whether to leave. PR 1 keeps the current conflict policy and confirmation flow in place.
+The existing [autosave hook](https://github.com/hbmartin/selective-designer/blob/22a4ff4bf824dc8ddb8f2f1a9a46e3f7d4f49a02/src/modules/rendering/presentation/editor/use-draft-autosave.ts) remains the only writer. It still recognizes normalized contents after a lost response and selects the matching attempt. The [navigation guard](../../src/modules/rendering/presentation/editor/draft-navigation-guard.tsx) still decides whether to leave. PR 1 keeps the current conflict policy and confirmation flow in place.
 
 #### Browser coverage inventory for PR 1
 
-These are the dispositions for all 113 baseline cases in [render-submission.browser.spec.tsx](../../tests/browser/modules/rendering/presentation/render-submission.browser.spec.tsx). Line ranges identify the original tests, including every row of each parameterized test. Keep the whole suite running in PR 1. When a case changes, carry its remaining guarantees forward.
+These are the dispositions for all 113 baseline cases in [render-submission.browser.spec.tsx](https://github.com/hbmartin/selective-designer/blob/22a4ff4bf824dc8ddb8f2f1a9a46e3f7d4f49a02/tests/browser/modules/rendering/presentation/render-submission.browser.spec.tsx). Line ranges identify the original tests, including every row of each parameterized test. Keep the whole suite running in PR 1. When a case changes, carry its remaining guarantees forward.
 
 | Baseline lines | Disposition | What to carry forward |
 | --- | --- | --- |
@@ -129,7 +129,7 @@ PR 1 also checks that canceling a departure cannot start another write or naviga
 
 ### PR 3 · Make one conflict policy apply everywhere
 
-1. Replace the two branches in [autosave conflict handling](../../src/modules/rendering/presentation/editor/use-draft-autosave.ts#L421) with a single decision. First reconcile matching acknowledgments. If the latest saved draft differs from unacknowledged work, preserve local contents and enter conflict review regardless of the trigger. Clean refreshes may adopt a newer server draft.
+1. Replace the two branches in [autosave conflict handling](https://github.com/hbmartin/selective-designer/blob/22a4ff4bf824dc8ddb8f2f1a9a46e3f7d4f49a02/src/modules/rendering/presentation/editor/use-draft-autosave.ts#L421) with a single decision. First reconcile matching acknowledgments. If the latest saved draft differs from unacknowledged work, preserve local contents and enter conflict review regardless of the trigger. Clean refreshes may adopt a newer server draft.
 2. Implement D1 in `draft-recovery.tsx`. Track which local version and remote revision the user compared. **Use saved version** explicitly loads the reviewed server document. **Save my version** sends the reviewed local document against that remote revision. Keep both sides until success or a fresh conflict. No force-write API. Dismissing the comparison leaves saving paused. Announce repeated errors and restore focus when controls disappear.
 3. Let the guard report a canceled leave or a failed save to the session. Do not let opening or closing a navigation dialog alter conflict policy. Keep explicit handling for late results after discard.
 
@@ -164,6 +164,20 @@ Use the existing `@tests/support/property-testing` helpers to generate bounded e
 
 **Exit** — Each retired test points to a replacement or an approved behavior change. Removing the “preserve B” rule fails a fast unit test. Removing the actual navigation blocker still fails a browser or E2E test.
 
+### Where the editor milestone is tested
+
+The inventory above describes the original suite. The following files cover the resulting behavior, including the changed decisions.
+
+| Baseline cases | Current checks |
+| --- | --- |
+| 292–604 | [Item loading and keyboard focus](../../tests/browser/modules/rendering/presentation/editor-items.browser.spec.tsx) and [manual Region retries and cleanup](../../tests/browser/modules/rendering/presentation/manual-region.browser.spec.tsx) keep their original browser scenarios. |
+| 605–1314, 1661–2047, 2786–3313, 3578–3903 | [Render submission](../../tests/browser/modules/rendering/presentation/render-submission.browser.spec.tsx) exercises review, batch validity, independent reads, Query callbacks, dismissal, repeat warnings, Suspense and remounts. D1 and D2 replace dialog-local retry controls and automatic adoption over local edits. |
+| 1315–1559, 2048–2204, 2599–2785 | [Draft recovery](../../tests/browser/modules/rendering/presentation/draft-recovery.browser.spec.tsx) checks the conflict choices, another intervening save, normalization, offline retry and the real requests. |
+| 2205–2785 | [Navigation](../../tests/browser/modules/rendering/presentation/draft-navigation.browser.spec.tsx) checks the route blocker, interrupted departures, reconnection and late replies. [Full-stack navigation and comparison](../../tests/e2e/draft-navigation.spec.ts) exercises persistence across visits and replacement from a second tab at desktop and phone widths. |
+| 975–1136, 1560–1660, 2117–2204, 2392–2598, 3314–3577 | [Session decisions](../../tests/unit/modules/rendering/draft-session.unit.spec.ts) replace direct autosave hook harnesses. Named sequences cover invalidated reads, normalized receipts, queued work, cancellation and throwing observers. Generated sequences check the latest revision, acknowledgment limits and permitted effects. |
+
+The [session](../../src/modules/rendering/presentation/editor/draft-session.ts) decides what to do. The [binding](../../src/modules/rendering/presentation/editor/use-draft-session.ts) executes the resulting effects. The browser checks still use the real store, Query observers, React lifecycle and router blocker.
+
 ## What stays, and which changes come later
 
 **Retain during the editor milestone.** The [conditional database write](../../src/modules/rendering/infrastructure/drizzle/render-repository-drizzle.ts#L250), revision-zero creation, [Query revision comparison and independent recovery read](../../src/modules/rendering/presentation/queries.ts#L25), load generation, unsent-discard protection, submitted-input repeat check, and diagnostics isolation each have a distinct purpose. Keep the model-plan warnings, batch validation, immutable recipe and workflow attempt protections. Move the behavior intact before removing any wrapper.
@@ -171,7 +185,7 @@ Use the existing `@tests/support/property-testing` helpers to generate bounded e
 **Next, in independent reviews**
 
 1. **Draft acknowledgments.** If reliable identification of the latest write is enough, add nullable last-save ID and matching write revision to `render_draft`. Include a fresh ID for each immutable save request. Reuse it only for retries of that exact request. Verify the authenticated owner and source, resulting revision, expected base and normalized contents before recognizing a replay. Store both fields with the conditional write. If a newer revision has intervened, show conflict review. This supports recognition of the current write only. Choose a separate receipt table instead if replay must recover an earlier outcome after another writer wins.
-2. **Compatibility.** Update the rendering DTO, use case, repository port, Drizzle adapter and fake together. Keep tagged success and conflict results. The [base-draft rebuild](../../src/modules/rendering/application/use-cases/renders.ts#L1022) and [revised-design copy](../../src/modules/rendering/application/use-cases/pipeline.ts#L768) must clear the marker or supply an independent one. Treat a marker whose stored write revision differs from the row revision as stale, including writes by older code. Deploy additive schema first, then compatible server readers and writers, then clients. Only then retire `versionsByFingerprint` and `unconfirmedSaves`. Do not rely on the marker to identify a paid render.
+2. **Compatibility.** Update the rendering DTO, use case, repository port, Drizzle adapter and fake together. Keep tagged success and conflict results. The [base-draft rebuild](../../src/modules/rendering/application/use-cases/renders.ts#L1022) and [revised-design copy](../../src/modules/rendering/application/use-cases/pipeline.ts#L768) must clear the marker or supply an independent one. Treat a marker whose stored write revision differs from the row revision as stale, including writes by older code. Deploy additive schema first, then compatible server readers and writers, then clients. Only then retire the session’s `unconfirmed` map and normalized comparison for lost replies. Do not rely on the marker to identify a paid render.
 3. **Stable editing surfaces.** Put the Edit item dialog above cards as the cutout editor already is. Defer nonessential reordering during editing, while letting deletion and availability updates through. Keep prepared Region bytes, upload key and retry outcome together per selection. Stage both cutout assets before one version-checked publication. Review those changes separately from draft sync.
 4. **Paid submission.** Today's draft revision cannot freeze changing item versions, masks or models. Share an input resolver for preview and submit. Reconfirm changes to reviewed inputs. Persist one ID per explicit confirmation, bind it to the reviewed inputs, and atomically accept all render rows and pending dispatch work. Recover the same result after a lost reply. A deliberate repeat gets a fresh ID. Keep repeat-charge warnings even then. Replace the per-option create-and-schedule loop and purely in-memory acceptance history only when replay, partial failure and duplicate worker tests pass. Provider billing still has its own failure windows.
 
@@ -182,11 +196,12 @@ Use the existing `@tests/support/property-testing` helpers to generate bounded e
 Baseline run on `22a4ff4bf` before any implementation. **110 unit tests, 113 Chromium component tests and one targeted PGlite draft-revision test passed.** The integration filter excluded 39 unrelated cases. No E2E, live services or merge gate ran for this planning exercise.
 
 ```sh
-pnpm test:unit tests/unit/modules/rendering/draft-store.unit.spec.ts tests/unit/modules/rendering/rendering-queries.unit.spec.ts tests/unit/modules/rendering/rendering-connectivity.unit.spec.ts tests/unit/modules/rendering/rendering-use-cases.unit.spec.ts
-pnpm test:browser tests/browser/modules/rendering/presentation/render-submission.browser.spec.tsx --browser.headless
+pnpm test:unit tests/unit/modules/rendering/draft-session.unit.spec.ts tests/unit/modules/rendering/draft-store.unit.spec.ts tests/unit/modules/rendering/rendering-queries.unit.spec.ts tests/unit/modules/rendering/rendering-connectivity.unit.spec.ts tests/unit/modules/rendering/rendering-use-cases.unit.spec.ts
+pnpm test:property
+pnpm test:browser tests/browser/modules/rendering/presentation/{render-submission,manual-region,editor-items,draft-navigation,draft-recovery}.browser.spec.tsx --browser.headless
 RECOVERY_TEST_DATABASE_URL='' pnpm test:integration tests/integration/modules/rendering/render-repository-drizzle.integration.test.ts -t 'saves drafts with optimistic revisions'
 ```
 
-For implementation, start with the specific changed tests including the new session spec and `pnpm test:property`. Update the browser command to include the split specs. For each code change run `pnpm format:changed && pnpm check && pnpm test`. For the UI and routing changes, inspect desktop and mobile in the in-app browser with local fake providers. Capture focus, errors and layout. Run the draft-navigation and core-journey E2E cases, the full Chromium project and the visual suite. Exercise the cross-browser matrix for focus, navigation and unload behavior. Run `pnpm verify` before merge.
+The commands above include the new session spec, generated sequences and split browser specs. For each code change run `pnpm format:changed && pnpm check && pnpm test`. For the UI and routing changes, inspect desktop and mobile in the in-app browser with local fake providers. Capture focus, errors and layout. Run the draft-navigation and core-journey E2E cases, the full Chromium project and the visual suite. Exercise the cross-browser matrix for focus, navigation and unload behavior. Run `pnpm verify` before merge.
 
 For later persistence work, generate new migrations with `pnpm db:generate`, run `pnpm check:migrations`, run the complete affected PGlite integration files, and add a two-writer race using a disposable PostgreSQL with `pnpm test:integration:postgres` before deployment. Include a lost reply after commit, a stale save ID surviving an old writer, and a replay with changed payload.

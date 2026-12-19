@@ -55,6 +55,7 @@ type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
 export const RenderDialog = (props: {
   review: RenderReview | null;
+  refreshStatus: 'checking' | 'failed' | null;
   onClose: () => void;
   imageId: ImageId;
   editSet: EditSet;
@@ -89,27 +90,30 @@ export const RenderDialog = (props: {
   // Query can run asynchronous lifecycle callbacks before the actual dispatch.
   const single = renderingQueries.submit();
   const multiple = renderingQueries.submitBatch();
+  type Attempt = {
+    review: RenderReview;
+    selection: BatchSelection | null;
+    isValid: () => boolean;
+    reply?: Awaited<
+      ReturnType<typeof single.mutationFn | typeof multiple.mutationFn>
+    >;
+  };
   const submit = useMutation({
     mutationKey: [...renderingQueries.all(), 'confirmReview'],
     networkMode: 'always',
     retry: false,
-    mutationFn: async ({
-      review,
-      selection,
-      isValid,
-    }: {
-      review: RenderReview;
-      selection: BatchSelection | null;
-      isValid: () => boolean;
-    }) => {
+    mutationFn: async (attempt: Attempt) => {
+      const { review, selection, isValid } = attempt;
       if (!isValid()) return { type: 'withdrawn' } as const;
       const input = {
         imageId: props.imageId,
         revision: review.draft.revision,
       };
-      return selection
+      // Keep a confirmed reply even if a subsequent Query lifecycle callback throws.
+      attempt.reply = await (selection
         ? multiple.mutationFn({ ...input, ...selection })
-        : single.mutationFn(input);
+        : single.mutationFn(input));
+      return attempt.reply;
     },
   });
   const [batch, setBatch] = useState<BatchSelection | null>(null);
@@ -189,6 +193,7 @@ export const RenderDialog = (props: {
     response.plan.models.some((model) => model.decision === 'include');
   const canSubmit =
     isOnline &&
+    !props.refreshStatus &&
     canRender &&
     plan.isSuccess &&
     !plan.isFetching &&
@@ -211,14 +216,20 @@ export const RenderDialog = (props: {
     actionInFlight.current = true;
     startAction(async () => {
       try {
-        const outcome = await submit.mutateAsync({
+        const attempt: Attempt = {
           review,
           selection: batch,
           isValid: () =>
             canReachServer() &&
             inputs === currentInputs.current &&
             props.isCurrentReview(review),
-        });
+        };
+        const outcome = await submit
+          .mutateAsync(attempt)
+          .catch((error: unknown) => {
+            if (attempt.reply) return attempt.reply;
+            throw error;
+          });
         await match(outcome)
           .with({ type: 'withdrawn' }, () => {})
           .with({ type: 'submitted' }, async ({ renderIds }) => {
@@ -275,6 +286,13 @@ export const RenderDialog = (props: {
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="flex flex-col gap-4 overflow-y-auto">
+          {props.refreshStatus && (
+            <p role="status" className="text-sm">
+              {props.refreshStatus === 'checking'
+                ? t('rendering:render.refreshing')
+                : t('rendering:render.closeToRecover')}
+            </p>
+          )}
           {visibleAccepted && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3 text-sm">
               <p role="status">

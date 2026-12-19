@@ -24,6 +24,7 @@ import { useStore } from 'zustand';
 
 import {
   neighboursInFocusOrder,
+  trackFocusThroughPortals,
   useFocusAfterRemoval,
 } from '@/platform/hooks/use-focus-after-removal';
 import { useHydrated } from '@/platform/hooks/use-hydrated';
@@ -362,6 +363,7 @@ const EditorBody = (
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
+  const comparisonRef = useFocusAfterRemoval<HTMLDivElement>(moveTool);
   const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
     enabled: !renderOpen,
   });
@@ -565,18 +567,20 @@ const EditorBody = (
           )}
         </div>
         {conflict && (
-          <DraftRecovery
-            ref={conflictButton}
-            remote={conflict}
-            local={editSet}
-            version={session.version}
-            items={items}
-            regions={regions}
-            busy={session.isSaving}
-            failed={session.hasFailedSave}
-            acceptSaved={session.acceptSaved}
-            saveMineAction={session.saveMineAction}
-          />
+          <div ref={comparisonRef} {...trackFocusThroughPortals}>
+            <DraftRecovery
+              ref={conflictButton}
+              remote={conflict}
+              local={editSet}
+              version={session.version}
+              items={items}
+              regions={regions}
+              busy={session.isSaving}
+              failed={session.hasFailedSave}
+              acceptSaved={session.acceptSaved}
+              saveMineAction={session.saveMineAction}
+            />
+          </div>
         )}
         {!renderOpen && !conflict && session.failure && (
           <div className="flex flex-col items-start gap-2 text-sm">
@@ -584,7 +588,6 @@ const EditorBody = (
               failure={session.failure}
               loading={session.isReloading}
               onReload={() => void session.retryReadAction()}
-
               ref={reloadButtonRef}
             />
           </div>
@@ -954,8 +957,7 @@ const EditorBody = (
             disabled={
               editSet.edits.length === 0 ||
               !!conflict ||
-              !!session.failure ||
-              session.refreshing
+              !!session.refreshStatus
             }
             loading={session.preparing}
             onClick={() => void session.requestReviewAction()}
@@ -970,7 +972,7 @@ const EditorBody = (
               {t('rendering:render.cancelReview')}
             </Button>
           )}
-          {session.refreshing && (
+          {!renderOpen && session.refreshStatus === 'checking' && (
             <p role="status">{t('rendering:render.refreshing')}</p>
           )}
           {editSet.edits.length === 0 && (
@@ -981,6 +983,7 @@ const EditorBody = (
         </div>
         <RenderDialog
           review={session.review}
+          refreshStatus={session.refreshStatus}
           onClose={session.cancel}
           imageId={props.imageId}
           editSet={editSet}

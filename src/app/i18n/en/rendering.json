@@ -141,6 +141,7 @@
     "retryPlan": "Check again",
     "preparing": "Saving before review…",
     "cancelReview": "Cancel review",
+    "closeToRecover": "Close this review and reload the latest draft in the editor.",
     "refreshing": "Checking the latest saved draft…",
     "willRender": "Will render",
     "skipped": "Skipped",
