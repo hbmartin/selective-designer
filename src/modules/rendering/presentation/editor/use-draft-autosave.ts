@@ -623,6 +623,14 @@ export const useDraftAutosave = (
       conflictRecoveryRevision.current = revision;
       reload.reset();
     },
+    requireReload: (stage: DraftReloadFeedback['stage']) =>
+      updateFailedReload({
+        type: 'reload_failed',
+        stage,
+        revision: store.getState().revision,
+        attempt: 1,
+        repeated: false,
+      }),
     conflictReloadFailure,
     conflictReviewLoadVersion,
     isReloadingConflict,
