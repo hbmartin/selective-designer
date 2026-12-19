@@ -1,5 +1,9 @@
 import { createStore } from 'zustand/vanilla';
 
+import {
+  acknowledgeDraftSave,
+  type DraftSaveAcknowledgment,
+} from './draft-session';
 import type { Edit, EditSet } from '../../domain/edit-set';
 
 const HISTORY_LIMIT = 100;
@@ -19,7 +23,7 @@ export type DraftStoreState = {
   apply: (update: (editSet: EditSet) => EditSet) => void;
   undo: () => void;
   redo: () => void;
-  markSaved: (revision: number, version: number) => void;
+  markSaved: (saved: DraftSaveAcknowledgment) => void;
   select: (editId: string | null) => void;
 };
 
@@ -99,11 +103,7 @@ export const createDraftStore = (initial: {
         version: state.version + 1,
       }));
     },
-    markSaved: (revision, version) =>
-      set((state) => ({
-        revision,
-        savedVersion: Math.max(state.savedVersion, version),
-      })),
+    markSaved: (saved) => set((state) => acknowledgeDraftSave(state, saved)),
     select: (editId) => set({ selectedEditId: editId }),
   }));
 

@@ -32,6 +32,7 @@ export {
   toBinaryMask,
 } from './infrastructure/masks/png-mask-compositor';
 export { recordedSettings } from './infrastructure/providers/fal-image-models';
+export { acknowledgeDraftSave } from './presentation/editor/draft-session';
 export {
   addEdit,
   createDraftStore,

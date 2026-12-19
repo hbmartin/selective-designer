@@ -54,9 +54,9 @@ describe('draft store', () => {
   it('records saves without losing newer local changes', () => {
     const store = fresh();
     store.getState().apply(addEdit(removal('a')));
-    const savingVersion = store.getState().version;
+    const base = store.getState();
     store.getState().apply(addEdit(removal('b')));
-    store.getState().markSaved(4, savingVersion);
+    store.getState().markSaved({ base, revision: 4, version: base.version });
     expect(store.getState().revision).toBe(4);
     expect(store.getState().savedVersion).toBeLessThan(
       store.getState().version
