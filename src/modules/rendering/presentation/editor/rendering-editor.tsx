@@ -65,11 +65,8 @@ import {
 } from './editor-types';
 import { RenderDialog } from './render-dialog';
 import { canReachRenderingServer } from './rendering-connectivity';
-import {
-  type ApplyLoadedDraft,
-  type DraftSubmissionSnapshot,
-  useDraftAutosave,
-} from './use-draft-autosave';
+import { type ApplyLoadedDraft, useDraftAutosave } from './use-draft-autosave';
+import { useRenderReview } from './use-render-review';
 import { renderingQueries } from '../wired-queries';
 import type { RenderSourceView } from '../../application/use-cases/renders';
 import {
@@ -324,7 +321,11 @@ type ManualSave =
   | { type: 'saving' | 'failed'; selection: ManualSelection };
 
 const EditorBody = (
-  props: RenderingEditorProps & { source: RenderSourceView; store: DraftStore }
+  props: RenderingEditorProps & {
+    source: RenderSourceView;
+    store: DraftStore;
+    draft: Draft;
+  }
 ) => {
   const { t } = useTranslation(['rendering']);
   const hydrated = useHydrated();
@@ -334,7 +335,7 @@ const EditorBody = (
   const itemLoadFailure =
     itemsUnavailable?.type === 'error' ? itemsUnavailable : undefined;
   const editSet = useStore(store, (state) => state.editSet);
-  const draftRevision = useStore(store, (state) => state.revision);
+  const committed = useRef(props.draft);
   const draftLoadVersion = useStore(store, (state) => state.loadVersion);
   const selectedEditId = useStore(store, (state) => state.selectedEditId);
   const canUndo = useStore(store, (state) => state.past.length > 0);
@@ -352,12 +353,9 @@ const EditorBody = (
     useRef<Awaited<ReturnType<typeof rasterizeMask>>>(null);
   const [activeRegionId, setActiveRegionId] = useState<string | null>(null);
   const [hoverRegionId, setHoverRegionId] = useState<string | null>(null);
-  const [renderOpen, setRenderOpen] = useState(false);
+
   const [busy, setBusy] = useState(false);
   const navigationPending = useRef(false);
-  const handleNavigationPendingChange = useCallback((pending: boolean) => {
-    navigationPending.current = pending;
-  }, []);
   const canReachServer = useCallback(
     () => canReachRenderingServer(props.allowOfflineLoopback),
     [props.allowOfflineLoopback]
@@ -382,17 +380,6 @@ const EditorBody = (
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
-    enabled: !renderOpen,
-  });
-  const itemsHeading = useRef<HTMLHeadingElement>(null);
-  const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
-    enabled: !renderOpen,
-  });
-  const placeItemRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
-    enabled: !renderOpen,
-    findTargets: findPlaceTargets,
-  });
   const [, rereadDraftStore] = useReducer((count: number) => count + 1, 0);
   const applyLoadedDraft = useCallback<ApplyLoadedDraft>(
     (draft, origin) => {
@@ -431,6 +418,8 @@ const EditorBody = (
 
   const cacheCommittedDraft = useCallback(
     (draft: Draft) => {
+      if (draft.revision >= committed.current.revision)
+        committed.current = draft;
       try {
         const { queryKey } = renderingQueries.draft({
           scopeKey,
@@ -449,11 +438,6 @@ const EditorBody = (
     [props.imageId, queryClient, scopeKey]
   );
 
-  const isCurrentDraftSnapshot = (snapshot: DraftSubmissionSnapshot) =>
-    matchesDraftSnapshot(store.getState(), {
-      ...snapshot,
-      savedVersion: snapshot.version,
-    });
   const reloadLatestDraftAction = async (
     snapshot: DraftSnapshot,
     origin: 'editor' | 'autosave',
@@ -551,6 +535,49 @@ const EditorBody = (
       reloadLatestDraftAction(snapshot, 'autosave', signal, { canApply }),
     { canReachServer, preserveConflict: () => navigationPending.current }
   );
+  const review = useRenderReview({
+    store,
+    autosave,
+    canReachServer,
+    getSignal: getReloadSignal,
+    getDraft: () => {
+      const cached = queryClient.getQueryData(
+        renderingQueries.draft({ scopeKey, imageId: props.imageId }).queryKey
+      );
+      return cached && cached.revision > committed.current.revision
+        ? cached
+        : committed.current;
+    },
+    adopt: (draft) => applyLoadedDraft(draft, 'editor'),
+    refresh: (snapshot, signal) =>
+      reloadLatestDraftAction(
+        {
+          version: snapshot.version,
+          savedVersion: snapshot.version,
+          revision: snapshot.draft.revision,
+        },
+        'editor',
+        signal,
+        { refreshAfterRejection: true }
+      ),
+  });
+  const renderOpen = review.review !== null;
+  const cancelReview = useRef(review.cancel);
+  const handleNavigationPendingChange = useCallback((pending: boolean) => {
+    navigationPending.current = pending;
+    if (pending) cancelReview.current();
+  }, []);
+  const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
+    enabled: !renderOpen,
+  });
+  const itemsHeading = useRef<HTMLHeadingElement>(null);
+  const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
+    enabled: !renderOpen,
+  });
+  const placeItemRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
+    enabled: !renderOpen,
+    findTargets: findPlaceTargets,
+  });
   const items = useMemo(
     () => new Map(props.items.map((item) => [item.id, item])),
     [props.items]
@@ -748,7 +775,7 @@ const EditorBody = (
               failure={autosave.conflictReloadFailure}
               loading={autosave.isReloadingConflict}
               onReload={() => void autosave.retryConflictReloadAction()}
-              replacesUnsavedChanges
+              replacesUnsavedChanges={autosave.isDirty}
               ref={reloadButtonRef}
             />
           </div>
@@ -1115,12 +1142,27 @@ const EditorBody = (
 
         <div className="flex flex-col gap-1">
           <Button
-            disabled={editSet.edits.length === 0}
-            onClick={() => setRenderOpen(true)}
+            disabled={
+              editSet.edits.length === 0 ||
+              !!autosave.conflictReloadFailure ||
+              review.refreshing
+            }
+            loading={review.preparing}
+            onClick={() => void review.requestReviewAction()}
             data-testid="open-render"
           >
-            {t('rendering:render.open')}
+            {review.preparing
+              ? t('rendering:render.preparing')
+              : t('rendering:render.open')}
           </Button>
+          {review.preparing && (
+            <Button variant="secondary" onClick={review.cancel}>
+              {t('rendering:render.cancelReview')}
+            </Button>
+          )}
+          {review.refreshing && (
+            <p role="status">{t('rendering:render.refreshing')}</p>
+          )}
           {editSet.edits.length === 0 && (
             <p className="text-xs text-muted-foreground">
               {t('rendering:render.needsEdit')}
@@ -1128,32 +1170,15 @@ const EditorBody = (
           )}
         </div>
         <RenderDialog
-          open={renderOpen}
-          onOpenChange={setRenderOpen}
+          review={review.review}
+          onClose={review.cancel}
           imageId={props.imageId}
           editSet={editSet}
-          draftVersion={autosave.version}
-          draftRevision={draftRevision}
           draftLoadVersion={draftLoadVersion}
           items={items}
           canReachServer={canReachServer}
-          flushAction={autosave.flushAction}
-          isCurrentDraftSnapshot={isCurrentDraftSnapshot}
-          getReloadSignal={getReloadSignal}
-          reloadDraftAction={(snapshot, signal, trigger) =>
-            reloadLatestDraftAction(
-              { ...snapshot, savedVersion: snapshot.version },
-              'editor',
-              signal,
-              { refreshAfterRejection: trigger === 'submission' }
-            )
-          }
-          autosaveRecovery={{
-            failure: autosave.conflictReloadFailure,
-            isReloading: autosave.isReloadingConflict,
-            reloadAction: autosave.retryConflictReloadAction,
-            reviewLoadVersion: autosave.conflictReviewLoadVersion,
-          }}
+          isCurrentReview={review.isCurrentReview}
+          onRejected={review.onRejected}
           onSubmitted={props.onSubmitted}
         />
       </aside>
@@ -1193,7 +1218,7 @@ export const RenderingEditor = (props: RenderingEditorProps) => {
   }
   return (
     <EditorWithDraft
-      key={props.imageId}
+      key={hashKey([scopeKey, source.data.designId, props.imageId])}
       {...props}
       source={source.data}
       draft={draft.data}

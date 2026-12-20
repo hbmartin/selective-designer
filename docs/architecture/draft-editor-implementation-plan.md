@@ -25,6 +25,11 @@ Decide later whether draft acknowledgments require durable IDs, how long to reta
 - **Review.** While saving for review, show progress and a way to cancel opening it. On failure, stay in the editor with a retry. Retrying a save cannot start a render. A stale submission returns to the editor with one explanation and a fresh read. Preserve still-valid batch selections. Clear an unavailable placement and explain why. Never silently switch a rejected batch to a single submission.
 - **Navigation.** If Save and leave encounters a conflict, stay on the source, release the pending navigation as blocked, and move focus to recovery. Keep the existing default focus on Keep editing in the leave dialog. A canceled action never resumes itself on reconnect.
 
+### Submission decisions for PR 2
+
+- After a batch placement rejection, keep a still-valid batch and require fresh confirmation whether the dialog stayed open or was dismissed. Clear an unavailable placement with an explanation.
+- A lost reply permits a normal manual submission. Only confirmed acceptance of matching inputs triggers repeat confirmation. No automatic retry.
+
 ## The smallest architecture that supports those choices
 
 All file names below are relative to [the rendering editor](../../src/modules/rendering/presentation/editor) unless a path is given.

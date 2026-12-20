@@ -18,8 +18,6 @@ import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
-import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
-
 import { Button } from '@/platform/components/ui/button';
 import { Checkbox } from '@/platform/components/ui/checkbox';
 import {
@@ -35,24 +33,11 @@ import { Spinner } from '@/platform/components/ui/spinner';
 
 import { useCurrentScopeKey } from '@/modules/auth/client';
 import type { ImageId } from '@/modules/kernel/domain/ids';
-import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { notifyDraftRecovery } from './draft-recovery-notifications';
-import { DraftReloadNotice } from './draft-reload-notice';
-import type {
-  DraftReloadFailure,
-  DraftReloadFeedback,
-  DraftReloadOutcome,
-  EditorItem,
-} from './editor-types';
-import {
-  canReachRenderingServer,
-  whileRenderingServerReachable,
-} from './rendering-connectivity';
-import type {
-  DraftSubmissionSnapshot,
-  FlushDraftOutcome,
-} from './use-draft-autosave';
+import type { EditorItem } from './editor-types';
+import { canReachRenderingServer } from './rendering-connectivity';
+import type { RenderReview, SubmissionRejection } from './use-render-review';
 import { renderingQueries } from '../wired-queries';
 import {
   type EditSet,
@@ -68,33 +53,16 @@ const nativeSelectClass =
 type BatchSelection = { placementEditId: string; optionItemIds: string[] };
 type BatchNotice = 'batchPlacementUnavailable' | 'batchOptionsUnavailable';
 type AcceptedRender = { renderIds: string[]; batch: boolean };
-type SubmissionRejection = 'draft_out_of_date' | 'batch_placement_missing';
-type ReloadTrigger = 'submission' | 'retry';
-
 export const RenderDialog = (props: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
+  review: RenderReview | null;
+  onClose: () => void;
   imageId: ImageId;
   editSet: EditSet;
-  draftVersion: number;
-  draftRevision: number;
   draftLoadVersion: number;
   items: ReadonlyMap<string, EditorItem>;
   canReachServer?: () => boolean;
-  flushAction: (expectedVersion: number) => Promise<FlushDraftOutcome>;
-  isCurrentDraftSnapshot: (snapshot: DraftSubmissionSnapshot) => boolean;
-  getReloadSignal: () => AbortSignal | null;
-  reloadDraftAction: (
-    snapshot: DraftSubmissionSnapshot,
-    signal: AbortSignal | null,
-    trigger: ReloadTrigger
-  ) => Promise<DraftReloadOutcome>;
-  autosaveRecovery?: {
-    failure: DraftReloadFeedback | null;
-    isReloading: boolean;
-    reloadAction: () => Promise<void>;
-    reviewLoadVersion: number | null;
-  };
+  isCurrentReview: (review: RenderReview) => boolean;
+  onRejected: (review: RenderReview, reason: SubmissionRejection) => void;
   onSubmitted: (renderIds: string[]) => void;
 }) => {
   const { t } = useTranslation(['rendering']);
@@ -106,80 +74,56 @@ export const RenderDialog = (props: {
     canReachServer,
     () => true
   );
+  const open = props.review !== null;
+  const editSet = props.review?.draft.editSet ?? props.editSet;
   const plan = useQuery({
     ...renderingQueries.plan({
       scopeKey,
       imageId: props.imageId,
-      editSet: props.editSet,
+      editSet: editSet,
       draftLoadVersion: props.draftLoadVersion,
     }),
-    enabled: props.open,
+    enabled: open,
     staleTime: 0,
   });
-  // A paid confirmation must never be queued for reconnect.
+  // Query can run asynchronous lifecycle callbacks before the actual dispatch.
+  const single = renderingQueries.submit();
+  const multiple = renderingQueries.submitBatch();
   const submit = useMutation({
-    ...renderingQueries.submit(),
+    mutationKey: [...renderingQueries.all(), 'confirmReview'],
     networkMode: 'always',
     retry: false,
-  });
-  const submitBatch = useMutation({
-    ...renderingQueries.submitBatch(),
-    networkMode: 'always',
-    retry: false,
+    mutationFn: async ({
+      review,
+      selection,
+      isValid,
+    }: {
+      review: RenderReview;
+      selection: BatchSelection | null;
+      isValid: () => boolean;
+    }) => {
+      if (!isValid()) return { type: 'withdrawn' } as const;
+      const input = {
+        imageId: review.draft.renderSourceImageId,
+        revision: review.draft.revision,
+      };
+      return selection
+        ? multiple.mutationFn({ ...input, ...selection })
+        : single.mutationFn(input);
+    },
   });
   const [batch, setBatch] = useState<BatchSelection | null>(null);
   const [batchNotice, setBatchNotice] = useState<BatchNotice | null>(null);
-  const [inlineRejectionId, setInlineRejectionId] = useState<symbol | null>(
-    null
-  );
-  const [draftChanged, setDraftChanged] = useState(false);
-  const [reviewLoadVersion, setReviewLoadVersion] = useState<number | null>(
-    null
-  );
-  const [reviewedConflictLoadVersion, setReviewedConflictLoadVersion] =
-    useState<number | null>(null);
-  const [failedReload, setFailedReload] = useState<DraftReloadFeedback | null>(
-    null
-  );
   const [accepted, setAccepted] = useState<{
     latest: AcceptedRender;
     byInputs: ReadonlyMap<string, AcceptedRender>;
   } | null>(null);
   const [repeatInputs, setRepeatInputs] = useState<string | null>(null);
   const [isPending, startAction] = useTransition();
-  const isBusy = isPending || props.autosaveRecovery?.isReloading === true;
+  const isBusy = isPending || submit.isPending;
   const actionInFlight = useRef(false);
-  const dialogSession = useRef(0);
-  const seenConflictReviewLoadVersion = useRef<number | null>(null);
-  const pendingRejectionToast = useRef<{
-    id: symbol;
-    type: SubmissionRejection;
-    show: () => void;
-  } | null>(null);
-  const conflictFailure = props.autosaveRecovery?.failure;
-  const reloadFailure =
-    conflictFailure ??
-    (failedReload?.revision === props.draftRevision ? failedReload : null);
-  const shouldReviewConflictReload =
-    props.autosaveRecovery?.reviewLoadVersion === props.draftLoadVersion &&
-    reviewedConflictLoadVersion !== props.draftLoadVersion;
-  const showDraftNotice =
-    !reloadFailure &&
-    (draftChanged ||
-      reviewLoadVersion === props.draftLoadVersion ||
-      shouldReviewConflictReload);
-  useLayoutEffect(() => {
-    if (props.open && showDraftNotice && shouldReviewConflictReload) {
-      seenConflictReviewLoadVersion.current = props.draftLoadVersion;
-    }
-  }, [
-    props.open,
-    props.draftLoadVersion,
-    showDraftNotice,
-    shouldReviewConflictReload,
-  ]);
   const inputs = hashKey([
-    props.editSet,
+    editSet,
     batch && {
       placementEditId: batch.placementEditId,
       optionItemIds: [...batch.optionItemIds].sort(),
@@ -193,11 +137,6 @@ export const RenderDialog = (props: {
   const repeatNotice = useRef<HTMLParagraphElement>(null);
   const renderButton = useRef<HTMLButtonElement>(null);
   const dialogTitle = useRef<HTMLHeadingElement>(null);
-  const dialogContent = useRef<HTMLDivElement>(null);
-  const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(dialogTitle, {
-    enabled: props.open,
-    container: dialogContent,
-  });
   useLayoutEffect(() => {
     if (confirmingRepeat) repeatNotice.current?.focus();
   }, [confirmingRepeat]);
@@ -205,33 +144,16 @@ export const RenderDialog = (props: {
   useLayoutEffect(() => {
     currentInputs.current = inputs;
   }, [inputs]);
-  useLayoutEffect(() => {
-    const pending = pendingRejectionToast.current;
-    if (!props.open || !pending || pending.id !== inlineRejectionId) return;
-    const showedNotice =
-      pending.type === 'draft_out_of_date'
-        ? showDraftNotice
-        : batchNotice === 'batchPlacementUnavailable';
-    if (showedNotice) pendingRejectionToast.current = null;
-  }, [batchNotice, inlineRejectionId, props.open, showDraftNotice]);
-  useLayoutEffect(
-    () => () => {
-      dialogSession.current += 1;
-      pendingRejectionToast.current?.show();
-    },
-    []
-  );
-  const placements = props.editSet.edits.flatMap((edit) =>
-    edit.kind === 'placement' &&
-    findBatchPlacement(props.editSet, edit.id) === edit
+  if (!open && repeatInputs !== null) setRepeatInputs(null);
+  const placements = editSet.edits.flatMap((edit) =>
+    edit.kind === 'placement' && findBatchPlacement(editSet, edit.id) === edit
       ? [edit]
       : []
   );
   const placeable = [...props.items.values()].filter(
     (item) => item.kind !== 'swatch' && item.ready
   );
-  const placement =
-    batch && findBatchPlacement(props.editSet, batch.placementEditId);
+  const placement = batch && findBatchPlacement(editSet, batch.placementEditId);
   if (batch && !placement) {
     setBatch(null);
     setBatchNotice('batchPlacementUnavailable');
@@ -251,167 +173,13 @@ export const RenderDialog = (props: {
     });
   };
 
-  const recordReloadFailure = (
-    failure: DraftReloadFailure,
-    trigger: ReloadTrigger
-  ) => {
-    setFailedReload((previous) => ({
-      ...failure,
-      attempt: (previous?.attempt ?? 0) + 1,
-      repeated:
-        trigger === 'retry' &&
-        previous?.revision === failure.revision &&
-        previous.stage === failure.stage,
-    }));
-  };
-
-  const refreshDraft = async (
-    snapshot: DraftSubmissionSnapshot,
-    trigger: ReloadTrigger,
-    signal: AbortSignal | null
-  ): Promise<DraftReloadOutcome> => {
-    const isActive = () =>
-      signal !== null && props.getReloadSignal() === signal;
-    if (trigger === 'retry' && !isActive()) return { type: 'superseded' };
-    let outcome: DraftReloadOutcome;
-    try {
-      outcome = await props.reloadDraftAction(snapshot, signal, trigger);
-    } catch (error) {
-      outcome =
-        isActive() && props.isCurrentDraftSnapshot(snapshot)
-          ? {
-              type: 'reload_failed',
-              stage: 'unexpected',
-              revision: snapshot.revision,
-            }
-          : { type: 'superseded' };
-      notifyDraftRecovery(() =>
-        frontendLogger.error('rendering.draft.reload.error', {
-          error,
-          details: { outcome: outcome.type, source: 'dialog' },
-        })
-      );
-    }
-    if (!isActive()) return { type: 'superseded' };
-    if (outcome.type === 'applied') {
-      setFailedReload(null);
-      if (outcome.changed) setReviewLoadVersion(outcome.loadVersion);
-    }
-    if (outcome.type === 'reload_failed') recordReloadFailure(outcome, trigger);
-    return outcome;
-  };
-
-  const recoverRejectedSubmission = async (
-    type: SubmissionRejection,
-    snapshot: DraftSubmissionSnapshot,
-    session: number
-  ) => {
-    const signal = props.getReloadSignal();
-    const isCurrentSession = () =>
-      signal !== null &&
-      props.getReloadSignal() === signal &&
-      session === dialogSession.current;
-    const rejectionId = Symbol();
-    pendingRejectionToast.current = {
-      id: rejectionId,
-      type,
-      show: () => {
-        pendingRejectionToast.current = null;
-        toast.info(
-          type === 'draft_out_of_date'
-            ? t('rendering:render.submissionDraftOutOfDate')
-            : t('rendering:render.submissionPlacementMissing')
-        );
-      },
-    };
-    if (!isCurrentSession()) pendingRejectionToast.current.show();
-    else if (type === 'batch_placement_missing') {
-      setBatch(null);
-      setBatchNotice('batchPlacementUnavailable');
-      setInlineRejectionId(rejectionId);
-    }
-    const reloaded = await refreshDraft(snapshot, 'submission', signal);
-    if (type !== 'draft_out_of_date' || !isCurrentSession()) return;
-    if (reloaded.type === 'applied') {
-      setDraftChanged(true);
-      setInlineRejectionId(rejectionId);
-    } else pendingRejectionToast.current?.show();
-  };
-
-  const runAction = (action: () => Promise<void>) => {
-    if (actionInFlight.current || isBusy) return;
-    actionInFlight.current = true;
-    startAction(async () => {
-      try {
-        await action();
-      } finally {
-        actionInFlight.current = false;
-      }
-    });
-  };
-
-  const retryReload = () => {
-    if (props.autosaveRecovery?.failure) {
-      if (!actionInFlight.current && !isBusy)
-        void props.autosaveRecovery.reloadAction();
-      return;
-    }
-    runAction(async () => {
-      const signal = props.getReloadSignal();
-      if (!signal || signal.aborted) return;
-      let flushed: FlushDraftOutcome;
-      try {
-        flushed = await whileRenderingServerReachable(canReachServer, () =>
-          props.flushAction(props.draftVersion)
-        );
-      } catch {
-        if (props.getReloadSignal() === signal)
-          toast.error(t('rendering:editor.saveFailed'));
-        return;
-      }
-      if (props.getReloadSignal() !== signal) return;
-      await match(flushed)
-        .with({ type: 'offline' }, () => {
-          recordReloadFailure(
-            {
-              type: 'reload_failed',
-              stage: 'fetch',
-              revision: props.draftRevision,
-            },
-            'retry'
-          );
-        })
-        .with({ type: 'ready' }, ({ snapshot }) =>
-          refreshDraft(snapshot, 'retry', signal)
-        )
-        .with(
-          { type: 'draft_changed' },
-          { type: 'conflict_reload_failed' },
-          { type: 'save_failed' },
-          () => {}
-        )
-        .exhaustive();
-    });
-  };
-
-  const changeOpen = (open: boolean) => {
-    if (!open) {
-      const seenConflictReview = seenConflictReviewLoadVersion.current;
-      if (seenConflictReview !== null) {
-        setReviewedConflictLoadVersion(seenConflictReview);
-        seenConflictReviewLoadVersion.current = null;
-      }
-      dialogSession.current += 1;
-      pendingRejectionToast.current?.show();
-      setDraftChanged(false);
-      setRepeatInputs(null);
-    }
-    props.onOpenChange(open);
+  const changeOpen = (next: boolean) => {
+    if (!next) props.onClose();
   };
 
   const response = plan.data;
   const itemName = (editId: string) => {
-    const edit = props.editSet.edits.find((e) => e.id === editId);
+    const edit = editSet.edits.find((e) => e.id === editId);
     return edit && 'itemId' in edit
       ? (props.items.get(edit.itemId)?.name ?? '')
       : '';
@@ -424,7 +192,7 @@ export const RenderDialog = (props: {
     canRender &&
     plan.isSuccess &&
     !plan.isFetching &&
-    !reloadFailure &&
+    open &&
     (!batch || (placement && batch.optionItemIds.length >= 2));
 
   const confirm = (repeat: boolean) => {
@@ -435,61 +203,39 @@ export const RenderDialog = (props: {
       return;
     }
     if (repeat && (!matchingAccepted || !confirmingRepeat)) return;
-    const session = dialogSession.current;
+    const review = props.review;
+    if (!review || !props.isCurrentReview(review)) return;
     if (repeat) dialogTitle.current?.focus();
-    pendingRejectionToast.current = null;
-    setInlineRejectionId(null);
     setRepeatInputs(null);
-    setDraftChanged(false);
     setBatchNotice(null);
-    runAction(async () => {
+    actionInFlight.current = true;
+    startAction(async () => {
       try {
-        const flushed = await whileRenderingServerReachable(
-          canReachServer,
-          () => props.flushAction(props.draftVersion)
-        );
-        if (session !== dialogSession.current) return;
-        const snapshot = match(
-          canReachServer() ? flushed : ({ type: 'offline' } as const)
-        )
-          .with({ type: 'offline' }, () => {
-            toast.info(t('rendering:render.connectionLost'));
-            return null;
-          })
-          .with({ type: 'draft_changed' }, () => {
-            setDraftChanged(true);
-            return null;
-          })
-          .with(
-            { type: 'conflict_reload_failed' },
-            { type: 'save_failed' },
-            () => null
-          )
-          .with({ type: 'ready' }, ({ snapshot }) => snapshot)
-          .exhaustive();
-        if (!snapshot) return;
-        if (inputs !== currentInputs.current) return;
-        setReviewLoadVersion(null);
-        if (shouldReviewConflictReload)
-          setReviewedConflictLoadVersion(props.draftLoadVersion);
-        const input = { imageId: props.imageId, revision: snapshot.revision };
-        const outcome = batch
-          ? await submitBatch.mutateAsync({ ...input, ...batch })
-          : await submit.mutateAsync(input);
+        const outcome = await submit.mutateAsync({
+          review,
+          selection: batch,
+          isValid: () =>
+            canReachServer() &&
+            inputs === currentInputs.current &&
+            props.isCurrentReview(review),
+        });
         await match(outcome)
+          .with({ type: 'withdrawn' }, () => {})
           .with({ type: 'submitted' }, async ({ renderIds }) => {
             const submission = { renderIds, batch: batch !== null };
             setAccepted((previous) => ({
               latest: submission,
               byInputs: new Map(previous?.byInputs).set(inputs, submission),
             }));
-            const refresh = queryClient.invalidateQueries({
-              queryKey: renderingQueries.all(),
+            notifyDraftRecovery(() =>
+              toast.success(t('rendering:render.submitted'))
+            );
+            notifyDraftRecovery(() => {
+              void queryClient
+                .invalidateQueries({ queryKey: renderingQueries.all() })
+                .catch(() => {});
             });
-            toast.success(t('rendering:render.submitted'));
-            if (session !== dialogSession.current) return;
-            await refresh;
-            if (session === dialogSession.current) {
+            if (props.isCurrentReview(review)) {
               changeOpen(false);
               props.onSubmitted(renderIds);
             }
@@ -497,7 +243,7 @@ export const RenderDialog = (props: {
           .with(
             { type: 'batch_placement_missing' },
             { type: 'draft_out_of_date' },
-            ({ type }) => recoverRejectedSubmission(type, snapshot, session)
+            ({ type }) => props.onRejected(review, type)
           )
           .with({ type: 'no_models_can_render' }, () => {
             toast.error(t('rendering:render.noModels'));
@@ -508,14 +254,15 @@ export const RenderDialog = (props: {
           .exhaustive();
       } catch {
         toast.error(t('rendering:render.failed'));
+      } finally {
+        actionInFlight.current = false;
       }
     });
   };
 
   return (
-    <Dialog open={props.open} onOpenChange={changeOpen}>
+    <Dialog open={open} onOpenChange={changeOpen}>
       <DialogContent
-        ref={dialogContent}
         className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-lg"
         data-testid="render-dialog"
       >
@@ -577,7 +324,7 @@ export const RenderDialog = (props: {
           )}
           <div
             className={
-              batchNotice || showDraftNotice || reloadFailure || !isOnline
+              batchNotice || !isOnline
                 ? 'flex flex-col items-start gap-2 text-sm'
                 : 'sr-only'
             }
@@ -585,25 +332,11 @@ export const RenderDialog = (props: {
             <div
               role="status"
               aria-atomic="true"
-              className={
-                batchNotice || showDraftNotice || !isOnline
-                  ? undefined
-                  : 'sr-only'
-              }
+              className={batchNotice || !isOnline ? undefined : 'sr-only'}
             >
               {!isOnline && <p>{t('rendering:render.offline')}</p>}
               {batchNotice && <p>{t(`rendering:render.${batchNotice}`)}</p>}
-              {showDraftNotice && <p>{t('rendering:render.outOfDate')}</p>}
             </div>
-            {reloadFailure && (
-              <DraftReloadNotice
-                failure={reloadFailure}
-                loading={isBusy}
-                onReload={retryReload}
-                replacesUnsavedChanges={!!conflictFailure}
-                ref={reloadButtonRef}
-              />
-            )}
           </div>
           {plan.isError ? (
             <div className="flex flex-col items-start gap-2 text-sm">
@@ -783,7 +516,7 @@ export const RenderDialog = (props: {
             ref={renderButton}
             onClick={() => confirm(false)}
             disabled={!canSubmit || confirmingRepeat}
-            loading={isBusy || submit.isPending || submitBatch.isPending}
+            loading={isBusy}
             data-testid="render-submit"
           >
             {batch && batch.optionItemIds.length < 2
