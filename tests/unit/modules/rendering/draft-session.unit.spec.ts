@@ -149,6 +149,153 @@ const session = () => {
 };
 
 describe('draft session decisions', () => {
+  it.each([
+    { intent: { type: 'review' }, outcome: 'success' },
+    { intent: { type: 'review' }, outcome: 'failure' },
+    { intent: { type: 'leave', id: Symbol() }, outcome: 'success' },
+    { intent: { type: 'leave', id: Symbol() }, outcome: 'failure' },
+  ] as const)(
+    'disconnect cancels $intent.type but keeps queued B after A $outcome',
+    ({ intent, outcome }) => {
+      const { send, edit, debounce, dispatch, get } = session();
+      edit('A');
+      debounce();
+      const write = dispatch();
+      edit('B');
+      debounce();
+      send({ type: 'request', intent });
+      send({ type: 'disconnect' });
+      const effects =
+        outcome === 'success'
+          ? send({
+              type: 'reply',
+              write,
+              result: 'saved',
+              draft: draft(8, 'A'),
+            })
+          : send({
+              type: 'writeFailed',
+              write,
+              transient: true,
+              offline: true,
+            });
+      const revision = outcome === 'success' ? 8 : 7;
+      const pending = get().write;
+      expect(effects).toMatchObject([
+        { type: 'write', write: { version: 2, revision } },
+      ]);
+      assert(pending);
+      send({
+        type: 'writeFailed',
+        write: pending,
+        transient: false,
+        offline: true,
+      });
+      expect(send({ type: 'reconnect' })).toMatchObject([
+        { type: 'write', write: { revision, editSet: { prompt: 'B' } } },
+      ]);
+      const retry = dispatch();
+      expect(send({ type: 'reconnect' })).toEqual([]);
+      send({
+        type: 'reply',
+        write: retry,
+        result: 'saved',
+        draft: draft(revision + 1, 'B'),
+      });
+      expect(get()).toMatchObject({
+        savedVersion: 2,
+        review: null,
+        intent: null,
+        permitLeave: null,
+      });
+    }
+  );
+
+  it.each(['before failure', 'after failure', 'recovery read'] as const)(
+    'recognizes a lost save from a newer server observation (%s) without acknowledging B',
+    (timing) => {
+      const { get, send, edit, debounce, dispatch } = session();
+      send({ type: 'request', intent: { type: 'review' } });
+      const review = get().review;
+      assert(review);
+      send({ type: 'cancel' });
+      edit(' A ');
+      debounce();
+      const write = dispatch();
+      edit('B');
+      const observed = draft(8, 'A');
+      if (timing === 'before failure') {
+        debounce();
+        send({ type: 'head', draft: observed });
+      }
+      send({ type: 'writeFailed', write, offline: false, transient: true });
+      if (timing === 'after failure') send({ type: 'head', draft: observed });
+      if (timing === 'recovery read') {
+        send({ type: 'rejected', review });
+        const read = get().read;
+        assert(read);
+        send({ type: 'readDone', read, draft: observed });
+      }
+      expect(get()).toMatchObject({
+        conflict: null,
+        version: 2,
+        savedVersion: 1,
+        revision: 8,
+        editSet: { prompt: 'B' },
+      });
+      debounce();
+      expect(dispatch()).toMatchObject({ revision: 8, version: 2 });
+    }
+  );
+
+  it('resumes the due save of B when A appears just before dispatch', () => {
+    const { get, send, edit, debounce, dispatch } = session();
+    edit('A');
+    debounce();
+    send({
+      type: 'writeFailed',
+      write: dispatch(),
+      offline: false,
+      transient: true,
+    });
+    edit('B');
+    debounce();
+    const pending = get().write;
+    assert(pending);
+    send({ type: 'head', draft: draft(8, 'A') });
+    expect(canDispatch(get(), pending)).toBe(false);
+    expect(
+      send({
+        type: 'writeFailed',
+        write: pending,
+        offline: false,
+        transient: false,
+      })
+    ).toMatchObject([{ type: 'write', write: { version: 2, revision: 8 } }]);
+    expect(get().savedVersion).toBe(1);
+    expect(dispatch().editSet.prompt).toBe('B');
+  });
+
+  it('never infers a lost save across an intervening revision', () => {
+    const { get, send, edit, debounce, dispatch } = session();
+    edit('A');
+    debounce();
+    send({
+      type: 'writeFailed',
+      write: dispatch(),
+      offline: false,
+      transient: true,
+    });
+    edit('B');
+    const remote = draft(9, 'A');
+    expect(send({ type: 'head', draft: remote })).toEqual([]);
+    expect(get()).toMatchObject({
+      conflict: remote,
+      savedVersion: 0,
+      write: null,
+    });
+  });
+
   it('acknowledges only A and coalesces queued edits over revision 8', () => {
     const { send, edit, debounce, dispatch, get } = session();
     edit('A');

@@ -12,6 +12,7 @@ import {
   chooseBatch,
   compare,
   confirm,
+  dialog,
   draft,
   expectSubmission,
   imageId,
@@ -20,6 +21,7 @@ import {
   openRender,
   promptField,
   removal,
+  retryRead,
   rpc,
   watchInfoToasts,
 } from './rendering-editor.fixture';
@@ -35,6 +37,154 @@ const comparison = page.getByRole('dialog', { name: 'Review changes' });
 const move = page.getByRole('button', { name: 'Move', exact: true });
 const mine = comparison.getByRole('button', { name: 'Save my version' });
 const theirs = comparison.getByRole('button', { name: 'Use saved version' });
+const remote = draft(2, { ...initial.editSet, prompt: 'Other tab' });
+
+it('offers reload inside a conflict after a dismissed submission fails to refresh', async () => {
+  const submission = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  const reading = Promise.withResolvers<Draft>();
+  onTestFinished(() => {
+    submission.resolve({ type: 'draft_out_of_date' });
+    reading.resolve(remote);
+  });
+  await mountEditor();
+  rpc.single.mockReturnValueOnce(submission.promise);
+  rpc.draft
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockReturnValueOnce(reading.promise);
+  rpc.save.mockResolvedValueOnce({ type: 'conflict', draft: remote });
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await promptField.fill('Local');
+  await compare.click();
+  submission.resolve({ type: 'draft_out_of_date' });
+  await expect
+    .element(comparison.getByRole('button', { name: 'Reload draft' }))
+    .toBeVisible();
+  await expect.element(mine).toBeDisabled();
+  await expect.element(theirs).toBeDisabled();
+  await retryRead.click();
+  await expect.element(retryRead).toHaveAttribute('aria-busy', 'true');
+  expect(rpc.save).toHaveBeenCalledOnce();
+  reading.resolve(remote);
+  await expect.element(mine).toBeEnabled();
+  await mine.click();
+  await expect.element(comparison).not.toBeInTheDocument();
+  expect(rpc.save).toHaveBeenLastCalledWith({
+    data: {
+      imageId,
+      revision: 2,
+      editSet: { ...initial.editSet, prompt: 'Local' },
+    },
+  });
+  expect(rpc.single).toHaveBeenCalledOnce();
+});
+
+const loseReplacement = async () => {
+  rpc.save
+    .mockResolvedValueOnce({ type: 'conflict', draft: remote })
+    .mockRejectedValueOnce(new TypeError('Lost response'));
+  await promptField.fill('Local');
+  await openRender.click();
+  await compare.click();
+  await mine.click();
+  await expect
+    .element(comparison.getByText('Could not save the draft.'))
+    .toBeVisible();
+};
+
+it('checks the server before adopting a snapshot after a lost replacement reply', async () => {
+  await mountEditor();
+  await loseReplacement();
+  const read = Promise.withResolvers<Draft>();
+  onTestFinished(() => read.resolve(remote));
+  rpc.draft.mockReturnValueOnce(read.promise);
+  await theirs.click();
+  await expect
+    .element(comparison.getByRole('status'))
+    .toHaveTextContent('Checking the latest saved draft…');
+  await expect.element(theirs).toBeDisabled();
+  await expect.element(mine).toBeDisabled();
+  read.resolve(draft(3, { ...initial.editSet, prompt: 'Local' }));
+  await expect.element(comparison).not.toBeInTheDocument();
+  await expect.element(promptField).toHaveValue('Local');
+  await expect
+    .element(page.getByTestId('draft-status'))
+    .toHaveTextContent('Saved');
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+});
+
+it('requires a new choice when Use saved version discovers an earlier replacement beneath newer edits', async () => {
+  await mountEditor();
+  await loseReplacement();
+  await comparison.getByRole('button', { name: 'Keep editing' }).click();
+  await promptField.fill('Newer notes');
+  await compare.click();
+  rpc.draft
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockResolvedValueOnce(draft(3, { ...initial.editSet, prompt: 'Local' }));
+  await theirs.click();
+  await retryRead.click();
+  await expect
+    .element(comparison.getByText('Saved version (revision 3)'))
+    .toBeVisible();
+  await expect.element(comparison.getByText('Newer notes')).toBeVisible();
+  await expect
+    .element(comparison.getByText('Local', { exact: true }))
+    .toBeVisible();
+  await comparison.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(promptField).toHaveValue('Newer notes');
+  await expect.element(compare).toBeVisible();
+  await expect.element(openRender).toBeDisabled();
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+});
+
+it.each(['adopt', 'cancel'] as const)(
+  'only adopts the verified, unchanged saved side while the choice remains active (%s)',
+  async (choice) => {
+    await mountEditor();
+    await loseReplacement();
+    const reading = Promise.withResolvers<Draft>();
+    onTestFinished(() => reading.resolve(remote));
+    rpc.draft.mockReturnValueOnce(reading.promise);
+    await theirs.click();
+    await expect.element(comparison.getByRole('status')).toBeVisible();
+    if (choice === 'cancel')
+      await comparison.getByRole('button', { name: 'Keep editing' }).click();
+    reading.resolve(remote);
+    await expect.element(comparison).not.toBeInTheDocument();
+    await expect
+      .element(promptField)
+      .toHaveValue(choice === 'cancel' ? 'Local' : 'Other tab');
+    expect(rpc.save).toHaveBeenCalledTimes(2);
+  }
+);
+
+it('recognizes a previous replacement on retry and saves only the newer edits against its revision', async () => {
+  await mountEditor();
+  await loseReplacement();
+  await comparison.getByRole('button', { name: 'Keep editing' }).click();
+  await promptField.fill('Local v2');
+  await compare.click();
+  rpc.save.mockResolvedValueOnce({
+    type: 'conflict',
+    draft: draft(3, { ...initial.editSet, prompt: 'Local' }),
+  });
+  await mine.click();
+  await expect.element(comparison).not.toBeInTheDocument();
+  await expect.element(promptField).toHaveValue('Local v2');
+  expect(rpc.save.mock.calls.map(([{ data }]) => data.revision)).toEqual([
+    1, 2, 2, 3,
+  ]);
+  expect(rpc.save).toHaveBeenLastCalledWith({
+    data: {
+      imageId,
+      revision: 3,
+      editSet: { ...initial.editSet, prompt: 'Local v2' },
+    },
+  });
+});
 
 it.each(['background', 'Retry save', 'Render'] as const)(
   'preserves local changes, pauses saving and allows explicit replacement on %s',

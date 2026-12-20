@@ -432,7 +432,10 @@ export const useDraftSession = (
       );
     },
     acceptSaved: (comparison: ComparedDraft) => {
-      syncCache();
+      // A lost replacement requires a fresh read. Record the designer's choice
+      // before a matching cache update could resume saving the newer edits.
+      if (store.getState().unconfirmed?.base !== comparison.remote.revision)
+        syncCache();
       send({ type: 'resolve', choice: 'saved', ...comparison });
     },
     saveMineAction: async (comparison: ComparedDraft) => {
