@@ -69,3 +69,63 @@ test('saves the draft before leaving and restores it on a new visit', async ({
   ).toHaveCount(0);
   await consoleGuard.assertNoUnexpectedIssues();
 });
+
+test('compares two tabs and saves only the reviewed replacement', async ({
+  page,
+  context,
+}, testInfo) => {
+  const designId = await seedEditorDesign(USER_EMAIL);
+  const editorPath = `/app/designs/${designId}/edit`;
+  const other = await context.newPage();
+  const consoleGuard = installConsoleErrorGuard(other, testInfo);
+  const notes = (target: Page) =>
+    target.getByRole('textbox', { name: 'Notes for every model' });
+  const status = (target: Page) => target.getByTestId('draft-status');
+  await Promise.all([page.goto(editorPath), other.goto(editorPath)]);
+  await expect(status(page)).toHaveAttribute('data-hydrated', 'true');
+  await expect(status(other)).toHaveAttribute('data-hydrated', 'true');
+
+  const saved = 'Use daylight from the left window';
+  const local = 'Keep the warm light from the lamps';
+  await notes(page).fill(saved);
+  await expect(status(page)).toHaveText('Unsaved changes');
+  await expect(status(page)).toHaveText('Saved');
+  await notes(other).fill(local);
+  const review = other.getByRole('button', { name: 'Review changes' });
+  await review.click();
+  const comparison = other.getByRole('dialog', { name: 'Review changes' });
+  await expect(comparison.getByText(saved)).toBeVisible();
+  await expect(comparison.getByText(local)).toBeVisible();
+  const replace = comparison.getByRole('button', { name: 'Save my version' });
+  for (const { width, height } of [
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    await other.setViewportSize({ width, height });
+    await expect(replace).toBeInViewport({ ratio: 1 });
+    await expect(
+      comparison.getByRole('button', { name: 'Use saved version' })
+    ).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() =>
+        comparison.evaluate(
+          (element) => element.scrollWidth <= element.clientWidth
+        )
+      )
+      .toBe(true);
+    await other.screenshot({
+      path: testInfo.outputPath(`draft-comparison-${width}.png`),
+      animations: 'disabled',
+    });
+  }
+  await comparison.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(notes(other)).toHaveValue(local);
+  await review.click();
+  await replace.click();
+  await expect(comparison).toBeHidden();
+  await expect(status(other)).toHaveText('Saved');
+
+  await page.reload();
+  await expect(notes(page)).toHaveValue(local);
+  await consoleGuard.assertNoUnexpectedIssues();
+});

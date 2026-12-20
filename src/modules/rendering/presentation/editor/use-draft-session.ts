@@ -387,7 +387,10 @@ export const useDraftSession = (
     hasFailedSave: state.issue?.type === 'failed',
     preparing: state.intent?.type === 'review',
     review: state.review,
-    refreshing: !!state.read,
+    refreshStatus: match(state)
+      .with({ read: P.nonNullable }, () => 'checking' as const)
+      .with({ failure: P.nonNullable }, () => 'failed' as const)
+      .otherwise(() => null),
     conflict: state.conflict,
     failure: state.failure,
     isReloading: reader.isPending,
