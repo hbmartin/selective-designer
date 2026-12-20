@@ -15,10 +15,10 @@ import type { ImageId } from '@/modules/kernel/domain/ids';
 import { frontendLogger } from '@/platform/telemetry/frontend-logger';
 
 import { notifyDraftRecovery } from './draft-recovery-notifications';
+import { matchesDraftBase } from './draft-session';
 import {
   type DraftSnapshot,
   type DraftStore,
-  type DraftStoreState,
   matchesDraftSnapshot,
 } from './draft-store';
 import type { DraftReloadFeedback, DraftReloadOutcome } from './editor-types';
@@ -338,15 +338,11 @@ export const useDraftAutosave = (
     const conflictProtection = { keepLocal: keepLocal || preserveConflict() };
     const unconfirmed = unconfirmedSaves.current;
     const versionsByFingerprint =
-      unconfirmed?.revision === snapshot.revision &&
-      unconfirmed.loadVersion === state.loadVersion
+      unconfirmed && matchesDraftBase(state, unconfirmed)
         ? unconfirmed.versionsByFingerprint
         : undefined;
     const attempt = (async (): Promise<SaveDraftOutcome> => {
       const savingVersion = snapshot.version;
-      const hasSameBase = (current: DraftStoreState) =>
-        current.revision === snapshot.revision &&
-        current.loadVersion === state.loadVersion;
       const rememberUnconfirmedSave = () => {
         const fingerprint = editSetFingerprint(state.editSet);
         if (fingerprint === undefined) return;
@@ -376,7 +372,10 @@ export const useDraftAutosave = (
       } catch (error) {
         const current = store.getState();
         if (current.version !== current.savedVersion) {
-          if (getReloadSignal() === signal && hasSameBase(current)) {
+          if (
+            getReloadSignal() === signal &&
+            matchesDraftBase(current, state)
+          ) {
             if (dispatched) rememberUnconfirmedSave();
             if (isCurrentGeneration()) {
               conflictRecoveryRevision.current = snapshot.revision;
@@ -400,7 +399,7 @@ export const useDraftAutosave = (
       if (response.type === 'offline') return deferOffline();
       cacheCommittedDraft(response.draft);
       const current = store.getState();
-      if (!hasSameBase(current) || getReloadSignal() !== signal)
+      if (!matchesDraftBase(current, state) || getReloadSignal() !== signal)
         return { type: 'settled' };
       const { revision } = current;
       const acknowledgeSave = (savedVersion: number) => {
@@ -411,7 +410,11 @@ export const useDraftAutosave = (
             ? response.draft.revision
             : null;
         updateSaveIssue(null);
-        current.markSaved(response.draft.revision, savedVersion);
+        current.markSaved({
+          base: state,
+          version: savedVersion,
+          revision: response.draft.revision,
+        });
       };
       if (response.type === 'saved') {
         // A confirmed write advances the draft even after an interrupted departure.

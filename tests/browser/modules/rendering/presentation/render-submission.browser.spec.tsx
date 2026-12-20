@@ -602,6 +602,25 @@ const chooseBatch = async () => {
   await expect.element(confirm).toHaveTextContent('Render 2 variants');
 };
 
+const openReview = async (mode: 'single' | 'batch') => {
+  await openRender.click();
+  if (mode === 'batch') await chooseBatch();
+};
+
+const expectSubmission = (mode: 'single' | 'batch', revision: number) => {
+  const data =
+    mode === 'batch'
+      ? {
+          imageId,
+          revision,
+          placementEditId: placement.id,
+          optionItemIds: ['chair-a', 'chair-b'],
+        }
+      : { imageId, revision };
+  expect(rpc[mode]).toHaveBeenCalledExactlyOnceWith({ data });
+  expect(mode === 'batch' ? rpc.single : rpc.batch).not.toHaveBeenCalled();
+};
+
 it.each([
   { viewport: 'desktop', width: 1200, height: 800 },
   { viewport: 'mobile', width: 390, height: 640 },
@@ -654,8 +673,7 @@ it.each(['single', 'batch'] as const)(
     await page
       .getByRole('textbox', { name: 'Notes for every model' })
       .fill('Local note');
-    await openRender.click();
-    if (mode === 'batch') await chooseBatch();
+    await openReview(mode);
     await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
       timeout: 2500,
     });
@@ -663,6 +681,8 @@ it.each(['single', 'batch'] as const)(
     await confirm.click();
     await expect.element(confirm).toHaveAttribute('aria-busy', 'true');
     (confirm.element() as HTMLButtonElement).click();
+    expect(rpc.single).not.toHaveBeenCalled();
+    expect(rpc.batch).not.toHaveBeenCalled();
     saved.resolve({
       type: 'conflict',
       draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
@@ -683,16 +703,7 @@ it.each(['single', 'batch'] as const)(
     await vi.waitFor(() =>
       expect(onSubmitted).toHaveBeenCalledWith(['render'])
     );
-    const args =
-      mode === 'batch'
-        ? {
-            imageId,
-            revision: 2,
-            placementEditId: placement.id,
-            optionItemIds: ['chair-a', 'chair-b'],
-          }
-        : { imageId, revision: 2 };
-    expect(rpc[mode]).toHaveBeenCalledExactlyOnceWith({ data: args });
+    expectSubmission(mode, 2);
   }
 );
 
@@ -2114,9 +2125,15 @@ it.each([
   }
 );
 
-it.each(['autosave', 'Retry save', 'Render', 'Save and leave'] as const)(
-  'saves newer edits over a recovered revision through %s',
-  async (action) => {
+it.each([
+  { action: 'autosave', mode: null },
+  { action: 'Retry save', mode: null },
+  { action: 'Render', mode: 'single' },
+  { action: 'Batch render', mode: 'batch' },
+  { action: 'Save and leave', mode: null },
+] as const)(
+  'saves newer edits over a recovered revision through $action',
+  async ({ action, mode }) => {
     let committed = initial;
     let lostConflict = action === 'Retry save';
     const finishing = Promise.withResolvers<void>();
@@ -2157,8 +2174,8 @@ it.each(['autosave', 'Retry save', 'Render', 'Save and leave'] as const)(
     if (action === 'Retry save') {
       await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
       await retry.click();
-    } else if (action === 'Render') {
-      await openRender.click();
+    } else if (mode) {
+      await openReview(mode);
       await confirm.click();
     } else if (action === 'Save and leave') {
       if (!history) throw new Error('Expected a routed editor');
@@ -2178,21 +2195,17 @@ it.each(['autosave', 'Retry save', 'Render', 'Save and leave'] as const)(
       },
     });
     expect(rpc.single).not.toHaveBeenCalled();
+    expect(rpc.batch).not.toHaveBeenCalled();
     if (history) expect(history.location.pathname).toBe('/edit');
-    else if (action !== 'Render')
-      await expect.element(notes).toHaveValue('Newer edit');
+    else if (!mode) await expect.element(notes).toHaveValue('Newer edit');
 
     finishing.resolve();
     if (action === 'Save and leave') {
       await expect
         .element(page.getByRole('heading', { name: 'Outside the editor' }))
         .toBeVisible();
-    } else if (action === 'Render') {
-      await vi.waitFor(() =>
-        expect(rpc.single).toHaveBeenCalledExactlyOnceWith({
-          data: { imageId, revision: 3 },
-        })
-      );
+    } else if (mode) {
+      await vi.waitFor(() => expectSubmission(mode, 3));
     } else {
       await expect.element(status).toHaveTextContent('Saved');
     }
@@ -2743,41 +2756,76 @@ it.each(['saved', 'conflict', 'failed'] as const)(
   }
 );
 
-it.each([
-  { attempt: 'starts its own request', savingBeforeNavigation: false },
-  { attempt: 'joins an autosave', savingBeforeNavigation: true },
-])(
-  'protects edits after canceling Save and leave that $attempt',
-  async ({ savingBeforeNavigation }) => {
-    const { history } = await mountEditor({ guardNavigation: true });
-    if (!history) throw new Error('Expected a routed editor');
-    const saving = Promise.withResolvers<{ type: 'conflict'; draft: Draft }>();
-    const conflict = {
-      type: 'conflict' as const,
-      draft: draft(2, { ...initial.editSet, prompt: 'Other tab' }),
-    };
-    onTestFinished(() => saving.resolve(conflict));
-    rpc.save.mockReturnValueOnce(saving.promise);
-    const notes = page.getByRole('textbox', { name: 'Notes for every model' });
-    await notes.fill('Keep my edit');
-    if (savingBeforeNavigation)
-      await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
+const leaveAttempts = [
+  { attempt: 'starts its own request', savesBeforeLeave: 0 },
+  { attempt: 'joins an autosave', savesBeforeLeave: 1 },
+] as const;
 
-    history.push('/outside');
-    const leave = page.getByRole('dialog', {
-      name: 'You have unsaved changes',
-    });
-    const saveAndLeave = leave.getByRole('button', { name: 'Save and leave' });
-    await saveAndLeave.click();
-    await expect.element(saveAndLeave).toHaveAttribute('aria-busy', 'true');
+const cancelSaveAndLeave = async (savesBeforeLeave: 0 | 1) => {
+  const { history } = await mountEditor({ guardNavigation: true });
+  if (!history) throw new Error('Expected a routed editor');
+  const editSet = { ...initial.editSet, prompt: 'Keep my edit' };
+  const saving = Promise.withResolvers<{
+    type: 'saved' | 'conflict';
+    draft: Draft;
+  }>();
+  onTestFinished(() =>
+    saving.resolve({ type: 'saved', draft: draft(2, editSet) })
+  );
+  rpc.save.mockReturnValueOnce(saving.promise);
+  const notes = page.getByRole('textbox', { name: 'Notes for every model' });
+  await notes.fill(editSet.prompt);
+  if (savesBeforeLeave === 1)
     await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
-    await leave.getByRole('button', { name: 'Keep editing' }).click();
-    saving.resolve(conflict);
 
+  history.push('/outside');
+  const leave = page.getByRole('dialog', { name: 'You have unsaved changes' });
+  const saveAndLeave = leave.getByRole('button', { name: 'Save and leave' });
+  await expect.element(saveAndLeave).toBeEnabled();
+  expect(rpc.save).toHaveBeenCalledTimes(savesBeforeLeave);
+  await saveAndLeave.click();
+  await expect.element(saveAndLeave).toHaveAttribute('aria-busy', 'true');
+  await vi.waitFor(() =>
+    expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+      data: { imageId, editSet, revision: initial.revision },
+    })
+  );
+
+  await leave.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(leave).not.toBeInTheDocument();
+  expect(history.location.pathname).toBe('/edit');
+  expect(rpc.save).toHaveBeenCalledOnce();
+  return { history, notes, editSet, saving };
+};
+
+it.each(leaveAttempts)(
+  'protects edits after canceling Save and leave that $attempt',
+  async ({ savesBeforeLeave }) => {
+    const { history, notes, editSet, saving } =
+      await cancelSaveAndLeave(savesBeforeLeave);
+    saving.resolve({
+      type: 'conflict',
+      draft: draft(2, { ...editSet, prompt: 'Other tab' }),
+    });
     await expect
       .element(page.getByRole('button', { name: 'Reload draft' }))
       .toBeEnabled();
-    await expect.element(notes).toHaveValue('Keep my edit');
+    await expect.element(notes).toHaveValue(editSet.prompt);
+    expect(history.location.pathname).toBe('/edit');
+    expect(rpc.save).toHaveBeenCalledOnce();
+  }
+);
+
+it.each(leaveAttempts)(
+  'acknowledges a late success without navigating after canceling Save and leave that $attempt',
+  async ({ savesBeforeLeave }) => {
+    const { history, notes, editSet, saving } =
+      await cancelSaveAndLeave(savesBeforeLeave);
+    saving.resolve({ type: 'saved', draft: draft(2, editSet) });
+    await expect
+      .element(page.getByTestId('draft-status'))
+      .toHaveTextContent('Saved');
+    await expect.element(notes).toHaveValue(editSet.prompt);
     expect(history.location.pathname).toBe('/edit');
     expect(rpc.save).toHaveBeenCalledOnce();
   }
@@ -3357,7 +3405,12 @@ it('starts a fresh retry for a newer conflict while the earlier fetch is pending
   await expect.element(dialog).not.toBeInTheDocument();
 
   // A newer revision becomes current independently of the old retry.
-  store.getState().markSaved(olderDraft.revision, store.getState().version);
+  const base = store.getState();
+  base.markSaved({
+    base,
+    revision: olderDraft.revision,
+    version: base.version,
+  });
   await notes.fill('Second conflict');
   await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledTimes(2));
   expect(rpc.save).toHaveBeenLastCalledWith({
