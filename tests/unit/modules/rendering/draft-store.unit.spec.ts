@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import type { Edit } from '@/modules/rendering';
 import {
@@ -55,8 +55,17 @@ describe('draft store', () => {
     const store = fresh();
     store.getState().apply(addEdit(removal('a')));
     const base = store.getState();
+    base.send({ type: 'debounce', version: base.version });
+    const write = store.getState().write;
+    assert(write);
+    base.send({ type: 'dispatch', write });
     store.getState().apply(addEdit(removal('b')));
-    store.getState().markSaved({ base, revision: 4, version: base.version });
+    base.send({
+      type: 'reply',
+      write,
+      result: 'saved',
+      draft: { revision: 4, editSet: base.editSet },
+    });
     expect(store.getState().revision).toBe(4);
     expect(store.getState().savedVersion).toBeLessThan(
       store.getState().version

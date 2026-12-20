@@ -13,13 +13,9 @@ import {
   DialogTitle,
 } from '@/platform/components/ui/dialog';
 
-import type {
-  DraftReloadFeedback,
-  EditorItem,
-  EditorRegion,
-} from './editor-types';
+import type { ComparedDraft, ReadFailure } from './draft-session';
+import type { EditorItem, EditorRegion } from './editor-types';
 import type { Edit, EditSet } from '../../domain/edit-set';
-import type { Draft } from '../../domain/render';
 
 type Labels = {
   items: ReadonlyMap<string, EditorItem>;
@@ -103,8 +99,6 @@ const Version = ({
     </section>
   );
 };
-
-export type ComparedDraft = { version: number; remote: Draft };
 
 export const DraftRecovery = ({
   ref,
@@ -219,7 +213,6 @@ export const DraftRecovery = ({
 };
 
 const reloadFailureMessages = {
-  conflict: { initial: 'saveConflict', repeated: 'saveConflict' },
   fetch: { initial: 'reloadFailed', repeated: 'retryReloadFailed' },
   apply: { initial: 'applyReloadFailed', repeated: 'retryApplyReloadFailed' },
   unexpected: {
@@ -235,7 +228,7 @@ export const DraftReloadNotice = ({
 
   ref,
 }: {
-  failure: DraftReloadFeedback;
+  failure: ReadFailure;
   loading: boolean;
   onReload: () => void;
 
@@ -243,7 +236,7 @@ export const DraftReloadNotice = ({
 }) => {
   const { t } = useTranslation(['rendering']);
 
-  const { stage, attempt, repeated, retrySuperseded } = failure;
+  const { stage, attempt, repeated } = failure;
 
   return (
     <>
@@ -253,11 +246,9 @@ export const DraftReloadNotice = ({
         role="alert"
       >
         <p>
-          {retrySuperseded
-            ? t('rendering:editor.reloadSuperseded')
-            : t(
-                `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
-              )}
+          {t(
+            `rendering:render.${reloadFailureMessages[stage][repeated ? 'repeated' : 'initial']}`
+          )}
         </p>
       </div>
       <Button

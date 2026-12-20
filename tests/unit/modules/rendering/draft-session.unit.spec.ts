@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 import {
   acknowledgeDraftSave,
@@ -74,9 +74,13 @@ describe('draft save acknowledgments', () => {
         editSet: { edits: [], prompt: '' },
         revision: 7,
       });
-      const { apply, undo, redo, markSaved } = store.getState();
+      const { apply, undo, redo, send } = store.getState();
       apply(setPrompt('A'));
       const sent = store.getState();
+      send({ type: 'debounce', version: sent.version });
+      const write = store.getState().write;
+      assert(write);
+      send({ type: 'dispatch', write });
       const changes = {
         edit: () => apply(setPrompt('B')),
         undo,
@@ -88,9 +92,14 @@ describe('draft save acknowledgments', () => {
       changes[action]();
 
       const current = store.getState();
-      markSaved({ base: sent, version: sent.version, revision: 8 });
+      const draft = { editSet: sent.editSet, revision: 8 };
+      send({ type: 'reply', write, result: 'saved', draft });
       expect(store.getState()).toEqual({
         ...current,
+        confirmed: draft,
+        head: draft,
+        dispatched: false,
+        write: null,
         revision: 8,
         savedVersion: sent.version,
       });

@@ -1,133 +1,56 @@
 import { createStore } from 'zustand/vanilla';
 
 import {
-  acknowledgeDraftSave,
-  type DraftSaveAcknowledgment,
+  type DraftEffect,
+  type DraftEvent,
+  type DraftSession,
+  initialDraftSession,
+  transitionDraft,
 } from './draft-session';
 import type { Edit, EditSet } from '../../domain/edit-set';
-import type { Draft } from '../../domain/render';
 
-const HISTORY_LIMIT = 100;
-
-export type DraftStoreState = {
-  editSet: EditSet;
-  conflict: Draft | null;
-  compare: (draft: Draft) => void;
-  /** Server revision the local edit set is based on. */
-  revision: number;
-  past: EditSet[];
-  future: EditSet[];
-  /** Increments on every local change; autosave compares it with `savedVersion`. */
-  version: number;
-  savedVersion: number;
-  loadVersion: number;
-  selectedEditId: string | null;
-  load: (draft: { editSet: EditSet; revision: number }) => void;
-  apply: (update: (editSet: EditSet) => EditSet) => void;
+export type DraftStoreState = DraftSession & {
+  send: (
+    event: DraftEvent,
+    observerFailed?: (error: unknown) => void
+  ) => DraftEffect[];
+  load: (draft: DraftSession['confirmed']) => void;
+  apply: (update: (value: EditSet) => EditSet) => void;
   undo: () => void;
   redo: () => void;
-  markSaved: (saved: DraftSaveAcknowledgment) => void;
-  select: (editId: string | null) => void;
+  select: (id: string | null) => void;
 };
-
 export type DraftStore = ReturnType<typeof createDraftStore>;
-export type DraftSnapshot = Pick<
-  DraftStoreState,
-  'version' | 'savedVersion' | 'revision'
->;
 
-export const matchesDraftSnapshot = (
-  current: DraftSnapshot,
-  snapshot: DraftSnapshot
-) =>
-  current.version === snapshot.version &&
-  current.savedVersion === snapshot.savedVersion &&
-  current.revision === snapshot.revision;
-
-/** Local draft with undo/redo; one store per editor instance. */
-export const createDraftStore = (initial: {
-  editSet: EditSet;
-  revision: number;
-}) =>
-  createStore<DraftStoreState>()((set, get) => ({
-    editSet: initial.editSet,
-    conflict: null,
-    compare: (draft) =>
-      set((state) =>
-        draft.revision > (state.conflict?.revision ?? state.revision)
-          ? { conflict: draft }
-          : state
-      ),
-    revision: initial.revision,
-    past: [],
-    future: [],
-    version: 0,
-    savedVersion: 0,
-    loadVersion: 0,
-    selectedEditId: null,
-    load: (draft) =>
-      set((state) => ({
-        editSet: draft.editSet,
-        conflict: null,
-        revision: draft.revision,
-        past: [],
-        future: [],
-        version: state.version + 1,
-        savedVersion: state.version + 1,
-        loadVersion: state.loadVersion + 1,
-        selectedEditId: draft.editSet.edits.some(
-          (e) => e.id === state.selectedEditId
-        )
-          ? state.selectedEditId
-          : null,
-      })),
-    apply: (update) => {
-      const current = get().editSet;
-      const next = update(current);
-      if (next === current) return;
-      set((state) => ({
-        editSet: next,
-        past: [...state.past, current].slice(-HISTORY_LIMIT),
-        future: [],
-        version: state.version + 1,
-      }));
-    },
-    undo: () => {
-      const { past, editSet } = get();
-      const previous = past.at(-1);
-      if (!previous) return;
-      set((state) => ({
-        editSet: previous,
-        past: past.slice(0, -1),
-        future: [editSet, ...state.future],
-        version: state.version + 1,
-      }));
-    },
-    redo: () => {
-      const { future, editSet } = get();
-      const [next, ...rest] = future;
-      if (!next) return;
-      set((state) => ({
-        editSet: next,
-        past: [...state.past, editSet],
-        future: rest,
-        version: state.version + 1,
-      }));
-    },
-    markSaved: (saved) =>
-      set((state) => {
-        const next = acknowledgeDraftSave(state, saved);
-        if (next === state) return state;
-        return {
-          ...next,
-          conflict:
-            state.conflict && state.conflict.revision > next.revision
-              ? state.conflict
-              : null,
-        };
-      }),
-    select: (editId) => set({ selectedEditId: editId }),
-  }));
+/** One session per mounted editor. Subscribers see the decision before any effect runs. */
+export const createDraftStore = (initial: DraftSession['confirmed']) =>
+  createStore<DraftStoreState>()((set, get) => {
+    const send = (
+      event: DraftEvent,
+      observerFailed?: (error: unknown) => void
+    ) => {
+      const current = get();
+      const { state, effects } = transitionDraft(current, event);
+      if (state !== current) {
+        try {
+          set(state);
+        } catch (error) {
+          if (!observerFailed || get() === current) throw error;
+          observerFailed(error);
+        }
+      }
+      return effects;
+    };
+    return {
+      ...initialDraftSession(initial),
+      send,
+      load: (draft) => send({ type: 'load', draft }),
+      apply: (update) => send({ type: 'edit', editSet: update(get().editSet) }),
+      undo: () => send({ type: 'undo' }),
+      redo: () => send({ type: 'redo' }),
+      select: (id) => send({ type: 'select', id }),
+    };
+  });
 
 // ---- Pure edit-set helpers ---------------------------------------------
 

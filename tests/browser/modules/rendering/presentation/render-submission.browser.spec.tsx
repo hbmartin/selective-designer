@@ -1091,10 +1091,12 @@ it.each(['onMutate', 'onSuccess'] as const)(
       });
     }
     const unexpected = new Error('Mutation lifecycle failed');
+    let retrying = false;
     const client = new QueryClient({
       mutationCache: new MutationCache({
         onMutate: (_variables, mutation) => {
           if (
+            retrying &&
             lifecycle === 'onMutate' &&
             mutation.options.mutationKey?.at(-1) === 'reloadConflictDraft'
           ) {
@@ -1103,6 +1105,7 @@ it.each(['onMutate', 'onSuccess'] as const)(
         },
         onSuccess: (_data, _variables, _context, mutation) => {
           if (
+            retrying &&
             lifecycle === 'onSuccess' &&
             mutation.options.mutationKey?.at(-1) === 'reloadConflictDraft'
           ) {
@@ -1125,7 +1128,7 @@ it.each(['onMutate', 'onSuccess'] as const)(
     await expect.element(retry).toBeEnabled();
     rpc.draft.mockResolvedValueOnce(latest);
     logError.mockClear();
-
+    retrying = true;
     await retry.click();
     if (lifecycle === 'onMutate') {
       await expect
@@ -2233,9 +2236,12 @@ it('caches an autosave reload that settles after removal and before passive clea
 
   await vi.waitFor(() => expect(phases).toEqual(['cache', 'passive']));
   await vi.waitFor(() => {
-    const [attempt] = client.getMutationCache().findAll({
-      mutationKey: ['rendering', 'v1', 'reloadConflictDraft'],
-    });
+    const attempt = client
+      .getMutationCache()
+      .findAll({
+        mutationKey: ['rendering', 'v1', 'reloadConflictDraft'],
+      })
+      .at(-1);
     expect(attempt?.state.data).toEqual({ type: 'superseded' });
   });
   expect(created.value.getState()).toMatchObject({
@@ -2312,9 +2318,12 @@ it('finishes a pending recovery while an ancestor Suspense fallback hides the ed
     .toBeVisible();
   reading.resolve(latest);
   await vi.waitFor(() => {
-    const [attempt] = client.getMutationCache().findAll({
-      mutationKey: ['rendering', 'v1', 'reloadConflictDraft'],
-    });
+    const attempt = client
+      .getMutationCache()
+      .findAll({
+        mutationKey: ['rendering', 'v1', 'reloadConflictDraft'],
+      })
+      .at(-1);
     expect(attempt?.state.data).toMatchObject({
       type: 'applied',
       changed: true,

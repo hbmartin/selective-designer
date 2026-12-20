@@ -24,22 +24,4 @@ export type EditorTool = 'select' | 'click' | 'lasso' | 'brush';
 
 export type FractionalPoint = { x: number; y: number };
 
-export type DraftReloadFailure = {
-  type: 'reload_failed';
-  stage: 'fetch' | 'apply' | 'unexpected';
-  revision: number;
-};
-
-export type DraftReloadOutcome =
-  | { type: 'applied'; loadVersion: number; changed: boolean }
-  | { type: 'superseded' }
-  | DraftReloadFailure;
-
-export type DraftReloadFeedback = Omit<DraftReloadFailure, 'stage'> & {
-  stage: DraftReloadFailure['stage'] | 'conflict';
-  attempt: number;
-  repeated: boolean;
-  retrySuperseded?: true;
-};
-
 export const ITEM_DRAG_TYPE = 'application/x-selective-designer-item';
