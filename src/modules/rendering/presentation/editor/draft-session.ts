@@ -210,6 +210,12 @@ const sameContents = (a: EditSet, b: EditSet) => {
 
 const newest = (left: Contents, right: Contents) =>
   left.revision > right.revision ? left : right;
+
+// Another blocker can keep this editor mounted. Discard suppresses writes,
+// but an existing comparison must still track the latest saved version.
+const pausedAfterDiscard = (s: DraftSession, head: Contents) =>
+  next({ ...s, head, conflict: s.conflict ? head : null });
+
 export const canDebounce = (s: DraftSession) =>
   s.savedVersion !== s.version &&
   !s.issue &&
@@ -370,7 +376,8 @@ const receive = (
   const head = newest(s.head, draft);
   const state = { ...s, head, write: null, dispatched: false, queued: false };
   const discarded = s.issue?.type === 'discarded';
-  if (discarded && result === 'conflict') return next(state);
+  if (discarded && result === 'conflict')
+    return pausedAfterDiscard(state, head);
   const same = result === 'saved' || sameContents(draft.editSet, write.editSet);
   const version = same ? write.version : recoveredVersion(s, draft);
   if (version === undefined) return reconcile(state, head);
@@ -469,8 +476,8 @@ export const transitionDraft = (
     case 'head': {
       if (event.draft.revision <= s.head.revision) return next(s);
       const head = event.draft;
-      if (s.write || s.read || s.issue?.type === 'discarded')
-        return next({ ...s, head });
+      if (s.issue?.type === 'discarded') return pausedAfterDiscard(s, head);
+      if (s.write || s.read) return next({ ...s, head });
       return reconcile(s, head);
     }
     case 'resolve': {
@@ -509,13 +516,16 @@ export const transitionDraft = (
         return diverged({ ...s, read: null }, s.head);
       return next(cancel(s));
     case 'discard':
-      return next({
-        ...cancel(s),
-        issue: { type: 'discarded' },
-        queued: false,
-        write: s.dispatched ? s.write : null,
-        read: null,
-      });
+      return pausedAfterDiscard(
+        {
+          ...cancel(s),
+          issue: { type: 'discarded' },
+          queued: false,
+          write: s.dispatched ? s.write : null,
+          read: null,
+        },
+        s.head
+      );
     case 'debounce':
       return event.version === s.version && canDebounce(s) ? save(s) : next(s);
     case 'retry':
