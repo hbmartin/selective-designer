@@ -149,6 +149,35 @@ const session = () => {
 };
 
 describe('draft session decisions', () => {
+  it('finishes a joined leave once when the save completes before recovery', () => {
+    const { get, send, edit, debounce, dispatch } = session();
+    send({ type: 'request', intent: { type: 'review' } });
+    const review = get().review;
+    assert(review);
+    send({ type: 'cancel' });
+    edit('A');
+    debounce();
+    const write = dispatch();
+    send({ type: 'rejected', review });
+    const read = get().read;
+    assert(read);
+    const id = Symbol();
+    send({ type: 'request', intent: { type: 'leave', id } });
+    expect(
+      send({ type: 'reply', write, result: 'saved', draft: draft(8, 'A') })
+    ).toEqual([]);
+    expect(get().permitLeave).toBeNull();
+    expect(
+      send({ type: 'readDone', read, draft: draft(7, 'original') })
+    ).toEqual([]);
+    expect(get()).toMatchObject({
+      permitLeave: id,
+      intent: null,
+      revision: 8,
+      savedVersion: 1,
+    });
+  });
+
   it.each([
     { intent: { type: 'review' }, outcome: 'success' },
     { intent: { type: 'review' }, outcome: 'failure' },

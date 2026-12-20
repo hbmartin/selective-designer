@@ -30,6 +30,7 @@ export const DraftNavigationGuard = ({
   cancel,
   focusRecovery,
   isSaving,
+  checking,
 }: {
   store: DraftStore;
   imageId: ImageId;
@@ -39,6 +40,7 @@ export const DraftNavigationGuard = ({
   cancel: () => void;
   focusRecovery: () => void;
   isSaving: boolean;
+  checking: boolean;
 }) => {
   const { t } = useTranslation(['rendering']);
   const decision = useRef<LeaveDecision | null>(null);
@@ -145,6 +147,7 @@ export const DraftNavigationGuard = ({
           </DialogDescription>
         </DialogHeader>
         {isSaving && <p>{t('rendering:editor.leaveSaving')}</p>}
+        {checking && <p role="status">{t('rendering:render.refreshing')}</p>}
         {errorMessage && (
           <p className="text-destructive-text" role="alert">
             {errorMessage}
@@ -164,7 +167,11 @@ export const DraftNavigationGuard = ({
           >
             {t('rendering:editor.leaveDiscard')}
           </Button>
-          <Button loading={isPending} onClick={saveAndLeave}>
+          <Button
+            focusableWhenDisabled
+            loading={isPending}
+            onClick={saveAndLeave}
+          >
             {t('rendering:editor.leaveSave')}
           </Button>
         </DialogFooter>

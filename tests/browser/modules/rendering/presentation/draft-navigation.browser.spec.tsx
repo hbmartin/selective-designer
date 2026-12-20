@@ -12,10 +12,14 @@ import { type Draft } from '@/modules/rendering';
 
 import {
   compare,
+  confirm,
+  dialog,
   draft,
   imageId,
   initial,
   mountEditor,
+  openRender,
+  promptField,
   rpc,
 } from './rendering-editor.fixture';
 
@@ -24,6 +28,61 @@ vi.mock('@/modules/auth/client', () => ({ useCurrentScopeKey: () => 'owner' }));
 vi.mock(
   '@/modules/rendering/server',
   async () => (await import('./rendering-rpc.fixture')).server
+);
+
+it.each(['save', 'cancel', 'fail'] as const)(
+  'waits for pending recovery before deciding Save and leave (%s)',
+  async (outcome) => {
+    const { history } = await mountEditor({ guardNavigation: true });
+    if (!history) throw new Error('Expected a routed editor');
+    const submission = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+    const refresh = Promise.withResolvers<Draft>();
+    onTestFinished(() => {
+      submission.resolve({ type: 'draft_out_of_date' });
+      refresh.resolve(initial);
+    });
+    rpc.single.mockReturnValueOnce(submission.promise);
+    rpc.draft.mockReturnValueOnce(refresh.promise);
+    await openRender.click();
+    await confirm.click();
+    await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await promptField.fill('Local');
+    submission.resolve({ type: 'draft_out_of_date' });
+    const checking = 'Checking the latest saved draft…';
+    await expect.element(page.getByText(checking)).toBeVisible();
+    history.push('/outside');
+    const leave = page.getByRole('dialog', {
+      name: 'You have unsaved changes',
+    });
+    await leave.getByRole('button', { name: 'Save and leave' }).click();
+    await expect.element(leave.getByRole('status')).toHaveTextContent(checking);
+    await expect.element(leave.getByRole('alert')).not.toBeInTheDocument();
+    expect(rpc.save).not.toHaveBeenCalled();
+    if (outcome === 'fail') {
+      refresh.reject(new TypeError('Offline'));
+      await expect
+        .element(leave.getByRole('alert'))
+        .toHaveTextContent(
+          'Could not recover the latest draft. Keep editing to review and reload it.'
+        );
+      expect(rpc.save).not.toHaveBeenCalled();
+      expect(history.location.pathname).toBe('/edit');
+      return;
+    }
+    if (outcome === 'cancel')
+      await leave.getByRole('button', { name: 'Keep editing' }).click();
+    refresh.resolve(initial);
+    await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce(), {
+      timeout: 3000,
+    });
+    await expect.element(leave).not.toBeInTheDocument();
+    await vi.waitFor(() =>
+      expect(history.location.pathname).toBe(
+        outcome === 'save' ? '/outside' : '/edit'
+      )
+    );
+  }
 );
 
 it('keeps autosave active when adding and removing the base image search parameter', async () => {
