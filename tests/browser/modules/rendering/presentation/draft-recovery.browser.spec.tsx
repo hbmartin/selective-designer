@@ -431,6 +431,44 @@ it('explains paused autosave and focuses the comparison after reload reveals a c
   expect(rpc.save).not.toHaveBeenCalled();
 });
 
+it('saves an edit deferred offline after reconnecting and reloading an unchanged draft', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  const submitting = Promise.withResolvers<{ type: 'draft_out_of_date' }>();
+  onTestFinished(() => submitting.resolve({ type: 'draft_out_of_date' }));
+  rpc.single.mockReturnValueOnce(submitting.promise);
+  const status = page.getByTestId('draft-status');
+  await mountEditor();
+  await openRender.click();
+  await confirm.click();
+  await vi.waitFor(() => expect(rpc.single).toHaveBeenCalledOnce());
+  await dialog.getByRole('button', { name: 'Close' }).click();
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    onlineManager.setOnline(false);
+    await promptField.fill('Local');
+    await expect.element(status).toHaveTextContent('Unsaved changes');
+    await vi.advanceTimersByTimeAsync(800);
+  } finally {
+    vi.useRealTimers();
+  }
+  submitting.resolve({ type: 'draft_out_of_date' });
+  await expect.element(retryRead).toBeVisible();
+  onlineManager.setOnline(true);
+  expect(rpc.save).not.toHaveBeenCalled();
+
+  await retryRead.click();
+  await expect.element(status).toHaveTextContent('Saved');
+  expect(rpc.save).toHaveBeenCalledExactlyOnceWith({
+    data: {
+      imageId,
+      revision: 1,
+      editSet: { ...initial.editSet, prompt: 'Local' },
+    },
+  });
+});
+
 it('only replaces a reviewed revision and treats a third write as a new comparison', async () => {
   await mountEditor();
   rpc.save
