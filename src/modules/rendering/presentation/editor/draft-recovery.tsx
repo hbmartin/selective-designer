@@ -109,6 +109,10 @@ export const DraftRecovery = ({
   regions,
   busy,
   failed,
+  checking,
+  failure,
+  retryReadAction,
+  cancelChoice,
   acceptSaved,
   saveMineAction,
 }: Labels &
@@ -117,12 +121,21 @@ export const DraftRecovery = ({
     local: EditSet;
     busy: boolean;
     failed: boolean;
+    checking: boolean;
+    failure: ReadFailure | null;
+    retryReadAction: () => void;
+    cancelChoice: () => void;
     acceptSaved: (comparison: ComparedDraft) => void;
     saveMineAction: (comparison: ComparedDraft) => Promise<void>;
   }) => {
   const { t } = useTranslation(['rendering']);
   const [opened, setOpened] = useState<ComparedDraft | null>(null);
   const comparison = { version, remote };
+  const close = () => {
+    cancelChoice();
+    setOpened(null);
+  };
+  const blocked = busy || checking || !!failure;
   const stay = useRef<HTMLButtonElement>(null);
   const changed =
     opened &&
@@ -141,7 +154,7 @@ export const DraftRecovery = ({
       <Dialog
         open={!!opened}
         onOpenChange={(open) => {
-          if (!open) setOpened(null);
+          if (!open) close();
         }}
       >
         <DialogContent
@@ -155,10 +168,21 @@ export const DraftRecovery = ({
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="space-y-3 overflow-y-auto">
-            {failed && !busy && (
-              <p role="alert" className="text-destructive-text">
-                {t('rendering:editor.saveFailed')}
-              </p>
+            {failure ? (
+              <DraftReloadNotice
+                failure={failure}
+                loading={checking}
+                onReload={retryReadAction}
+              />
+            ) : checking ? (
+              <p role="status">{t('rendering:render.refreshing')}</p>
+            ) : (
+              failed &&
+              !busy && (
+                <p role="alert" className="text-destructive-text">
+                  {t('rendering:editor.saveFailed')}
+                </p>
+              )
             )}
             {changed && (
               <p
@@ -189,18 +213,19 @@ export const DraftRecovery = ({
             </div>
           </DialogBody>
           <DialogFooter key={`${version}-${remote.revision}`}>
-            <Button ref={stay} variant="ghost" onClick={() => setOpened(null)}>
+            <Button ref={stay} variant="ghost" onClick={close}>
               {t('rendering:editor.leaveStay')}
             </Button>
             <Button
               variant="secondary"
-              disabled={busy}
+              disabled={blocked}
               onClick={() => acceptSaved(comparison)}
             >
               {t('rendering:editor.useSaved')}
             </Button>
             <Button
               loading={busy}
+              disabled={blocked}
               onClick={() => void saveMineAction(comparison)}
             >
               {t('rendering:editor.saveMine')}

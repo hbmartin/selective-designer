@@ -577,6 +577,10 @@ const EditorBody = (
               regions={regions}
               busy={session.isSaving}
               failed={session.hasFailedSave}
+              checking={session.refreshStatus === 'checking'}
+              failure={session.failure}
+              retryReadAction={session.retryReadAction}
+              cancelChoice={session.cancel}
               acceptSaved={session.acceptSaved}
               saveMineAction={session.saveMineAction}
             />

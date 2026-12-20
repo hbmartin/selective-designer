@@ -54,7 +54,7 @@ export type ReadRequest = {
   revision: number;
   version: number;
   loadVersion: number;
-  trigger: 'submission' | 'retry';
+  trigger: 'submission' | 'retry' | 'verifySaved';
 };
 export type WriteRequest = {
   revision: number;
@@ -86,7 +86,8 @@ export type DraftSession = {
   write: WriteRequest | null;
   dispatched: boolean;
   queued: boolean;
-  unconfirmed: ReadonlyMap<string, number>;
+  // Only the next revision after a dispatched write can confirm its contents.
+  unconfirmed: { base: number; versions: ReadonlyMap<string, number> } | null;
   issue: SaveIssue | null;
   read: ReadRequest | null;
   failure: ReadFailure | null;
@@ -110,7 +111,7 @@ export const initialDraftSession = (draft: Contents): DraftSession => ({
   write: null,
   dispatched: false,
   queued: false,
-  unconfirmed: new Map(),
+  unconfirmed: null,
   issue: null,
   read: null,
   failure: null,
@@ -247,12 +248,33 @@ const diverged = (s: DraftSession, head: Contents) =>
     ...cancel(s),
     head,
     conflict: head,
+    unconfirmed: s.unconfirmed?.base === head.revision ? s.unconfirmed : null,
     queued: false,
     issue: null,
     failure: null,
   });
 
-const reconcile = (s: DraftSession, head: Contents): Decision => {
+const recordAttempt = (s: DraftSession, write: WriteRequest) => {
+  if (!s.dispatched) return s.unconfirmed;
+  const versions = new Map(
+    s.unconfirmed?.base === write.revision ? s.unconfirmed.versions : undefined
+  );
+  const key = fingerprint(write.editSet);
+  if (key !== undefined) versions.set(key, write.version);
+  return { base: write.revision, versions };
+};
+
+const recoveredVersion = (s: DraftSession, draft: Contents) => {
+  if (!s.unconfirmed || draft.revision !== s.unconfirmed.base + 1) return;
+  const key = fingerprint(draft.editSet);
+  if (key !== undefined) return s.unconfirmed.versions.get(key);
+};
+
+const reconcile = (
+  s: DraftSession,
+  head: Contents,
+  resume = s.queued
+): Decision => {
   if (head.revision <= s.revision) return next(s);
   if (s.version === s.savedVersion)
     return next(
@@ -260,19 +282,24 @@ const reconcile = (s: DraftSession, head: Contents): Decision => {
       { type: 'adopt', draft: head },
       { type: 'notice', reason: 'changed' }
     );
-  if (sameContents(s.editSet, head.editSet))
-    return finish({
-      ...s,
-      revision: head.revision,
-      confirmed: head,
-      head,
-      savedVersion: s.version,
-      issue: null,
-      conflict: null,
-      unconfirmed: new Map(),
-      failure: null,
-    });
-  return diverged(s, head);
+  const version = sameContents(s.editSet, head.editSet)
+    ? s.version
+    : recoveredVersion(s, head);
+  if (version === undefined) return diverged(s, head);
+  const acknowledged = {
+    ...s,
+    revision: head.revision,
+    confirmed: head,
+    head,
+    savedVersion: version,
+    queued: false,
+    issue: null,
+    conflict: null,
+    unconfirmed: null,
+    failure: null,
+  };
+  if (version === s.version) return finish(acknowledged);
+  return resume || s.intent ? save(acknowledged) : next(acknowledged);
 };
 
 const save = (
@@ -282,7 +309,8 @@ const save = (
 ): Decision => {
   if (s.read || s.failure || (s.conflict && !replace)) return next(cancel(s));
   if (s.write) return next({ ...s, queued: s.version !== s.write.version });
-  if (!replace && s.head.revision > s.revision) return reconcile(s, s.head);
+  if (!replace && s.head.revision > s.revision)
+    return reconcile(s, s.head, true);
   if (s.version === s.savedVersion) return finish(s);
   const write: WriteRequest = {
     version: s.version,
@@ -304,14 +332,14 @@ const failWrite = (
 ): Decision => {
   if (s.write !== event.write) return next(s);
   const released = { ...s, write: null, dispatched: false, queued: false };
-  const unconfirmed = new Map(s.unconfirmed);
-  if (s.dispatched) {
-    const key = fingerprint(event.write.editSet);
-    if (key !== undefined) unconfirmed.set(key, event.write.version);
-  }
-  const state = { ...released, unconfirmed };
+  const state = { ...released, unconfirmed: recordAttempt(s, event.write) };
   if (s.issue?.type === 'discarded') return next(state);
-  if (s.head.revision > event.write.revision) return reconcile(state, s.head);
+  if (s.head.revision > event.write.revision)
+    return reconcile(
+      state,
+      s.head,
+      s.queued || s.version === event.write.version
+    );
   if (s.version !== event.write.version) {
     if (s.queued || s.intent) return save(state);
     return next(state);
@@ -343,17 +371,8 @@ const receive = (
   const state = { ...s, head, write: null, dispatched: false, queued: false };
   const discarded = s.issue?.type === 'discarded';
   if (discarded && result === 'conflict') return next(state);
-  const key = fingerprint(draft.editSet);
-  const same =
-    result === 'saved' ||
-    (key !== undefined && key === fingerprint(write.editSet));
-  const version = same
-    ? write.version
-    : key !== undefined &&
-        draft.revision === write.revision + 1 &&
-        !write.replace
-      ? s.unconfirmed.get(key)
-      : undefined;
+  const same = result === 'saved' || sameContents(draft.editSet, write.editSet);
+  const version = same ? write.version : recoveredVersion(s, draft);
   if (version === undefined) return reconcile(state, head);
   const progress = acknowledgeDraftSave(state, {
     base: { revision: state.revision, loadVersion: write.loadVersion },
@@ -364,7 +383,7 @@ const receive = (
     ...state,
     ...progress,
     confirmed: draft,
-    unconfirmed: new Map<string, number>(),
+    unconfirmed: null,
     conflict: null,
   };
   if (discarded) return next(acknowledged);
@@ -393,6 +412,13 @@ const readDone = (s: DraftSession, read: ReadRequest, draft: Contents) => {
   const head = newest(s.head, draft);
   const settled = { ...s, head, read: null, failure: null };
   if (s.write) return next(settled);
+  if (
+    read.trigger === 'verifySaved' &&
+    s.conflict?.revision === head.revision &&
+    s.version === read.version &&
+    s.loadVersion === read.loadVersion
+  )
+    return next({ ...s, head }, { type: 'adopt', draft: head, read });
   if (s.loadVersion !== read.loadVersion || s.revision !== read.revision)
     return reconcile(settled, head);
   if (s.review && read.trigger === 'submission' && head.revision <= s.revision)
@@ -451,14 +477,25 @@ export const transitionDraft = (
       if (
         s.write ||
         s.read ||
+        s.failure ||
         s.version !== event.version ||
         s.conflict !== event.remote ||
         s.head.revision !== event.remote.revision
       )
         return next(s);
-      return event.choice === 'mine'
-        ? save(s, true)
-        : next(s, { type: 'adopt', draft: event.remote });
+      if (event.choice === 'mine') return save(s, true);
+      if (s.unconfirmed?.base !== event.remote.revision)
+        return next(s, { type: 'adopt', draft: event.remote });
+      // Choosing the saved side withdraws permission to rebase newer edits
+      // on a lost write. Retain the uncertain base until it is verified, even
+      // across a failed read. A different saved version requires a new choice.
+      return beginRead(
+        {
+          ...s,
+          unconfirmed: { base: event.remote.revision, versions: new Map() },
+        },
+        'verifySaved'
+      );
     }
     case 'request':
       if (
@@ -468,6 +505,8 @@ export const transitionDraft = (
         return next(s);
       return save({ ...cancel(s), intent: event.intent, issue: null });
     case 'cancel':
+      if (s.read?.trigger === 'verifySaved')
+        return diverged({ ...s, read: null }, s.head);
       return next(cancel(s));
     case 'discard':
       return next({
@@ -483,7 +522,8 @@ export const transitionDraft = (
       return save({ ...s, issue: null });
     case 'disconnect': {
       if (!s.intent) return next(s);
-      const state = { ...s, intent: null, permitLeave: null, queued: false };
+      // Losing the requested action does not cancel an edit whose timer already fired.
+      const state = { ...s, intent: null, permitLeave: null };
       return s.intent.type === 'review'
         ? next(state, { type: 'notice', reason: 'connectionLost' })
         : next(state);
