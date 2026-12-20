@@ -1,6 +1,6 @@
 import { onlineManager } from '@tanstack/react-query';
 import { okValue } from '@tests/support/result';
-import { page } from '@tests/utils';
+import { page, setupUser } from '@tests/utils';
 import { toast } from 'sonner';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
@@ -330,6 +330,107 @@ it.each(['background', 'Retry save', 'Render'] as const)(
   }
 );
 
+it('keeps a changed revision visible above the actions in a scrolled phone comparison', async () => {
+  const { innerWidth, innerHeight } = window;
+  onTestFinished(() => page.viewport(innerWidth, innerHeight));
+  await page.viewport(390, 640);
+  await mountEditor();
+  const long = 'Check every surface in the room. '.repeat(42);
+  rpc.save
+    .mockResolvedValueOnce({
+      type: 'conflict',
+      draft: draft(2, { ...initial.editSet, prompt: 'Saved ' + long }),
+    })
+    .mockResolvedValueOnce({
+      type: 'conflict',
+      draft: draft(3, { ...initial.editSet, prompt: 'Changed ' + long }),
+    });
+  await promptField.fill('Local ' + long);
+  await openRender.click();
+  await compare.click();
+  const body = comparison.element().querySelector('[data-slot="dialog-body"]');
+  if (!body) throw new Error('Missing scroll area');
+  body.scrollTop = body.scrollHeight;
+  expect(body.scrollTop).toBeGreaterThan(0);
+  await mine.click();
+  const warning = comparison.getByRole('alert');
+  await expect
+    .element(warning)
+    .toHaveTextContent(
+      'The draft changed again. Review the updated versions before choosing.'
+    );
+  await expect
+    .element(comparison.getByRole('button', { name: 'Keep editing' }))
+    .toHaveFocus();
+  await expect.element(mine).toBeDisabled();
+  await expect.element(theirs).toBeDisabled();
+  const acknowledge = comparison.getByRole('button', {
+    name: 'I’ve reviewed the changes',
+  });
+  await expect.element(acknowledge).toBeVisible();
+  body.scrollTop = body.scrollHeight;
+  const bounds = warning.element().getBoundingClientRect();
+  expect(bounds.top).toBeGreaterThanOrEqual(0);
+  expect(bounds.bottom).toBeLessThanOrEqual(window.innerHeight);
+  expect(comparison.element().scrollWidth).toBeLessThanOrEqual(
+    comparison.element().clientWidth
+  );
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+  await acknowledge.click();
+  await expect.element(mine).toBeEnabled();
+  expect(rpc.save).toHaveBeenCalledTimes(2);
+});
+
+it('keeps focus through a delayed keyboard replacement and returns it to Move', async () => {
+  await mountEditor();
+  const saved = {
+    type: 'saved' as const,
+    draft: draft(3, { ...initial.editSet, prompt: 'Local' }),
+  };
+  const reply = Promise.withResolvers<typeof saved>();
+  onTestFinished(() => reply.resolve(saved));
+  rpc.save
+    .mockResolvedValueOnce({ type: 'conflict', draft: remote })
+    .mockReturnValueOnce(reply.promise);
+  await promptField.fill('Local');
+  await openRender.click();
+  await compare.click();
+  mine.element().focus();
+  await setupUser().keyboard('{Enter}');
+  await expect.element(mine).toHaveAttribute('aria-busy', 'true');
+  await expect.element(mine).toHaveFocus();
+  reply.resolve(saved);
+  await expect.element(comparison).not.toBeInTheDocument();
+  await expect.element(move).toHaveFocus();
+});
+
+it('explains paused autosave and focuses the comparison after reload reveals a conflict', async () => {
+  const wasOnline = onlineManager.isOnline();
+  onTestFinished(() => onlineManager.setOnline(wasOnline));
+  await mountEditor();
+  rpc.single.mockResolvedValueOnce({ type: 'draft_out_of_date' });
+  rpc.draft
+    .mockRejectedValueOnce(new TypeError('Offline'))
+    .mockResolvedValueOnce(remote);
+  await openRender.click();
+  await confirm.click();
+  await expect.element(retryRead).toBeVisible();
+  await promptField.fill('Local');
+  onlineManager.setOnline(false);
+  onlineManager.setOnline(true);
+  await expect
+    .element(
+      page.getByText(
+        'Autosave is paused. New edits stay in this tab until you reload the draft.'
+      )
+    )
+    .toBeVisible();
+  await retryRead.click();
+  await expect.element(compare).toHaveFocus();
+  await expect.element(promptField).toHaveValue('Local');
+  expect(rpc.save).not.toHaveBeenCalled();
+});
+
 it('only replaces a reviewed revision and treats a third write as a new comparison', async () => {
   await mountEditor();
   rpc.save
@@ -352,6 +453,9 @@ it('only replaces a reviewed revision and treats a third write as a new comparis
       'The draft changed again. Review the updated versions before choosing.'
     );
   expect(rpc.save).toHaveBeenCalledTimes(2);
+  await comparison
+    .getByRole('button', { name: 'I’ve reviewed the changes' })
+    .click();
   await mine.click();
   await expect.element(comparison).not.toBeInTheDocument();
   await expect.element(move).toHaveFocus();

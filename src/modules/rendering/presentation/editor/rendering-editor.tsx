@@ -363,9 +363,15 @@ const EditorBody = (
   const moveTool = useRef<HTMLButtonElement>(null);
   const toolBar = useRef<HTMLDivElement>(null);
   const selectionControls = useRef<HTMLDivElement>(null);
+  const renderButton = useRef<HTMLButtonElement>(null);
+  const transientActionRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
+    enabled: !renderOpen,
+    findReplacement: () => conflictButton.current ?? renderButton.current,
+  });
   const comparisonRef = useFocusAfterRemoval<HTMLDivElement>(moveTool);
   const reloadButtonRef = useFocusAfterRemoval<HTMLButtonElement>(moveTool, {
     enabled: !renderOpen,
+    findReplacement: () => conflictButton.current,
   });
   const itemsHeading = useRef<HTMLHeadingElement>(null);
   const retryItemsRef = useFocusAfterRemoval<HTMLButtonElement>(itemsHeading, {
@@ -489,6 +495,7 @@ const EditorBody = (
           cancel={session.cancel}
           focusRecovery={() => conflictButton.current?.focus()}
           isSaving={session.isSaving}
+          checking={session.refreshStatus === 'checking'}
         />
       )}
       <div className="flex min-w-0 flex-col gap-2">
@@ -557,6 +564,8 @@ const EditorBody = (
           </span>
           {session.hasFailedSave && !conflict && !session.failure && (
             <Button
+              ref={transientActionRef}
+              focusableWhenDisabled
               size="sm"
               variant="secondary"
               loading={session.isSaving}
@@ -958,6 +967,8 @@ const EditorBody = (
 
         <div className="flex flex-col gap-1">
           <Button
+            ref={renderButton}
+            focusableWhenDisabled={editSet.edits.length > 0}
             disabled={
               editSet.edits.length === 0 ||
               !!conflict ||
@@ -972,7 +983,11 @@ const EditorBody = (
               : t('rendering:render.open')}
           </Button>
           {session.preparing && (
-            <Button variant="secondary" onClick={session.cancel}>
+            <Button
+              ref={transientActionRef}
+              variant="secondary"
+              onClick={session.cancel}
+            >
               {t('rendering:render.cancelReview')}
             </Button>
           )}

@@ -1,7 +1,9 @@
-import { type Ref, useRef, useState } from 'react';
+import { type Ref, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isDeepEqual } from 'remeda';
 import { match } from 'ts-pattern';
+
+import { useFocusAfterRemoval } from '@/platform/hooks/use-focus-after-removal';
 
 import { Button } from '@/platform/components/ui/button';
 import {
@@ -148,11 +150,15 @@ export const DraftRecovery = ({
     cancelChoice();
     setOpened(null);
   };
-  const blocked = busy || checking || !!failure;
   const stay = useRef<HTMLButtonElement>(null);
+  const retry = useFocusAfterRemoval<HTMLButtonElement>(stay);
   const changed =
-    opened &&
+    !!opened &&
     (version !== opened.version || remote.revision !== opened.remote.revision);
+  const blocked = busy || checking || !!failure || changed;
+  useLayoutEffect(() => {
+    if (changed) stay.current?.focus({ preventScroll: true });
+  }, [changed, version, remote.revision]);
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-status-warning p-3 text-sm text-status-warning-foreground">
       <p role="alert">{t('rendering:editor.pausedConflict')}</p>
@@ -172,7 +178,7 @@ export const DraftRecovery = ({
       >
         <DialogContent
           initialFocus={stay}
-          className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-2xl"
+          className="grid-rows-[auto_minmax(0,1fr)_auto] gap-3 p-4 sm:max-w-2xl sm:p-6"
         >
           <DialogHeader>
             <DialogTitle>{t('rendering:editor.reviewChanges')}</DialogTitle>
@@ -180,9 +186,13 @@ export const DraftRecovery = ({
               {t('rendering:editor.replaceWarning')}
             </DialogDescription>
           </DialogHeader>
-          <DialogBody className="space-y-3 overflow-y-auto">
+          <DialogBody
+            key={`${version}-${remote.revision}`}
+            className="space-y-3 overflow-y-auto"
+          >
             {failure ? (
               <DraftReloadNotice
+                ref={retry}
                 failure={failure}
                 loading={checking}
                 onReload={retryReadAction}
@@ -196,15 +206,6 @@ export const DraftRecovery = ({
                   {t('rendering:editor.saveFailed')}
                 </p>
               )
-            )}
-            {changed && (
-              <p
-                key={remote.revision}
-                role="alert"
-                className="text-sm font-medium"
-              >
-                {t('rendering:editor.comparisonChanged')}
-              </p>
             )}
             <div className="grid gap-3 sm:grid-cols-2">
               <Version
@@ -225,25 +226,50 @@ export const DraftRecovery = ({
               />
             </div>
           </DialogBody>
-          <DialogFooter key={`${version}-${remote.revision}`}>
-            <Button ref={stay} variant="ghost" onClick={close}>
-              {t('rendering:editor.leaveStay')}
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={blocked}
-              onClick={() => acceptSaved(comparison)}
-            >
-              {t('rendering:editor.useSaved')}
-            </Button>
-            <Button
-              loading={busy}
-              disabled={blocked}
-              onClick={() => void saveMineAction(comparison)}
-            >
-              {t('rendering:editor.saveMine')}
-            </Button>
-          </DialogFooter>
+          <div className="space-y-3">
+            {changed && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-status-warning p-2 text-status-warning-foreground">
+                <p
+                  key={`${version}-${remote.revision}`}
+                  role="alert"
+                  className="min-w-40 flex-1 font-medium"
+                >
+                  {t('rendering:editor.comparisonChanged')}
+                </p>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setOpened(comparison);
+                    stay.current?.focus();
+                  }}
+                >
+                  {t('rendering:editor.confirmComparison')}
+                </Button>
+              </div>
+            )}
+            <DialogFooter>
+              <Button ref={stay} variant="ghost" onClick={close}>
+                {t('rendering:editor.leaveStay')}
+              </Button>
+              <Button
+                variant="secondary"
+                focusableWhenDisabled={checking}
+                disabled={blocked}
+                onClick={() => acceptSaved(comparison)}
+              >
+                {t('rendering:editor.useSaved')}
+              </Button>
+              <Button
+                focusableWhenDisabled={busy}
+                loading={busy}
+                disabled={blocked}
+                onClick={() => void saveMineAction(comparison)}
+              >
+                {t('rendering:editor.saveMine')}
+              </Button>
+            </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
@@ -289,6 +315,7 @@ export const DraftReloadNotice = ({
           )}
         </p>
       </div>
+      <p>{t('rendering:editor.pausedReload')}</p>
       <Button
         ref={ref}
         size="sm"

@@ -347,7 +347,7 @@ export const useDraftSession = (
         if (latest.intent?.type === 'leave' && latest.intent.id === id) return;
         if (latest.conflict) finish('conflict');
         else if (!canReachServer()) finish('offline');
-        else if (latest.failure || latest.read) finish('reload_failed');
+        else if (latest.failure) finish('reload_failed');
         else if (latest.issue?.type === 'failed') finish('save_failed');
         else finish(latest.permitLeave === id ? 'ready' : 'draft_changed');
       };

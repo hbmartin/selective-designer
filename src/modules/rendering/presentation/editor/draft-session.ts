@@ -313,6 +313,8 @@ const save = (
   replace = false,
   reconnect = false
 ): Decision => {
+  // The blocker can still withdraw this request while the refresh is in flight.
+  if (s.read && s.intent?.type === 'leave' && !s.conflict) return next(s);
   if (s.read || s.failure || (s.conflict && !replace)) return next(cancel(s));
   if (s.write) return next({ ...s, queued: s.version !== s.write.version });
   if (!replace && s.head.revision > s.revision)
@@ -419,6 +421,7 @@ const readDone = (s: DraftSession, read: ReadRequest, draft: Contents) => {
   const head = newest(s.head, draft);
   const settled = { ...s, head, read: null, failure: null };
   if (s.write) return next(settled);
+  if (s.intent?.type === 'leave') return save(settled);
   if (
     read.trigger === 'verifySaved' &&
     s.conflict?.revision === head.revision &&
@@ -434,6 +437,54 @@ const readDone = (s: DraftSession, read: ReadRequest, draft: Contents) => {
     return reconcile(settled, head);
   // The binding applies a clean load synchronously and can still report an apply failure.
   return next({ ...s, head }, { type: 'adopt', draft: head, read });
+};
+
+const readFailed = (
+  s: DraftSession,
+  event: Extract<DraftEvent, { type: 'readFailed' }>
+): Decision => {
+  if (s.read !== event.read) return next(s);
+  const settled = { ...s, read: null };
+  if (s.write) return next(settled);
+  if (
+    s.revision !== event.read.revision ||
+    s.loadVersion !== event.read.loadVersion
+  )
+    return s.intent?.type === 'leave' ? save(settled) : next(settled);
+  const failure = {
+    stage: event.stage,
+    attempt: (s.failure?.attempt ?? 0) + 1,
+    repeated: s.failure?.stage === event.stage,
+  };
+  return next({ ...settled, intent: null, failure });
+};
+
+const resolveComparison = (
+  s: DraftSession,
+  event: Extract<DraftEvent, { type: 'resolve' }>
+): Decision => {
+  if (
+    s.write ||
+    s.read ||
+    s.failure ||
+    s.version !== event.version ||
+    s.conflict !== event.remote ||
+    s.head.revision !== event.remote.revision
+  )
+    return next(s);
+  if (event.choice === 'mine') return save(s, true);
+  if (s.unconfirmed?.base !== event.remote.revision)
+    return next(s, { type: 'adopt', draft: event.remote });
+  // Choosing the saved side withdraws permission to rebase newer edits
+  // on a lost write. Retain the uncertain base until it is verified, even
+  // across a failed read. A different saved version requires a new choice.
+  return beginRead(
+    {
+      ...s,
+      unconfirmed: { base: event.remote.revision, versions: new Map() },
+    },
+    'verifySaved'
+  );
 };
 
 /** All document and ordering decisions are synchronous. Effects are executed after publication. */
@@ -480,30 +531,8 @@ export const transitionDraft = (
       if (s.write || s.read) return next({ ...s, head });
       return reconcile(s, head);
     }
-    case 'resolve': {
-      if (
-        s.write ||
-        s.read ||
-        s.failure ||
-        s.version !== event.version ||
-        s.conflict !== event.remote ||
-        s.head.revision !== event.remote.revision
-      )
-        return next(s);
-      if (event.choice === 'mine') return save(s, true);
-      if (s.unconfirmed?.base !== event.remote.revision)
-        return next(s, { type: 'adopt', draft: event.remote });
-      // Choosing the saved side withdraws permission to rebase newer edits
-      // on a lost write. Retain the uncertain base until it is verified, even
-      // across a failed read. A different saved version requires a new choice.
-      return beginRead(
-        {
-          ...s,
-          unconfirmed: { base: event.remote.revision, versions: new Map() },
-        },
-        'verifySaved'
-      );
-    }
+    case 'resolve':
+      return resolveComparison(s, event);
     case 'request':
       if (
         event.intent.type === 'review' &&
@@ -561,21 +590,8 @@ export const transitionDraft = (
       return s.failure ? beginRead(s, 'retry') : next(s);
     case 'readDone':
       return readDone(s, event.read, event.draft);
-    case 'readFailed': {
-      if (s.read !== event.read) return next(s);
-      if (
-        s.write ||
-        s.revision !== event.read.revision ||
-        s.loadVersion !== event.read.loadVersion
-      )
-        return next({ ...s, read: null });
-      const failure = {
-        stage: event.stage,
-        attempt: (s.failure?.attempt ?? 0) + 1,
-        repeated: s.failure?.stage === event.stage,
-      };
-      return next({ ...s, read: null, failure });
-    }
+    case 'readFailed':
+      return readFailed(s, event);
     default:
       return event satisfies never;
   }

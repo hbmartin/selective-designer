@@ -159,6 +159,7 @@ it.each(['edit', 'cancel', 'offline', 'navigate'] as const)(
     await vi.waitFor(() => expect(rpc.save).toHaveBeenCalledOnce());
     const cancel = page.getByRole('button', { name: 'Cancel review' });
     await expect.element(cancel).toBeEnabled();
+    await expect.element(openRender).toHaveFocus();
     if (cause === 'edit') await promptField.fill('B');
     if (cause === 'cancel') await cancel.click();
     if (cause === 'offline') onlineManager.setOnline(false);
@@ -167,6 +168,7 @@ it.each(['edit', 'cancel', 'offline', 'navigate'] as const)(
       await page.getByRole('button', { name: 'Keep editing' }).click();
     }
     await expect.element(cancel).not.toBeInTheDocument();
+    if (cause === 'cancel') await expect.element(openRender).toHaveFocus();
     onlineManager.setOnline(true);
     write.resolve({ type: 'saved', draft: stored });
     await expect
@@ -187,6 +189,7 @@ it('stays in the editor on failed save and never opens review from retry', async
   await promptField.fill('A');
   await openRender.click();
   await page.getByRole('button', { name: 'Retry save' }).click();
+  await expect.element(openRender).toHaveFocus();
   await expect
     .element(page.getByTestId('draft-status'))
     .toHaveTextContent('Saved');
@@ -292,6 +295,7 @@ it.each(['read', 'apply', 'unexpected'] as const)(
       .element(page.getByRole('alert'))
       .toHaveTextContent(messages[stage][0]);
     await expect.element(openRender).toBeDisabled();
+    await expect.element(openRender).toHaveFocus();
     await retryRead.click();
     await expect
       .element(page.getByRole('alert'))

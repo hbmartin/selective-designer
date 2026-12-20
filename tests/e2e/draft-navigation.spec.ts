@@ -121,6 +121,33 @@ test('compares two tabs and saves only the reviewed replacement', async ({
   await comparison.getByRole('button', { name: 'Keep editing' }).click();
   await expect(notes(other)).toHaveValue(local);
   await review.click();
+  // Another save after review must not become the target of a second tap.
+  const newest = 'Now use indirect light. '.repeat(60).trim();
+  await notes(page).fill(newest);
+  await expect(status(page)).toHaveText('Unsaved changes');
+  await expect(status(page)).toHaveText('Saved');
+  await replace.click();
+  const warning = comparison.getByRole('alert');
+  await expect(warning).toHaveText(
+    'The draft changed again. Review the updated versions before choosing.'
+  );
+  await expect(comparison.getByText(newest)).toBeVisible();
+  await expect(replace).toBeDisabled();
+  await expect(
+    comparison.getByRole('button', { name: 'Keep editing' })
+  ).toBeFocused();
+  await comparison
+    .getByText(newest)
+    .evaluate((element) => element.scrollIntoView({ block: 'end' }));
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(replace).toBeInViewport({ ratio: 1 });
+  await other.screenshot({
+    path: testInfo.outputPath('draft-comparison-changed-390.png'),
+    animations: 'disabled',
+  });
+  await comparison
+    .getByRole('button', { name: 'I’ve reviewed the changes' })
+    .click();
   await replace.click();
   await expect(comparison).toBeHidden();
   await expect(status(other)).toHaveText('Saved');
