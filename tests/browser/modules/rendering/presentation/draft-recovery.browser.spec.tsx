@@ -1,10 +1,12 @@
 import { onlineManager } from '@tanstack/react-query';
+import { okValue } from '@tests/support/result';
 import { page } from '@tests/utils';
 import { toast } from 'sonner';
 import { expect, it, onTestFinished, vi } from 'vitest';
 
 import i18n from '@/platform/lib/i18n';
 
+import { toScopeKey } from '@/modules/kernel';
 import { type Draft } from '@/modules/rendering';
 import { zEditSet } from '@/modules/rendering/domain/edit-set';
 
@@ -19,8 +21,10 @@ import {
   initial,
   mountEditor,
   openRender,
+  placement,
   promptField,
   removal,
+  renderingQueries,
   retryRead,
   rpc,
   watchInfoToasts,
@@ -38,6 +42,104 @@ const move = page.getByRole('button', { name: 'Move', exact: true });
 const mine = comparison.getByRole('button', { name: 'Save my version' });
 const theirs = comparison.getByRole('button', { name: 'Use saved version' });
 const remote = draft(2, { ...initial.editSet, prompt: 'Other tab' });
+
+const cacheKey = () =>
+  renderingQueries.draft({ imageId, scopeKey: okValue(toScopeKey('owner')) })
+    .queryKey;
+
+it.each(['mine', 'saved'] as const)(
+  'keeps both choices current after an interrupted discard (%s)',
+  async (choice) => {
+    const { history, client } = await mountEditor({ guardNavigation: true });
+    if (!history) throw new Error('Expected a routed editor');
+    rpc.save.mockResolvedValueOnce({ type: 'conflict', draft: remote });
+    await promptField.fill('Local');
+    await openRender.click();
+    await expect.element(compare).toBeVisible();
+    const blocker = vi.fn(() => true);
+    const unblock = history.block({
+      blockerFn: blocker,
+      enableBeforeUnload: false,
+    });
+    onTestFinished(unblock);
+    history.push('/outside');
+    await page.getByRole('button', { name: 'Leave without saving' }).click();
+    await vi.waitFor(() => expect(blocker).toHaveBeenCalledOnce());
+    expect(history.location.pathname).toBe('/edit');
+    const latest = draft(3, { ...initial.editSet, prompt: 'New remote' });
+    client.setQueryData(cacheKey(), latest);
+    await compare.click();
+    await expect.element(comparison.getByText('New remote')).toBeVisible();
+    await expect.element(comparison.getByText('Local')).toBeVisible();
+    expect(rpc.save).toHaveBeenCalledOnce();
+    await (choice === 'mine' ? mine : theirs).click();
+    await expect.element(comparison).not.toBeInTheDocument();
+    await expect
+      .element(promptField)
+      .toHaveValue(choice === 'mine' ? 'Local' : 'New remote');
+    expect(rpc.save.mock.calls.map(([{ data }]) => data.revision)).toEqual(
+      choice === 'mine' ? [1, 3] : [1]
+    );
+    expect(history.location.pathname).toBe('/edit');
+  }
+);
+
+it.each([
+  {
+    cause: 'a different property order after storage',
+    edits: [
+      {
+        note: '',
+        kind: placement.kind,
+        rotationDeg: 0,
+        box: { height: 0.5, width: 0.5, y: 0.25, x: 0.25 },
+        id: placement.id,
+        itemId: placement.itemId,
+      },
+      { ...removal, note: '  ' },
+    ],
+    changed: 0,
+    unique: 0,
+  },
+  { cause: 'a removed first edit', edits: [removal], changed: 0, unique: 1 },
+  {
+    cause: 'an added first edit',
+    edits: [{ ...removal, id: 'extra' }, placement, removal],
+    changed: 0,
+    unique: 1,
+  },
+  {
+    cause: 'a reordered pair',
+    edits: [removal, placement],
+    changed: 4,
+    unique: 0,
+  },
+  {
+    cause: 'a rotated placement',
+    edits: [{ ...placement, rotationDeg: 35 }, removal],
+    changed: 2,
+    unique: 0,
+  },
+])(
+  'compares edits by value and relative order with $cause',
+  async ({ edits, changed, unique }) => {
+    await mountEditor();
+    rpc.save.mockResolvedValueOnce({
+      type: 'conflict',
+      draft: draft(2, { edits, prompt: 'Remote notes' }),
+    });
+    await promptField.fill('Local');
+    await openRender.click();
+    await compare.click();
+    await expect.element(comparison.getByText('Remote notes')).toBeVisible();
+    expect(comparison.getByText('Changed', { exact: true }).all()).toHaveLength(
+      changed
+    );
+    expect(
+      comparison.getByText('Only here', { exact: true }).all()
+    ).toHaveLength(unique);
+  }
+);
 
 it('offers reload inside a conflict after a dismissed submission fails to refresh', async () => {
   const submission = Promise.withResolvers<{ type: 'draft_out_of_date' }>();

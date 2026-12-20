@@ -1,5 +1,6 @@
 import { type Ref, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { isDeepEqual } from 'remeda';
 import { match } from 'ts-pattern';
 
 import { Button } from '@/platform/components/ui/button';
@@ -15,7 +16,7 @@ import {
 
 import type { ComparedDraft, ReadFailure } from './draft-session';
 import type { EditorItem, EditorRegion } from './editor-types';
-import type { Edit, EditSet } from '../../domain/edit-set';
+import { type Edit, type EditSet, zEdit } from '../../domain/edit-set';
 
 type Labels = {
   items: ReadonlyMap<string, EditorItem>;
@@ -66,6 +67,13 @@ const EditDetail = ({ edit, items, regions }: Labels & { edit: Edit }) => {
   );
 };
 
+const editSchema = zEdit();
+const matchesEdit = (left: Edit, right: Edit) => {
+  const a = editSchema.safeParse(left);
+  const b = editSchema.safeParse(right);
+  return a.success && b.success && isDeepEqual(a.data, b.data);
+};
+
 const Version = ({
   title,
   value,
@@ -74,6 +82,11 @@ const Version = ({
   regions,
 }: Labels & { title: string; value: EditSet; other: EditSet }) => {
   const { t } = useTranslation(['rendering']);
+  const previousById = new Map(other.edits.map((edit) => [edit.id, edit]));
+  const ids = new Set(value.edits.map((edit) => edit.id));
+  // Insertions and removals do not change the order of the surviving edits.
+  const shared = value.edits.filter((edit) => previousById.has(edit.id));
+  const previousOrder = other.edits.filter((edit) => ids.has(edit.id));
   return (
     <section className="min-w-0 space-y-2 rounded-lg border p-3 text-sm [overflow-wrap:anywhere]">
       <h3 className="font-semibold">{title}</h3>
@@ -81,14 +94,14 @@ const Version = ({
         {value.prompt || t('rendering:editor.noPrompt')}
       </p>
       <ol className="list-decimal space-y-2 ps-4">
-        {value.edits.map((edit, index) => {
-          const previous = other.edits.find((e) => e.id === edit.id);
+        {value.edits.map((edit) => {
+          const previous = previousById.get(edit.id);
           return (
             <li key={edit.id}>
               {!previous ? (
                 <strong>{t('rendering:editor.onlyHere')} </strong>
-              ) : JSON.stringify(previous) !== JSON.stringify(edit) ||
-                other.edits[index]?.id !== edit.id ? (
+              ) : !matchesEdit(previous, edit) ||
+                previousOrder[shared.indexOf(edit)]?.id !== edit.id ? (
                 <strong>{t('rendering:editor.changedEdit')} </strong>
               ) : null}
               <EditDetail edit={edit} items={items} regions={regions} />
