@@ -568,8 +568,11 @@ export const transitionDraft = (
         : next(state);
     }
     case 'reconnect':
-      return s.issue?.type === 'offline' ||
-        (s.issue?.type === 'failed' && s.issue.retryOnReconnect)
+      // Recovery can block this save. Clear the pause anyway so that autosave
+      // resumes once the draft has been checked.
+      if (s.issue?.type === 'offline')
+        return save({ ...s, issue: null }, false, true);
+      return s.issue?.type === 'failed' && s.issue.retryOnReconnect
         ? save(s, false, true)
         : next(s);
     case 'dispatch':

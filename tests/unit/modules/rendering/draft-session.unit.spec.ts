@@ -572,6 +572,39 @@ describe('draft session decisions', () => {
     }
   );
 
+  it.each(['pending', 'failed'] as const)(
+    'resumes a save deferred offline after reconnecting while recovery is %s',
+    (recovery) => {
+      const { send, edit, debounce, get } = session();
+      send({ type: 'request', intent: { type: 'review' } });
+      const { review } = get();
+      assert(review);
+      send({ type: 'cancel' });
+      edit('B');
+      debounce();
+      const { write } = get();
+      assert(write);
+      send({ type: 'writeFailed', write, transient: false, offline: true });
+      send({ type: 'rejected', review });
+      if (recovery === 'failed') {
+        const { read } = get();
+        assert(read);
+        send({ type: 'readFailed', read, stage: 'fetch' });
+      }
+      expect(send({ type: 'reconnect' })).toEqual([]);
+      expect(canDebounce(get())).toBe(false);
+
+      if (recovery === 'failed') send({ type: 'retryRead' });
+      const { read } = get();
+      assert(read);
+      send({ type: 'readDone', read, draft: draft(7, 'original') });
+      expect(canDebounce(get())).toBe(true);
+      expect(debounce()).toMatchObject([
+        { type: 'write', write: { revision: 7, editSet: { prompt: 'B' } } },
+      ]);
+    }
+  );
+
   it('publishes one write even when a subscriber throws after the state changes', () => {
     const store = createDraftStore(draft(7, 'original'));
     const { send, apply } = store.getState();
@@ -606,20 +639,53 @@ const step = fc.constantFrom(
   'leave',
   'discard',
   'remote',
-  'oldHead'
+  'oldHead',
+  'rejected',
+  'readSame',
+  'readNewer',
+  'readFailed',
+  'retryRead',
+  'mine',
+  'saved'
 );
+type Step = typeof step extends fc.Arbitrary<infer Value> ? Value : never;
+// Single random steps rarely line up into a deferred save or a late rejection.
+const flow = fc.constantFrom<Step[]>(
+  ['edit', 'timer', 'dispatch', 'reply'],
+  ['disconnect', 'edit', 'timer', 'failure'],
+  ['reconnect', 'timer'],
+  ['review', 'cancel'],
+  ['rejected', 'readFailed'],
+  ['retryRead', 'readSame']
+);
+const trace = fc
+  .array(
+    fc.oneof(
+      { weight: 3, arbitrary: step.map((value) => [value]) },
+      { weight: 2, arbitrary: flow }
+    ),
+    { minLength: 10, maxLength: 40 }
+  )
+  .map((parts) => parts.flat());
 it('preserves revision, acknowledgment and cancellation boundaries across event sequences', () => {
   fc.assert(
-    fc.property(fc.array(step, { minLength: 10, maxLength: 60 }), (trace) => {
+    fc.property(trace, (steps) => {
       const { get, send, edit, debounce } = session();
       let canceled = false;
       let online = true;
       let highestHead = 7;
+      // A rejection can arrive long after its review was dismissed.
+      send({ type: 'request', intent: { type: 'review' } });
+      const { review } = get();
+      assert(review);
+      let submitted = review;
+      send({ type: 'cancel' });
       edit('A');
       debounce();
-      for (const [index, action] of trace.entries()) {
+      for (const [index, action] of steps.entries()) {
         const before = get();
-        const { write } = before;
+        const { write, read, conflict } = before;
+        submitted = before.review ?? submitted;
         const run = () => {
           switch (action) {
             case 'edit':
@@ -675,6 +741,34 @@ it('preserves revision, acknowledgment and cancellation boundaries across event 
             case 'reconnect':
               online = action === 'reconnect';
               return send({ type: action });
+            case 'rejected':
+              return send({ type: 'rejected', review: submitted });
+            case 'readSame':
+            case 'readNewer':
+              return read
+                ? send({
+                    type: 'readDone',
+                    read,
+                    draft:
+                      action === 'readSame'
+                        ? before.head
+                        : draft(highestHead + 1, 'read ' + index),
+                  })
+                : [];
+            case 'readFailed':
+              return read
+                ? send({ type: 'readFailed', read, stage: 'fetch' })
+                : [];
+            case 'mine':
+            case 'saved':
+              return conflict
+                ? send({
+                    type: 'resolve',
+                    choice: action,
+                    version: before.version,
+                    remote: conflict,
+                  })
+                : [];
             default:
               return send({ type: action });
           }
@@ -694,6 +788,16 @@ it('preserves revision, acknowledgment and cancellation boundaries across event 
             null,
             null,
           ]);
+        // Unsaved edits may only wait on something that is running or shown to the user.
+        const waiting =
+          state.write ||
+          state.read ||
+          state.failure ||
+          state.conflict ||
+          state.issue?.type === 'failed' ||
+          state.issue?.type === 'discarded';
+        if (online && state.version !== state.savedVersion && !waiting)
+          expect(canDebounce(state)).toBe(true);
         expect(
           effects.filter((effect) => effect.type === 'write').length
         ).toBeLessThanOrEqual(1);
@@ -710,6 +814,6 @@ it('preserves revision, acknowledgment and cancellation boundaries across event 
         }
       }
     }),
-    PROPERTY_DEFAULTS
+    { ...PROPERTY_DEFAULTS, numRuns: 1000 }
   );
 });
